@@ -19,6 +19,8 @@ int __mac_errno(OSErr err) {
   case posErr: case paramErr: return EINVAL;
   case rfNumErr: case fnOpnErr: return EBADF;
   case memFullErr: return ENOMEM;
+  case wrgVolTypeErr: return ENOTSUP;   /* an HFS call on an MFS volume: no folders */
+  case __mac_unimpErr: return ENOSYS;   /* a call that the 64K ROM does not have */
   default: return EIO;
   }
 }

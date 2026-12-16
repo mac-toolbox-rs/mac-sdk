@@ -30,6 +30,7 @@
 #include <Multiverse.h>
 #include <OpenTransport.h>
 #include <OpenTransportProviders.h>
+#include "macos.h"
 
 /* The forms that Open Transport exports. They are weak: a program that
    runs without Open Transport loads, and InitOpenTransport fails. */
@@ -87,7 +88,7 @@ static RoutineDescriptor exit_patch_rd = {
    takes. Gives kOTNotFoundErr when Open Transport is not there. */
 static OSStatus start(UInt32 flags) {
   long resp;
-  if (Gestalt(gestaltOpenTpt, &resp) != noErr || !(resp & gestaltOpenTptPresentMask))
+  if (__mac_gestalt(gestaltOpenTpt, &resp) != noErr || !(resp & gestaltOpenTptPresentMask))
     return kOTNotFoundErr;
   if (!InitOpenTransportPriv)
     return kOTNotFoundErr;

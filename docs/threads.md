@@ -15,6 +15,11 @@ use the Thread Manager. `runtime/libc/thread.c` has the code.
   System without ThreadsLib. The library uses the Gestalt bit
   `gestaltThreadsLibraryPresent` on PowerPC.
 
+The POSIX threads do not use Multiprocessing Services (`MPLibrary`,
+preemptive tasks). A program that calls it imports MPLibrary weakly, as
+ThreadsLib. [building.md](building.md) says how it examines that the
+library is there.
+
 ## How the threads run
 
 The threads are cooperative (`kCooperativeThread`). One thread runs at
@@ -60,8 +65,13 @@ made it waits.
   `pthread_cond_broadcast`, `pthread_condattr_init`,
   `pthread_condattr_destroy`.
 - Values for each thread: `pthread_key_create`, `pthread_key_delete`,
-  `pthread_getspecific`, `pthread_setspecific`. There are 64 keys
-  (`PTHREAD_KEYS_MAX`). The destructors run when a thread ends.
+  `pthread_getspecific`, `pthread_setspecific`. There are up to 1024 keys
+  (`PTHREAD_KEYS_MAX`); the tables grow as keys are made and set, so a
+  program pays only for the keys it uses (Rust's std takes one key per
+  `thread_local!`). The destructors run when a thread ends.
+- The first `pthread_create` calls `MaxApplZone`: the Memory Manager does not
+  grow the application heap while a thread's stack is the current stack, so
+  without it a thread could only use the heap's free space at that moment.
 - `pthread_once`.
 - `sched_yield`, `nanosleep`, `usleep` and `clock_gettime`.
 

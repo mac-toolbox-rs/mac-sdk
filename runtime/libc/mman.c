@@ -67,7 +67,7 @@ static int file_id(int fd, short *vol, long *file) {
     errno = EBADF;
     return -1;
   }
-  err = PBGetFCBInfoSync(&fcb);
+  err = __mac_has_hfs() ? PBGetFCBInfoSync(&fcb) : __mac_unimpErr;   /* not in the 64K ROM */
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
@@ -237,7 +237,7 @@ static int shm_path(const char *name, char *path, size_t size) {
   }
   while (*name == '/')
     name++;
-  if (Gestalt(gestaltFindFolderAttr, &attr) != noErr ||
+  if (__mac_gestalt(gestaltFindFolderAttr, &attr) != noErr ||
       !(attr & 1L /* the Folder Manager is present */) ||
       FindFolder(kOnSystemDisk, kTemporaryFolderType, true, &vol, &dir) != noErr) {
     vol = 0;

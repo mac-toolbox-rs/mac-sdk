@@ -31,7 +31,7 @@ have the function. A program can find the failure and continue.
 | `pipe`, `pipe2` | A pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
-| `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt, and `m68k` or `powerpc`. |
+| `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
 | `getuid`, `geteuid`, `getgid`, `getegid` | 0. |
 | `chown`, `fchown` | They succeed when the item exists: there is one user. |
 | `fchmod` | The same as `chmod`, for an open file. |
@@ -79,6 +79,41 @@ renames an item, the next item gets its index. Thus after `unlink`,
 gave last is still there. If it is not, `readdir` reads the same index
 again. A program can remove each item while it lists the folder, as
 `std::filesystem::remove_all` does.
+
+## Old Systems
+
+The library is meant to start on every System that a program can start
+on. It has been run on System 2.0 with the 64K ROM (a Mac 512K), on
+System 3.0 and System 6.0.8 with the 128K ROM (a Mac Plus), on Mac OS
+7.6.1 (a Quadra 800) and on Mac OS 9.2.1. The other Systems are not
+tested.
+
+- Gestalt is a trap from System 6.0.4. Before it, a call to Gestalt is
+  a system error (ID 12). The Mac layer calls it through
+  `__mac_gestalt` (`runtime/libc/macos.h`), which checks the trap with
+  `TrapAvailable` first and gives `gestaltUndefSelectorErr` when it is
+  not there. So the threads (`sched_yield`, `nanosleep`, `usleep` and
+  the functions that wait), the temporary memory of `malloc`,
+  `shm_open`, `socket(AF_UNIX, ...)` and Open Transport find that
+  their feature is missing and fail or fall back, and `uname` gives
+  the release `0.0.0`.
+- An MFS volume (a 400K disk) has no folders. `mkdir` there fails with
+  `ENOTSUP`. `fstat` finds the open file by its number, because MFS
+  does not give the name of an open file.
+- The 64K ROM of the Mac 128K and 512K has MFS only, without the HFS
+  calls (`PBGetCatInfo`, `PBGetFCBInfo`, `PBDirCreate`, ...). On it,
+  `open`, `read`, `write`, `lseek`, `unlink`, `rename` in the same
+  folder and `stat` of a file work (`stat` uses `GetFileInfo`). The
+  functions that need a folder or an HFS call fail with `ENOSYS` or,
+  for `mkdir`, `ENOTSUP`: `stat` of `.`, `fstat`, `futimens`,
+  `fchmod`, `getcwd`, `opendir` and `rename` into another folder. The
+  time zone is UTC there, because `ReadLocation` is not in that ROM.
+- `malloc` gives what `NewPtr` gives. That is a multiple of 2 on a Mac
+  Plus or 512K with System 2, 3 or 6.0.8 (about half of the blocks are
+  not a multiple of 4) and 16 on a Quadra 800 with Mac OS 7.6.1 and with
+  Mac OS 9.2.1, for 68k and PowerPC programs (PowerPC before Mac OS 9
+  was not measured). Every type of the 68k ABI has the alignment 2.
+  `aligned_alloc`, `posix_memalign` and `memalign` give more.
 
 ## Clocks
 

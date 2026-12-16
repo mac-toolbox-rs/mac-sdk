@@ -10,6 +10,42 @@
 #include <stddef.h>
 #include <dirent.h>
 #include <Files.h>
+#include <Gestalt.h>
+#include <OSUtils.h>
+
+/* Gestalt, which is safe on every System. On 68k the trap is new in System
+   6.0.4; before it, calling it is an unimplemented trap, a system error
+   (ID 12). Gives the Gestalt result, or gestaltUndefSelectorErr and a
+   response of 0 on a Mac that has no Gestalt, so that callers treat it as
+   "this feature is not there". On PowerPC every System has Gestalt. */
+static __inline__ OSErr __mac_gestalt(OSType selector, long *response) {
+#if TARGET_CPU_68K
+  if (!TrapAvailable(_Gestalt)) {
+    *response = 0;
+    return gestaltUndefSelectorErr;
+  }
+#endif
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wuser-defined-warnings"
+  return Gestalt(selector, response);
+#pragma clang diagnostic pop
+}
+
+/* The result of a call that this System does not have (the Toolbox's
+   unimpErr, which the headers do not declare). */
+enum { __mac_unimpErr = -4 };
+
+/* Tells if the File Manager has the HFS calls (PBGetCatInfo, PBGetFCBInfo,
+   PBDirCreate, ...), which come with the 128K ROM. The 64K ROM of the Mac
+   128K and 512K has MFS only, with no folders, and a call to an HFS trap
+   there is a system error (ID 12). PowerPC Macs all have them. */
+static __inline__ int __mac_has_hfs(void) {
+#if TARGET_CPU_68K
+  return TrapAvailable(0xA260 /* _HFSDispatch */);
+#else
+  return 1;
+#endif
+}
 
 /* errno for a File Manager or Memory Manager result. */
 int __mac_errno(OSErr err);
@@ -43,6 +79,12 @@ long __mac_gmt_delta(void);
    the current folder). The name buffer must stay valid while pb is used.
    Returns noErr or the File Manager's error. */
 OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name);
+
+/* PBGetFCBInfo of the open file ref into fcb, with the file's name in
+   name. An MFS volume (400K disks) does not return the name, so then the
+   file is looked up by its number among the volume's files. Returns noErr
+   or the File Manager's error. */
+OSErr __mac_fcb_info(short ref, FCBPBRec *fcb, Str255 name);
 
 /* The Mac's file date (local seconds since 1904) as a time_t, and back. */
 long long __mac_date_to_time(unsigned long date);

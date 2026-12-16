@@ -182,8 +182,8 @@ int gethostname(char *name, size_t len) {
    version from Gestalt ("7.5.3"), and the CPU ("m68k" or "powerpc"). */
 int uname(struct utsname *u) {
   long v = 0;
-  if (Gestalt(gestaltSystemVersion, &v) != noErr)
-    v = 0;
+  if (__mac_gestalt(gestaltSystemVersion, &v) != noErr)
+    v = 0;                      /* no Gestalt before System 6.0.4: "0.0.0" */
   memset(u, 0, sizeof *u);
   strcpy(u->sysname, "MacOS");
   gethostname(u->nodename, sizeof u->nodename);
@@ -461,16 +461,14 @@ int fchmod(int fd, mode_t mode) {
   HParamBlockRec hp;
   Str255 name;
   OSErr err;
-  memset(&fcb, 0, sizeof fcb);
-  fcb.ioNamePtr = name;
-  fcb.ioRefNum = __mac_fd_ref(fd);
-  if (!fcb.ioRefNum) {
+  short ref = __mac_fd_ref(fd);
+  if (!ref) {
     if (fd >= 0 && fd < 3)
       return 0;
     errno = EBADF;
     return -1;
   }
-  err = PBGetFCBInfoSync(&fcb);
+  err = __mac_fcb_info(ref, &fcb, name);
   if (err != noErr)
     return fail(err);
   memset(&hp, 0, sizeof hp);

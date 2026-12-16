@@ -19,6 +19,7 @@
 #include <Gestalt.h>
 #include <Threads.h>
 #include <Events.h>
+#include <MacMemory.h>
 #include "macos.h"
 
 /* The Thread Manager calls are newer than the oldest Systems; this file
@@ -40,14 +41,21 @@ struct __mac_thread {
   int done;
   int detached;
   jmp_buf exit;
-  const void *values[PTHREAD_KEYS_MAX];
+  const void **values;                 /* from malloc, nvalues long; NULL at first */
+  unsigned nvalues;
 };
 
 static struct __mac_thread main_thread;
 static struct __mac_thread *threads;
 static int manager;                    /* 0: not known, 1: present, -1: absent */
-static unsigned char key_used[PTHREAD_KEYS_MAX];
-static void (*key_destructor[PTHREAD_KEYS_MAX])(void *);
+/* The keys, from malloc, nkeys long. Both tables grow when they are used, so
+   a program pays only for the keys it makes, up to PTHREAD_KEYS_MAX. */
+struct key {
+  unsigned char used;
+  void (*destructor)(void *);
+};
+static struct key *keys;
+static unsigned nkeys;
 
 /* The Gestalt bit that says the Thread Manager can be used: on PowerPC,
    ThreadsLib, which the application imports weakly. */
@@ -61,7 +69,7 @@ static void (*key_destructor[PTHREAD_KEYS_MAX])(void *);
 static int have_manager(void) {
   long attr;
   if (manager == 0)
-    manager = Gestalt(gestaltThreadMgrAttr, &attr) == noErr && (attr & (1L << MANAGER_BIT))
+    manager = __mac_gestalt(gestaltThreadMgrAttr, &attr) == noErr && (attr & (1L << MANAGER_BIT))
                   ? 1
                   : -1;
   return manager > 0;
@@ -88,11 +96,11 @@ static void run_destructors(struct __mac_thread *t) {
   int round, k, again = 1;
   for (round = 0; again && round < PTHREAD_DESTRUCTOR_ITERATIONS; round++) {
     again = 0;
-    for (k = 0; k < PTHREAD_KEYS_MAX; k++) {
+    for (k = 0; k < (int)t->nvalues && k < (int)nkeys; k++) {
       void *v = (void *)t->values[k];
-      if (key_used[k] && key_destructor[k] && v) {
+      if (keys[k].used && keys[k].destructor && v) {
         t->values[k] = NULL;
-        key_destructor[k](v);
+        keys[k].destructor(v);
         again = 1;
       }
     }
@@ -108,6 +116,7 @@ static void release(struct __mac_thread *t) {
       break;
     }
   }
+  free(t->values);
   free(t);
 }
 
@@ -182,8 +191,18 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   struct __mac_thread *t;
   ThreadID id;
   Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize : DEFAULT_STACK;
+  static int heap_grown;
   if (!have_manager())
     return EAGAIN;
+  /* The Memory Manager does not grow the application heap while the
+     current stack is a thread's (a block inside that heap): a thread could
+     then use only the heap's free space, and malloc failed in a thread for
+     anything but small blocks. So the heap grows to its limit once, before
+     the first thread, as the Thread Manager's documentation advises. */
+  if (!heap_grown) {
+    MaxApplZone();
+    heap_grown = 1;
+  }
   t = calloc(1, sizeof *t);
   if (!t)
     return EAGAIN;
@@ -442,40 +461,71 @@ int pthread_cond_broadcast(pthread_cond_t *cond) {
 int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
   unsigned k;
   struct __mac_thread *t;
-  for (k = 0; k < PTHREAD_KEYS_MAX; k++) {
-    if (!key_used[k]) {
-      key_used[k] = 1;
-      key_destructor[k] = destructor;
-      main_thread.values[k] = NULL;
-      for (t = threads; t; t = t->next)
-        t->values[k] = NULL;
-      *key = k;
-      return 0;
+  for (k = 0; k < nkeys && keys[k].used; k++)
+    ;
+  if (k == nkeys) {
+    unsigned n = nkeys ? nkeys * 2 : 16;
+    struct key *grown;
+    if (nkeys >= PTHREAD_KEYS_MAX)
+      return EAGAIN;
+    if (n > PTHREAD_KEYS_MAX)
+      n = PTHREAD_KEYS_MAX;
+    grown = realloc(keys, n * sizeof *keys);
+    if (!grown)
+      return ENOMEM;
+    while (nkeys < n) {
+      grown[nkeys].used = 0;
+      grown[nkeys].destructor = NULL;
+      nkeys++;
     }
+    keys = grown;
   }
-  return EAGAIN;
+  keys[k].used = 1;
+  keys[k].destructor = destructor;
+  if (k < main_thread.nvalues)
+    main_thread.values[k] = NULL;
+  for (t = threads; t; t = t->next)
+    if (k < t->nvalues)
+      t->values[k] = NULL;
+  *key = k;
+  return 0;
 }
 
 /* Ends the use of a key. The destructor is not called. */
 int pthread_key_delete(pthread_key_t key) {
-  if (key >= PTHREAD_KEYS_MAX || !key_used[key])
+  if (key >= nkeys || !keys[key].used)
     return EINVAL;
-  key_used[key] = 0;
+  keys[key].used = 0;
   return 0;
 }
 
 /* Gives the current thread's value for a key. */
 void *pthread_getspecific(pthread_key_t key) {
-  if (key >= PTHREAD_KEYS_MAX)
+  struct __mac_thread *t = pthread_self();
+  if (key >= t->nvalues)
     return NULL;
-  return (void *)pthread_self()->values[key];
+  return (void *)t->values[key];
 }
 
 /* Sets the current thread's value for a key. */
 int pthread_setspecific(pthread_key_t key, const void *value) {
-  if (key >= PTHREAD_KEYS_MAX || !key_used[key])
+  struct __mac_thread *t = pthread_self();
+  if (key >= nkeys || !keys[key].used)
     return EINVAL;
-  pthread_self()->values[key] = value;
+  if (key >= t->nvalues) {
+    /* The thread's table grows to the size of the key table. */
+    const void **grown;
+    unsigned n = nkeys;
+    if (!value)
+      return 0;
+    grown = realloc((void *)t->values, n * sizeof *grown);
+    if (!grown)
+      return ENOMEM;
+    while (t->nvalues < n)
+      grown[t->nvalues++] = NULL;
+    t->values = grown;
+  }
+  t->values[key] = value;
   return 0;
 }
 

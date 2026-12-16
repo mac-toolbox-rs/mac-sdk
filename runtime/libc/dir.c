@@ -146,6 +146,10 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
   Str255 name;
   OSErr err;
   unsigned i;
+  if (!__mac_has_hfs()) {       /* the 64K ROM has no folders to name */
+    errno = __mac_errno(__mac_unimpErr);
+    return NULL;
+  }
   path[--at] = 0;
   for (;;) {
     memset(&pb, 0, sizeof pb);

@@ -61,8 +61,21 @@ The linkers it runs are in `tools/link/` and can be used on their own:
   points 32 KiB into it. It finds which shared library exports each name in
   `imports.json` (from Retro68's import libraries, by `gen-imports.py`;
   `macos-exports.py` makes one from a real System Folder and ROM).
-  InterfaceLib wins a name that other libraries also export; CarbonLib,
-  `Apple;Carbon;Networking` and ControlStripLib are imported weakly. On PowerPC the
+  InterfaceLib wins a name that other libraries also export. These
+  libraries are imported weakly: CarbonLib, `Apple;Carbon;Networking`,
+  ControlStripLib, ThreadsLib, the Open Transport libraries
+  (`OTClientLib`, `OTClientUtilLib`, `OTInetClientLib` and
+  `OTUtilityLib`), `OpenGLLibrary`, `OpenGLUtility`, MPLibrary and
+  DriverServicesLib (which has `UpTime`; System 7.5.2 and later on PCI
+  Power Macs). A program also starts on a System without a weak library.
+  Then the address of each function of the library is 0
+  (`kUnresolvedCFragSymbolAddress`), and the program must examine it
+  before the first call. When a header does not declare the function
+  with `__attribute__((weak))`, as for MPLibrary and DriverServicesLib,
+  clang removes a test such as `UpTime != NULL`: it takes the address of a
+  function to be never 0. MPLibrary needs one more test: Apple's
+  `MPLibraryIsLoaded` also calls `_MPIsFullyInitialized`, because the
+  library can be loaded and yet be unusable. On PowerPC the
   headers give each Toolbox call the symbol `__imp_` and its name
   (`MAC_IMPORT`). Thus a program function with the same name, such as
   a Win32 `ShowWindow`, does not replace the Toolbox call. The linker

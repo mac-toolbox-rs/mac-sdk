@@ -12,6 +12,16 @@
  * screen. The Process Manager frees temporary memory when the program
  * quits. Such blocks are also in a list.
  *
+ * Alignment: a block is as aligned as NewPtr makes it. Measured with 510
+ * blocks of mixed sizes: on a Mac Plus (System 3.0 and 6.0.8) and a Mac 512K
+ * (System 2.0) a block is only 2-byte aligned (about half of the blocks are
+ * not a multiple of 4); on a Quadra 800 (Mac OS 7.6.1) and under Mac OS 9.2.1
+ * every block is 16-byte aligned, for 68k programs and for PowerPC ones
+ * (PowerPC before Mac OS 9 was not measured). The 2 of the 68k is enough for
+ * every type of the 68k ABI, whose alignments are all 2 (_Alignof of long,
+ * double and pointers is 2), but not for max_align_t, which clang gives 8.
+ * Ask aligned_alloc, posix_memalign or memalign for more.
+ *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
@@ -21,6 +31,7 @@
 #include <string.h>
 #include <Gestalt.h>
 #include <Memory.h>
+#include "macos.h"
 
 /* The smallest block that can come from temporary memory. */
 #define TEMP_MIN 65536L
@@ -73,7 +84,7 @@ static int have_temp(void) {
   static int state; /* 0 not known, 1 yes, -1 no */
   long attr;
   if (!state)
-    state = Gestalt(gestaltOSAttr, &attr) == noErr && (attr & TEMP_BITS) == TEMP_BITS ? 1 : -1;
+    state = __mac_gestalt(gestaltOSAttr, &attr) == noErr && (attr & TEMP_BITS) == TEMP_BITS ? 1 : -1;
   return state > 0;
 }
 
