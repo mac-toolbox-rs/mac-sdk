@@ -145,6 +145,37 @@ static void overflow(struct __mac_stack *s, const char *what) {
   abort();
 }
 
+#if TARGET_CPU_68K
+/* A stack pointer below the stack (one frame larger than what was left)
+   lies in the heap. The System's stack sniffer, a VBL task on 68k, stops a
+   program whose stack pointer is there with system error 28, so the report
+   and abort() (the console's drawing, a SIGABRT handler) would rarely be
+   seen: on the Plus and the Quadra 800 the report of bigframe was cut short
+   by error 28. So the report runs on the stack itself: the stack pointer is
+   set back near the stack's top (STACK_TOP_GAP below it) and
+   overflow_below() is called from there. That overwrites the frames of the
+   program's callers, which is safe because the program never returns: the
+   report ends in abort(), and a SIGABRT handler or the console's wait for a
+   key at the end runs on what is left of the stack, which is all of it.
+   PowerPC has no stack sniffer (the report there runs where it is). */
+#define STACK_TOP_GAP 1024
+static struct __mac_stack *below_stack;
+
+static __attribute__((noinline, noreturn)) void overflow_below(void) {
+  overflow(below_stack, "the stack pointer is below the stack");
+  for (;;) /* abort() does not return */
+    ;
+}
+
+static __attribute__((noinline, noreturn)) void overflow_on_own_stack(struct __mac_stack *s) {
+  void (*report)(void) = overflow_below;
+  char *top = (char *)(((unsigned long)s->hi - STACK_TOP_GAP) & ~3UL);
+  below_stack = s;
+  __asm__ volatile("move.l %0, %%sp\n\tjsr (%1)" : : "a"(top), "a"(report) : "memory");
+  __builtin_unreachable();
+}
+#endif
+
 void __mac_stack_check(void) {
   struct __mac_stack *s = __mac_stack_current;
   const volatile unsigned long *g;
@@ -156,8 +187,13 @@ void __mac_stack_check(void) {
   if (sp < s->lo + MAC_STACK_RESERVE) {
     if (sp >= s->lo)
       overflow(s, NULL);
-    else if (owner_runs(s))
+    else if (owner_runs(s)) {
+#if TARGET_CPU_68K
+      overflow_on_own_stack(s);
+#else
       overflow(s, "the stack pointer is below the stack");
+#endif
+    }
   }
   g = (const volatile unsigned long *)s->lo;
   for (i = 0; i < GUARD_WORDS; i++)
