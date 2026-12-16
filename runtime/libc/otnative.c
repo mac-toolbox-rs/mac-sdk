@@ -41,6 +41,7 @@
 #include <OpenTransport.h>
 #include <OpenTransportProviders.h>
 #include "ot68k-names.h"
+#include "macos.h"
 
 /* The MacTCP forms (ot68k.c). */
 #define SOCK_FORM(name) extern __typeof__(name) __otsock_##name;
@@ -283,7 +284,7 @@ static OSStatus start_native(long flags) {
   OSStatus err;
   if (native)
     return kOTNoError;
-  if (Gestalt(gestaltOpenTpt, &resp) != noErr || !(resp & gestaltOpenTptPresentMask))
+  if (__mac_gestalt(gestaltOpenTpt, &resp) != noErr || !(resp & gestaltOpenTptPresentMask))
     return kOTNotFoundErr;
   if (!ASLMPresent())
     return kOTNotFoundErr;

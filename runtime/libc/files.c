@@ -27,6 +27,8 @@ static OSErr folder_id(const unsigned char *path, unsigned len, long *dir) {
   Str255 f;
   unsigned i;
   OSErr err;
+  if (!__mac_has_hfs())
+    return __mac_unimpErr;      /* the 64K ROM has no folders */
   pb.dirInfo.ioCompletion = 0;
   pb.dirInfo.ioVRefNum = 0;
   pb.dirInfo.ioDrDirID = 0;

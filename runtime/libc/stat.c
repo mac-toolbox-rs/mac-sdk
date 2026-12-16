@@ -69,6 +69,8 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   memset(pb, 0, sizeof *pb);
   if (path[0] == 0 || (path[0] == '.' && path[1] == 0)) {
     /* The current folder itself. */
+    if (!__mac_has_hfs())
+      return __mac_unimpErr;
     name[0] = 0;
     pb->dirInfo.ioNamePtr = name;
     pb->dirInfo.ioFDirIndex = -1;
@@ -77,6 +79,11 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
       return bdNamErr;
     pb->hFileInfo.ioNamePtr = name;
   }
+  if (!__mac_has_hfs()) {
+    /* The 64K ROM has no catalog calls. GetFileInfo, which MFS has, fills
+       the start of the record in the same places. */
+    return PBGetFInfoSync((ParmBlkPtr)pb);
+  }
   err = PBGetCatInfoSync(pb);
   if (err == noErr && pb->hFileInfo.ioVRefNum == 0) {
     short vol = volume_of(name);
@@ -84,6 +91,36 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
       pb->hFileInfo.ioVRefNum = vol;
   }
   return err;
+}
+
+/* Gets the FCB information of the open file ref, and its name. */
+OSErr __mac_fcb_info(short ref, FCBPBRec *fcb, Str255 name) {
+  OSErr err;
+  CInfoPBRec pb;
+  short i;
+  if (!__mac_has_hfs())
+    return __mac_unimpErr;      /* the 64K ROM has no GetFCBInfo */
+  memset(fcb, 0, sizeof *fcb);
+  name[0] = 0;
+  fcb->ioNamePtr = name;
+  fcb->ioRefNum = ref;
+  err = PBGetFCBInfoSync(fcb);
+  if (err != noErr || name[0] != 0)
+    return err;
+  /* An MFS volume gives no name. Its folder is the volume, so look at the
+     volume's files, by index, for the one with this file number. */
+  for (i = 1;; i++) {
+    memset(&pb, 0, sizeof pb);
+    pb.hFileInfo.ioNamePtr = name;
+    pb.hFileInfo.ioVRefNum = fcb->ioFCBVRefNum;
+    pb.hFileInfo.ioFDirIndex = i;
+    if (PBGetCatInfoSync(&pb) != noErr) {
+      name[0] = 0;
+      return fnfErr;
+    }
+    if (pb.hFileInfo.ioDirID == fcb->ioFCBFlNm)   /* ioDirID is the file number here */
+      return noErr;
+  }
 }
 
 /* Fills st from the catalog information in pb. */
@@ -158,10 +195,7 @@ int fstat(int fd, struct stat *st) {
     errno = EBADF;
     return -1;
   }
-  memset(&fcb, 0, sizeof fcb);
-  fcb.ioNamePtr = name;
-  fcb.ioRefNum = ref;
-  err = PBGetFCBInfoSync(&fcb);
+  err = __mac_fcb_info(ref, &fcb, name);
   if (err != noErr)
     return fail(err);
   memset(&pb, 0, sizeof pb);
@@ -203,7 +237,7 @@ int mkdir(const char *path, mode_t mode) {
     return -1;
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
-  err = PBDirCreateSync(&pb);
+  err = __mac_has_hfs() ? PBDirCreateSync(&pb) : wrgVolTypeErr;   /* the 64K ROM has no folders */
   if (err == dupFNErr) {
     errno = EEXIST;
     return -1;
@@ -257,7 +291,7 @@ int utime(const char *path, const struct utimbuf *times) {
   if (name[0] != 0)
     pb.hFileInfo.ioDirID = 0;
   pb.hFileInfo.ioFDirIndex = 0;
-  err = PBSetCatInfoSync(&pb);
+  err = __mac_has_hfs() ? PBSetCatInfoSync(&pb) : __mac_unimpErr;   /* not in the 64K ROM */
   return err == noErr ? 0 : fail(err);
 }
 
@@ -313,10 +347,7 @@ int futimens(int fd, const struct timespec times[2]) {
   }
   if (times && times[1].tv_nsec == UTIME_OMIT)
     return 0;
-  memset(&fcb, 0, sizeof fcb);
-  fcb.ioNamePtr = name;
-  fcb.ioRefNum = ref;
-  err = PBGetFCBInfoSync(&fcb);
+  err = __mac_fcb_info(ref, &fcb, name);
   if (err != noErr)
     return fail(err);
   memset(&pb, 0, sizeof pb);

@@ -96,9 +96,12 @@ static Handle find_resolver(void) {
   long dir;
   unsigned i;
   Handle h;
-  for (i = 0; ref == -1 && i < sizeof folders / sizeof folders[0]; i++)
-    if (FindFolder(kOnSystemDisk, folders[i], 0, &vol, &dir) == noErr)
-      ref = open_panel(vol, dir);
+  long attr;
+  /* FindFolder needs the Folder Manager, which System 7 has. */
+  if (__mac_gestalt(gestaltFindFolderAttr, &attr) == noErr && (attr & 1L /* the Folder Manager is present */))
+    for (i = 0; ref == -1 && i < sizeof folders / sizeof folders[0]; i++)
+      if (FindFolder(kOnSystemDisk, folders[i], 0, &vol, &dir) == noErr)
+        ref = open_panel(vol, dir);
   /* Open Transport keeps the resolver in the System file. */
   h = ref != -1 ? Get1IndResource('dnrp', 1) : 0;
   if (!h)

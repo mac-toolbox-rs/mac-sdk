@@ -67,7 +67,7 @@ static int ppc_start(void) {
   static int state;  /* 0 not tried, 1 running, -1 not there */
   long attr;
   if (state == 0) {
-    state = Gestalt(gestaltPPCToolboxAttr, &attr) == noErr && PPCInit() == noErr ? 1 : -1;
+    state = __mac_gestalt(gestaltPPCToolboxAttr, &attr) == noErr && PPCInit() == noErr ? 1 : -1;
   }
   if (state < 0) {
     errno = EAFNOSUPPORT;

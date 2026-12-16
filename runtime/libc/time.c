@@ -60,7 +60,14 @@ static void read_zone(void) {
   unsigned long off;
   char *s;
   zone_read = 1;
-  ReadLocation(&loc);
+  loc.u.gmtDelta = 0;
+  loc.u.dlsDelta = 0;
+#if TARGET_CPU_68K
+  /* ReadLocation reads the extended parameter RAM with _ReadXPRam, which
+     the 64K ROM does not have: there the zone is UTC. */
+  if (TrapAvailable(0xA051 /* _ReadXPRam */))
+#endif
+    ReadLocation(&loc);
   gmt_delta = loc.u.gmtDelta & 0xFFFFFF;
   dst_on = (loc.u.dlsDelta & 0x80) != 0;
   if (gmt_delta & 0x800000)

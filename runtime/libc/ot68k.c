@@ -545,7 +545,13 @@ Boolean OTStrEqual(const char *src1, const char *src2) { return strcmp(src1, src
 /* Time */
 
 /* Gives the time now, in microseconds since startup. */
-void OTGetTimeStamp(OTTimeStamp *currentTime) { Microseconds(currentTime); }
+void OTGetTimeStamp(OTTimeStamp *currentTime) {
+  /* Not Microseconds, which is a System 7 call: __mac_microseconds falls
+     back to ticks on an older System. */
+  unsigned long long us = __mac_microseconds();
+  currentTime->hi = (UInt32)(us >> 32);
+  currentTime->lo = (UInt32)us;
+}
 
 /* Gives endEnd minus startTime in *result, and result. */
 OTTimeStamp *OTSubtractTimeStamps(OTTimeStamp *result, OTTimeStamp *startTime, OTTimeStamp *endEnd) {

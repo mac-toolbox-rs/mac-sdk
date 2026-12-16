@@ -64,7 +64,7 @@ typedef struct {
 
 typedef unsigned pthread_key_t;
 
-#define PTHREAD_KEYS_MAX 64
+#define PTHREAD_KEYS_MAX 1024
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
 
 typedef struct {
