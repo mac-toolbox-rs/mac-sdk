@@ -10,7 +10,10 @@
  * realloc is called and whenever a thread waits (sched_yield, sleep, a lock):
  * when fewer than MAC_STACK_RESERVE bytes are left, or when the guard words
  * at the bottom of the stack have been overwritten, it writes "stack
- * overflow" to stderr and calls abort(). A recursion that neither allocates
+ * overflow" to stderr and calls abort(). So it does when the stack pointer
+ * is below the stack (one frame larger than what was left); on 68k the
+ * report then runs with the stack pointer moved back near the stack's top,
+ * out of reach of the stack sniffer. A recursion that neither allocates
  * nor waits is only caught on 68k by the System's stack sniffer (system error
  * 28), on the main thread, on Systems that run it.
  *
