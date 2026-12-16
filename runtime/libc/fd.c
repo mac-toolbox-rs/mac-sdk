@@ -287,9 +287,13 @@ int fcntl(int fd, int cmd, ...) {
   }
 }
 
-/* Writes the file's buffers to the disk. */
+/* Writes the file's buffers to the disk, and then its volume's: the
+   File Manager keeps a new file's catalog entry in its cache after
+   PBFlushFile (on System 7.6.1 for at least 112 s), so without FlushVol a
+   file that fsync returned for could be lost in a crash. */
 int fsync(int fd) {
   ParamBlockRec pb;
+  FCBPBRec fcb;
   OSErr err;
   if (fd >= 0 && fd < 3)
     return 0;
@@ -300,6 +304,14 @@ int fsync(int fd) {
   pb.ioParam.ioCompletion = 0;
   pb.ioParam.ioRefNum = fds[fd].ref;
   err = PBFlushFileSync(&pb);
+  if (err != noErr)
+    return fail(err);
+  if (!__mac_has_hfs()) /* the 64K ROM has no GetFCBInfo */
+    return 0;
+  memset(&fcb, 0, sizeof fcb);
+  fcb.ioRefNum = fds[fd].ref;
+  if (PBGetFCBInfoSync(&fcb) == noErr)
+    err = FlushVol(NULL, fcb.ioFCBVRefNum);
   return err == noErr ? 0 : fail(err);
 }
 

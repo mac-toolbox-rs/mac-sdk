@@ -10,6 +10,7 @@ to each listed pointer and calls main.
 
     python3 codelink.py -o Hello.bin start.o hello.o [more.o ...] [lib.a ...]
         [--name Hello] [--creator ????] [--type APPL] [--size KB]
+        [--min-size KB] [--stack BYTES] [--stack-paint]
         [--background-only] [--code-resource TYPE,ID] [--map FILE]
 
 The output is MacBinary II, for hfsutils' "hcopy -m". Put start.o first.
@@ -22,6 +23,18 @@ and ID with the image in place of CODE 0, CODE 1 and SIZE: for example
 a screen saver module or an INIT. Then put start-coderes.o first. Each
 call to the resource relocates the image to its load address and jumps
 to main with the caller's stack.
+
+Memory. --size KB is the partition the SIZE resource asks for (preferred
+size) and --min-size KB the least it accepts (minimum size; default
+--size). --stack BYTES is the main thread's stack: the C library's
+start-up (runtime/libc/stack.c) lowers ApplLimit to make it, so it needs
+the C library, whose __mac_stack_config the linker writes it into.
+Without --stack the C library gives 64 KiB, less on a Mac with little
+memory. --stack-paint has the C library fill every stack with a pattern
+at its start, for measuring how much of it a program uses
+(__mac_stack_peak, macstack.h). The link stops when the minimum
+partition cannot hold the program, the stack and 32 KiB of heap, or when
+the stack is under 16 KiB.
 
 For C++, the linker also:
 - keeps one copy of each COMDAT group (inline functions, templates, type
@@ -40,7 +53,9 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from macres import file_type, macbinary, resource_fork, size_res  # noqa: E402
+from macres import (STACK_CONFIG, add_memory_arguments, check_memory,  # noqa: E402
+                    file_type, macbinary, patch_stack_config, resource_fork,
+                    size_res)
 import archive  # noqa: E402
 
 SHT_PROGBITS, SHT_SYMTAB, SHT_NOBITS, SHT_RELA = 1, 2, 8, 4
@@ -546,8 +561,7 @@ def main():
     ap.add_argument("-o", dest="output", required=True)
     ap.add_argument("--name")
     ap.add_argument("--creator", default="????")
-    ap.add_argument("--size", type=int, default=1024,
-                    help="memory partition in KiB")
+    add_memory_arguments(ap, 1024)
     ap.add_argument("--type", default="APPL",
                     help="file type (default APPL)")
     ap.add_argument("--background-only", action="store_true",
@@ -571,8 +585,21 @@ def main():
         objs += archive.select(objs, libs, ElfObject, defined_names,
                                referenced_names)
         image, syms, _ = link(objs, a.gc)
-    except (LinkError, archive.ArchiveError) as e:
+        image = bytearray(image)
+        config = syms.get(STACK_CONFIG)
+        if config and config[0] == "rel" and not a.code_resource:
+            patch_stack_config(image, config[1], a, "codelink")
+        elif (a.stack or a.stack_paint) and not a.code_resource:
+            raise LinkError("--stack and --stack-paint need the C library "
+                            f"(its {STACK_CONFIG}), which sets the stack at "
+                            "start-up")
+        image = bytes(image)
+    except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"codelink: error: {e}")
+    if not a.code_resource:
+        problem = check_memory(a, len(image), "codelink")
+        if problem:
+            sys.exit(f"codelink: error: {problem}")
     name = a.name or os.path.splitext(os.path.basename(a.output))[0]
     if a.code_resource:
         # One code resource: the image itself, with __start at offset 0.
@@ -586,7 +613,8 @@ def main():
         code0, code1 = code_resources(image)
         rsrc = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, code1),
                               (b"SIZE", -1,
-                               size_res(a.size, a.background_only))])
+                               size_res(a.size, a.background_only,
+                                        a.min_size))])
     open(a.output, "wb").write(macbinary(name, file_type(a.type),
                                          file_type(a.creator), b"", rsrc))
     if a.map:

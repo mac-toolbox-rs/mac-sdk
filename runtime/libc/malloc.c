@@ -20,7 +20,19 @@
  * (PowerPC before Mac OS 9 was not measured). The 2 of the 68k is enough for
  * every type of the 68k ABI, whose alignments are all 2 (_Alignof of long,
  * double and pointers is 2), but not for max_align_t, which clang gives 8.
- * Ask aligned_alloc, posix_memalign or memalign for more.
+ * Ask aligned_alloc, posix_memalign or memalign for more. On PowerPC malloc
+ * guarantees MALLOC_ALIGN (8, for double and long long, and what Rust's std
+ * relies on): a block from NewPtr or temporary memory that is less aligned
+ * (none was under Mac OS 9.2.1; earlier Memory Managers are not measured) is
+ * given back and replaced by an aligned one.
+ *
+ * Cost, measured with 4000 blocks: the Memory Manager adds 8 bytes to a
+ * block on a Plus (System 3.0; at least 12 bytes a block), 12 to 24 on
+ * System 7.6.1 and 16 to 31 under Mac OS 9.2.1 (16-byte granules). On the
+ * Plus NewPtr walks the heap, so each malloc costs time in proportion to the
+ * blocks alive: 3.7 ms with 250 blocks, 72 ms with 2000 to 4000 (a churn of
+ * 4000 mixed operations took 65 s there, 0.26 s on the Quadra 800 and 0.04 s
+ * for PowerPC under Mac OS 9.2.1, where malloc stays at 3 to 6 us).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -31,6 +43,7 @@
 #include <string.h>
 #include <Gestalt.h>
 #include <Memory.h>
+#include <macstack.h>
 #include "macos.h"
 
 /* The smallest block that can come from temporary memory. */
@@ -120,11 +133,27 @@ static int temp_free(void *p) {
   return 0;
 }
 
+/* The alignment malloc guarantees. */
+#if TARGET_CPU_PPC
+#define MALLOC_ALIGN 8
+#else
+#define MALLOC_ALIGN 2
+#endif
+
+static void *aligned_new(size_t align, size_t n);
+
 /* Gives a block of n bytes, or NULL with ENOMEM. */
 void *malloc(size_t n) {
-  void *p = NewPtr((Size)n);
+  void *p;
+  __mac_stack_check();
+  p = NewPtr((Size)n);
   if (!p)
     p = temp_alloc(n);
+  if (p && ((uintptr_t)p & (MALLOC_ALIGN - 1))) {
+    if (!(temp_blocks && temp_free(p)))
+      DisposePtr((Ptr)p);
+    p = aligned_new(MALLOC_ALIGN, n);
+  }
   if (!p)
     errno = ENOMEM;
   return p;
@@ -144,12 +173,17 @@ void free(void *p) {
 /* Gives a zeroed block for count objects of size bytes. */
 void *calloc(size_t count, size_t size) {
   Ptr p;
+  __mac_stack_check();
   if (size && count > (size_t)0x7FFFFFFF / size) {
     errno = ENOMEM;
     return NULL;
   }
   p = NewPtrClear((Size)(count * size));
-  if (!p && (p = temp_alloc(count * size)) != NULL)
+  if (p && ((uintptr_t)p & (MALLOC_ALIGN - 1))) {
+    DisposePtr(p);
+    p = NULL;
+  }
+  if (!p && (p = malloc(count * size)) != NULL)
     memset(p, 0, count * size);
   if (!p)
     errno = ENOMEM;
@@ -164,6 +198,7 @@ void *realloc(void *old, size_t n) {
   struct temp *t;
   if (!old)
     return malloc(n);
+  __mac_stack_check();
   if (temp_blocks && (t = find_temp(old)) != NULL) {
     /* A block of temporary memory moves to a new block. */
     void *q;
@@ -179,7 +214,7 @@ void *realloc(void *old, size_t n) {
   if (aligned_blocks && (a = take_aligned(old))) {
     /* Not in place: the block must stay aligned. */
     have = GetPtrSize(a->block) - ((char *)old - (char *)a->block);
-    p = NewPtr((Size)n);
+    p = malloc(n);
     if (!p) {
       a->next = aligned_blocks;   /* old stays valid */
       aligned_blocks = a;
@@ -206,8 +241,6 @@ void *realloc(void *old, size_t n) {
 /* Gives a block of n bytes at a multiple of align (a power of 2). */
 void *aligned_alloc(size_t align, size_t n) {
   Ptr p;
-  char *q;
-  struct aligned *a;
   if (!align || (align & (align - 1))) {
     errno = EINVAL;
     return NULL;
@@ -215,7 +248,16 @@ void *aligned_alloc(size_t align, size_t n) {
   p = malloc(n);
   if (!p || !((uintptr_t)p & (align - 1)))
     return p;
-  DisposePtr(p);
+  free(p); /* not DisposePtr: it may be a block of temporary memory */
+  return aligned_new(align, n);
+}
+
+/* Gives a block of n bytes at a multiple of align inside a larger NewPtr
+   block, and remembers it in the list. */
+static void *aligned_new(size_t align, size_t n) {
+  Ptr p;
+  char *q;
+  struct aligned *a;
   if (n > (size_t)0x7FFFFFFF - align - sizeof *a) {
     errno = ENOMEM;
     return NULL;
