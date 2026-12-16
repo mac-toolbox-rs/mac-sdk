@@ -12,9 +12,26 @@ for hfsutils' "hcopy -m".
 
     python3 peflink.py -o Hello.bin hello.o [more.o ...] [lib.a ...]
         [--imports imports.json] [--carbon] [--name Hello]
-        [--creator ????] [--size KB] [--pef out.pef] [--entry main]
+        [--creator ????] [--size KB] [--min-size KB] [--stack BYTES]
+        [--stack-paint] [--pef out.pef] [--entry main]
 
 imports.json comes from gen-imports.py.
+
+Memory. --size KB is the partition the SIZE resource asks for (preferred
+size) and --min-size KB the least it accepts (minimum size; default
+--size). --stack BYTES is the main thread's stack: the C library's
+start-up (runtime/libc/stack.c) makes it, from __mac_stack_config,
+which the linker writes it into; the linker also puts it in the cfrg
+resource (appStackSize), so that the Process Manager makes the stack and
+the start-up has nothing to do (Mac OS 9.2.1 adds 16 KiB). Without the C
+library only the cfrg is set.
+Without --stack the C library gives 64 KiB, less on a Mac with little
+memory. --stack-paint has the C library fill every stack with a pattern
+at its start, for measuring how much of it a program uses
+(__mac_stack_peak, macstack.h). The link stops when the minimum
+partition cannot hold the data section, the stack and 32 KiB of heap (the
+code is loaded outside the partition: hello, 222 KB of code and 56 KB of
+data, runs in 160 KiB under Mac OS 9.2.1), or when the stack is under 16 KiB.
 
 For C++, a strong definition replaces weak ones (inline functions,
 templates and type information are weak in XCOFF), and the linker
@@ -39,7 +56,9 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from macres import cfrg, file_type, macbinary, resource_fork, size_res  # noqa: E402
+from macres import (STACK_CONFIG, add_memory_arguments, cfrg,  # noqa: E402
+                    check_memory, file_type, macbinary, patch_stack_config,
+                    resource_fork, size_res)
 import archive  # noqa: E402
 
 # ---------------------------------------------------------------- XCOFF
@@ -664,9 +683,15 @@ def link(objs, imports, entry="main", gc=True):
     if mcs.out != "data" or mcs.smclas != XMC_DS:
         raise LinkError(f"{entry} has no function descriptor")
     main_off = mcs.pos + moff
-    return dict(code=bytes(code_img), data=bytes(data_img),
+    # Where the C library's stack configuration is, for --stack.
+    config = None
+    if STACK_CONFIG in globals_:
+        ccs, coff, _ = globals_[STACK_CONFIG]
+        if ccs.out == "data":
+            config = ccs.pos + coff
+    return dict(code=bytes(code_img), data=data_img,
                 data_size=data_size, fixups=fixups, main=main_off,
-                toc=toc_base)
+                toc=toc_base, stack_config=config)
 
 
 # ---------------------------------------------------------------- PEF
@@ -812,8 +837,7 @@ def main():
                     help="import from CarbonLib before InterfaceLib")
     ap.add_argument("--name", help="application name (default: output)")
     ap.add_argument("--creator", default="????")
-    ap.add_argument("--size", type=int, default=2048,
-                    help="memory partition in KiB")
+    add_memory_arguments(ap, 2048)
     ap.add_argument("--type", default="APPL",
                     help="file type (default APPL)")
     ap.add_argument("--background-only", action="store_true",
@@ -830,14 +854,30 @@ def main():
         objs = read_inputs(a.inputs, a.entry)
         imports = Imports(a.imports, a.carbon)
         img = link(objs, imports, a.entry, a.gc)
+        if img["stack_config"] is not None:
+            patch_stack_config(img["data"], img["stack_config"], a,
+                               "peflink")
+        elif a.stack_paint:
+            raise LinkError("--stack-paint needs the C library (its "
+                            f"{STACK_CONFIG})")
+        img["data"] = bytes(img["data"])
         pef = build_pef(img, imports)
-    except (LinkError, archive.ArchiveError) as e:
+    except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"peflink: error: {e}")
+    # The code fragment is not loaded into the SIZE partition (check_memory):
+    # only the data section counts.
+    problem = check_memory(a, img["data_size"], "peflink",
+                           "the program's data section")
+    if problem:
+        sys.exit(f"peflink: error: {problem}")
 
     name = a.name or os.path.splitext(os.path.basename(a.output))[0]
     creator = file_type(a.creator)
-    rsrc = resource_fork([(b"cfrg", 0, cfrg(name)),
-                          (b"SIZE", -1, size_res(a.size, a.background_only))])
+    # The Process Manager makes the stack that the cfrg asks for (plus 16
+    # KiB under Mac OS 9.2.1); the C library's start-up then leaves it.
+    rsrc = resource_fork([(b"cfrg", 0, cfrg(name, a.stack)),
+                          (b"SIZE", -1, size_res(a.size, a.background_only,
+                                                 a.min_size))])
     if a.pef:
         open(a.pef, "wb").write(pef)
     open(a.output, "wb").write(macbinary(name, file_type(a.type), creator, pef, rsrc))

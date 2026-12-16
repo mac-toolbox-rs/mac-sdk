@@ -2,7 +2,8 @@
 """Compile C sources and link them into a classic Mac OS application.
 
     python3 tools/macapp.py -o Hello.bin [--cpu fat|68k|ppc] [--name Hello]
-        [--creator ????] [--type APPL] [--size KB] [--background-only]
+        [--creator ????] [--type APPL] [--size KB] [--min-size KB]
+        [--stack BYTES] [--stack-paint] [--background-only]
         [--code-resource TYPE,ID] [--carbon] [--no-runtime] [--no-libc]
         [--lib DIR] [--large] [--console file|window]
         [--stdlib libc++|libstdc++]
@@ -34,6 +35,11 @@ stdout and stderr) is a pair of files next to the program, or with
 --console window a window (libmacconsole.a). The output is MacBinary
 II, for hfsutils' "hcopy -m".
 
+--size and --min-size are the partition (preferred and minimum, in KiB)
+of the SIZE resource; --stack is the main thread's stack in bytes, which
+the C library's start-up sets (64 KiB without it); --stack-paint fills
+the stacks with a pattern for measuring them (see tools/link/codelink.py
+and runtime/libc/include/macstack.h).
 --type sets the file type, and --background-only makes a faceless
 background application. With --code-resource TYPE,ID (68k only), the
 output is a file with one code resource in place of an application:
@@ -221,7 +227,10 @@ def build(cpu, a, clang, tmp, large=False):
     out = os.path.join(tmp, f"{cpu}.bin") if a.cpu == "fat" else a.output
     args = ["-o", out, "--name", a.name, "--size", str(a.size),
             "--type", a.type] + \
-        (["--background-only"] if a.background_only else [])
+        (["--background-only"] if a.background_only else []) + \
+        (["--min-size", str(a.min_size)] if a.min_size is not None else []) + \
+        (["--stack", str(a.stack)] if a.stack != 0 else []) + \
+        (["--stack-paint"] if a.stack_paint else [])
     if cpu == "68k" and a.code_resource:
         # A code resource: start-coderes.S in place of start.S, and the
         # program gives main.
@@ -264,6 +273,13 @@ def main():
     ap.add_argument("--creator", default="????")
     ap.add_argument("--size", type=int, default=1024,
                     help="memory partition in KiB")
+    ap.add_argument("--min-size", type=int,
+                    help="minimum memory partition in KiB (default --size)")
+    ap.add_argument("--stack", type=int, default=0,
+                    help="the main thread's stack in bytes (C library)")
+    ap.add_argument("--stack-paint", action="store_true",
+                    help="fill the stacks with a pattern at their start, "
+                    "for __mac_stack_peak (C library)")
     ap.add_argument("--lib", default=os.path.join(SDK, "lib"),
                     help="where runtime/build.sh put the runtime library")
     ap.add_argument("--no-runtime", dest="runtime", action="store_false",

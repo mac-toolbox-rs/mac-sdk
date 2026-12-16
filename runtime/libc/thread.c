@@ -20,6 +20,7 @@
 #include <Threads.h>
 #include <Events.h>
 #include <MacMemory.h>
+#include <macstack.h>
 #include "macos.h"
 
 /* The Thread Manager calls are newer than the oldest Systems; this file
@@ -43,6 +44,7 @@ struct __mac_thread {
   jmp_buf exit;
   const void **values;                 /* from malloc, nvalues long; NULL at first */
   unsigned nvalues;
+  struct __mac_stack stack;            /* its stack, for the overflow checks (stack.c) */
 };
 
 static struct __mac_thread main_thread;
@@ -75,11 +77,16 @@ static int have_manager(void) {
   return manager > 0;
 }
 
-/* Gives the processor to the next ready thread, and keeps errno. */
+/* Gives the processor to the next ready thread, and keeps errno. Checks
+   the current stack first (stack.c), and makes it current again when this
+   thread runs again. */
 static void yield(void) {
   int saved = errno;
+  struct __mac_stack *mine = __mac_stack_current;
+  __mac_stack_check();
   if (have_manager())
     YieldToAnyThread();
+  __mac_stack_current = mine;
   errno = saved;
 }
 
@@ -134,9 +141,17 @@ static int known(struct __mac_thread *t) {
    returns, the Thread Manager disposes of the thread. */
 static pascal void *thread_entry(void *param) {
   struct __mac_thread *t = param;
+  ThreadID id;
+  UInt32 free_bytes = 0;
+  if (GetCurrentThread(&id) == noErr && ThreadCurrentStackSpace(id, &free_bytes) == noErr)
+    __mac_stack_thread_start(&t->stack, id, free_bytes);
+  else
+    __mac_stack_current = NULL;
   if (setjmp(t->exit) == 0)
     t->result = t->start(t->arg);
   run_destructors(t);
+  __mac_stack_check();
+  __mac_stack_current = NULL; /* the stack goes away; the next thread sets its own */
   t->done = 1;
   if (t->detached)
     release(t);
@@ -198,9 +213,12 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
      current stack is a thread's (a block inside that heap): a thread could
      then use only the heap's free space, and malloc failed in a thread for
      anything but small blocks. So the heap grows to its limit once, before
-     the first thread, as the Thread Manager's documentation advises. */
+     the first thread, as the Thread Manager's documentation advises.
+     __crt_main has done so already (stack.c); this is for a program whose
+     start-up is not __crt_main. */
   if (!heap_grown) {
-    MaxApplZone();
+    if (TrapAvailable(0xA063 /* _MaxApplZone */))
+      MaxApplZone();
     heap_grown = 1;
   }
   t = calloc(1, sizeof *t);

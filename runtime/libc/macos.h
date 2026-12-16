@@ -153,4 +153,26 @@ void __mac_wait(void);
    Gives D0. In aslm.c. */
 long __mac_mpw_call(const void *fn, int nargs, const long *args);
 
+/* A stack the C library knows (stack.c): its lowest and highest address
+   (the guard words are at lo), and whether it was painted. */
+struct __mac_stack {
+  char *lo;
+  char *hi;
+  int painted;
+  unsigned long thread; /* the Thread Manager's ID of the thread that runs on it; 0: none known */
+};
+
+/* The current thread's stack, or NULL when it is not known. thread.c keeps
+   it across thread switches. */
+extern struct __mac_stack *__mac_stack_current;
+
+/* Sizes the main thread's stack, grows the heap, makes master pointers;
+   the first thing __crt_main does. */
+void __mac_stack_init(void);
+
+/* Makes s the current stack: a new thread's (the Thread Manager's thread
+   id), with free_bytes free below the stack pointer
+   (ThreadCurrentStackSpace). */
+void __mac_stack_thread_start(struct __mac_stack *s, unsigned long id, unsigned long free_bytes);
+
 #endif

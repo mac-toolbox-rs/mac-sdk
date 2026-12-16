@@ -24,8 +24,11 @@ void __libc_init_array(void);
 void __crt_main(void) {
   static char name[32];
   static char *argv[2] = { name, NULL };
-  const unsigned char *app = LMGetCurApName();
-  unsigned i, n = app[0] > 31 ? 31 : app[0];
+  const unsigned char *app;
+  unsigned i, n;
+  __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
+  app = LMGetCurApName();
+  n = app[0] > 31 ? 31 : app[0];
   for (i = 0; i < n; i++)
     name[i] = (char)app[1 + i];
   name[n] = 0;
