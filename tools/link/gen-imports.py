@@ -22,7 +22,11 @@ import sys
 # Libraries that not every System has, imported weakly although their
 # import libraries do not say so. A program examines Gestalt before it
 # calls them. ThreadsLib: the Thread Manager, built in from System 7.5.
-ALSO_WEAK = {"ThreadsLib"}
+# MPLibrary: Multiprocessing Services (version 2 is part of Mac OS 8.6
+# and later). DriverServicesLib: from System 7.5.2, on PCI Power Macs
+# only; it exports UpTime. The address of a weak function that the
+# Code Fragment Manager did not find is 0: test it before the first call.
+ALSO_WEAK = {"ThreadsLib", "MPLibrary", "DriverServicesLib"}
 
 nm, src, out = sys.argv[1:4]
 libs = {}

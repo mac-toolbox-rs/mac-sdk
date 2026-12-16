@@ -34,7 +34,8 @@ import struct
 import sys
 
 # Libraries that a program should not need to be present.
-WEAK = {"CarbonLib", "Apple;Carbon;Networking", "ControlStripLib"}
+WEAK = {"CarbonLib", "Apple;Carbon;Networking", "ControlStripLib",
+        "MPLibrary", "DriverServicesLib"}
 
 # The libraries that Apple's Universal Interfaces 3.4 link against. A
 # Mac OS install has hundreds more (drivers, Open Transport modules,
