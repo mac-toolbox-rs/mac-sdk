@@ -19,9 +19,35 @@ __start:
 	move.l	(%a1)+, %d0                  ; number of entries
 	bra	2f
 1:	move.l	(%a1)+, %d2                  ; offset of a 32-bit pointer
+	btst	#0, %d2
+	bne	9f
 	add.l	%d1, (0, %a0, %d2.l)
 2:	sub.l	#1, %d0
 	bpl	1b
+	bra	10f
+	; A pointer at an odd address. The absolute pointers in .eh_frame (the
+	; personality routine in a CIE, the LSDA in an FDE) follow byte-sized
+	; fields, and the 68000 cannot read or write a long word at an odd
+	; address (address error, system error 2). Read the four bytes into d3,
+	; add, and write them back.
+9:	lea	(0, %a0, %d2.l), %a2
+	move.b	(%a2)+, %d3
+	lsl.l	#8, %d3
+	move.b	(%a2)+, %d3
+	lsl.l	#8, %d3
+	move.b	(%a2)+, %d3
+	lsl.l	#8, %d3
+	move.b	(%a2)+, %d3
+	add.l	%d1, %d3
+	move.b	%d3, -(%a2)
+	lsr.l	#8, %d3
+	move.b	%d3, -(%a2)
+	lsr.l	#8, %d3
+	move.b	%d3, -(%a2)
+	lsr.l	#8, %d3
+	move.b	%d3, -(%a2)
+	bra	2b
+10:
 	; _FlushCodeCache only exists on systems that know 68020 caches.
 	; On System 6 on a 68000 Mac it is unimplemented, so call it only
 	; if its address differs from that of _Unimplemented. The 64K ROM

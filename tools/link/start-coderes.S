@@ -15,7 +15,7 @@
 	.text
 	.globl	__start
 __start:
-	movem.l	%d0-%d2/%a0-%a1, -(%sp)
+	movem.l	%d0-%d3/%a0-%a2, -(%sp)
 	lea	(__start, %pc), %a0          ; load address of the image
 	move.l	%a0, %d1
 	lea	(__coderes_base, %pc), %a1
@@ -28,9 +28,35 @@ __start:
 	move.l	(%a1)+, %d0                  ; number of entries
 	bra	2f
 1:	move.l	(%a1)+, %d2                  ; offset of a 32-bit pointer
+	btst	#0, %d2
+	bne	9f
 	add.l	%d1, (0, %a0, %d2.l)
 2:	sub.l	#1, %d0
 	bpl	1b
+	bra	10f
+	; A pointer at an odd address. The absolute pointers in .eh_frame (the
+	; personality routine in a CIE, the LSDA in an FDE) follow byte-sized
+	; fields, and the 68000 cannot read or write a long word at an odd
+	; address (address error, system error 2). Read the four bytes into d3,
+	; add, and write them back.
+9:	lea	(0, %a0, %d2.l), %a2
+	move.b	(%a2)+, %d3
+	lsl.l	#8, %d3
+	move.b	(%a2)+, %d3
+	lsl.l	#8, %d3
+	move.b	(%a2)+, %d3
+	lsl.l	#8, %d3
+	move.b	(%a2)+, %d3
+	add.l	%d1, %d3
+	move.b	%d3, -(%a2)
+	lsr.l	#8, %d3
+	move.b	%d3, -(%a2)
+	lsr.l	#8, %d3
+	move.b	%d3, -(%a2)
+	lsr.l	#8, %d3
+	move.b	%d3, -(%a2)
+	bra	2b
+10:
 	; See start.S: call _FlushCodeCache only where it is implemented.
 	move.w	0x28E, %d0                   ; ROM85
 	bmi	4f
@@ -43,7 +69,7 @@ __start:
 	cmp.l	%a1, %d2
 	beq	4f
 	.short	0xA0BD                       ; _FlushCodeCache
-4:	movem.l	(%sp)+, %d0-%d2/%a0-%a1
+4:	movem.l	(%sp)+, %d0-%d3/%a0-%a2
 	jmp	main
 
 	.data
