@@ -126,8 +126,11 @@ void __mac_cwd_set(short vref, long dir);
    PBHDeleteSync and one in PBGetCatInfoSync at once, passed 3 of 3 with the
    gate; but atkfile still died in 3 of 3, with one task alone in a File
    Manager call (PBHDeleteSync) at the time. So the gate narrows the fault
-   and does not remove it. FMSYNC(call) makes the call inside the gate on a
-   task, and as it is elsewhere. */
+   and does not remove it. What remained was the parameter block: the main
+   task may read it again after the call has returned to the task, so a task
+   follows each call with a barrier call before it leaves the gate (mp.c).
+   FMSYNC(call) makes the call inside the gate on a task, with the barrier
+   after it, and as it is elsewhere. */
 void __mac_fm_enter(void);
 short __mac_fm_leave(short err);
 #define FMSYNC(call) (__mac_fm_enter(), __mac_fm_leave(call))
