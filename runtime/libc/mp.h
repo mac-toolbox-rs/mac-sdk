@@ -39,16 +39,37 @@ enum { MAC_THREADS_NONE = 0, MAC_THREADS_COOPERATIVE = 1, MAC_THREADS_MP = 2 };
    (threadcfg.c has the default). */
 #define MAC_THREAD_CONFIG_MAGIC 0x54485244UL /* 'THRD' */
 enum { MAC_THREAD_CONFIG_AUTO = 0, MAC_THREAD_CONFIG_COOPERATIVE = 1, MAC_THREAD_CONFIG_NONE = 2 };
+/* Bits a program may add to the mode (MP mode only):
+   ROUTED_FILES: tasks never make File Manager calls themselves (the
+     default; kept so that a program can say so);
+   ROUTED_NET: tasks never make their own socket calls;
+   DIRECT_FILES: tasks make their own File Manager calls where the system
+     allows it (gestaltMPFileManager). Not the default: on Mac OS 9.2.1
+     under QEMU, programs whose threads made their own file calls sometimes
+     ended with an access fault inside the File Manager ("unexpectedly
+     quit, error of type 1"; tests mpio, atkfile, mpfile N), also with one
+     task call at a time (the gate below); the cause is not known. With the
+     calls routed to the main thread they never did. */
+enum {
+  MAC_THREAD_CONFIG_ROUTED_FILES = 0x100,
+  MAC_THREAD_CONFIG_ROUTED_NET = 0x200,
+  MAC_THREAD_CONFIG_DIRECT_FILES = 0x400
+};
 struct __mac_thread_config {
   unsigned long magic;
   unsigned long mode;
 };
 extern const struct __mac_thread_config __mac_thread_config;
 
-/* The mode the program asked for (MAC_THREAD_CONFIG_...). */
+/* The mode the program asked for (MAC_THREAD_CONFIG_...), and the extra
+   bits (MAC_THREAD_CONFIG_ROUTED_...). */
 static __inline__ unsigned long __mac_thread_config_mode(void) {
   const volatile struct __mac_thread_config *c = &__mac_thread_config;
-  return c->magic == MAC_THREAD_CONFIG_MAGIC ? c->mode : MAC_THREAD_CONFIG_AUTO;
+  return c->magic == MAC_THREAD_CONFIG_MAGIC ? (c->mode & 0xFF) : MAC_THREAD_CONFIG_AUTO;
+}
+static __inline__ unsigned long __mac_thread_config_bits(void) {
+  const volatile struct __mac_thread_config *c = &__mac_thread_config;
+  return c->magic == MAC_THREAD_CONFIG_MAGIC ? (c->mode & ~0xFFUL) : 0;
 }
 
 /* The mode, and whether the caller runs on the main thread (1 when not in MP
@@ -59,6 +80,51 @@ int __mac_in_main_task(void);
 #if defined(__powerpc__)
 /* 1 in MP mode. */
 extern int __mac_mp;
+
+/* What a task may do itself, decided once by __mac_mp_init (all 0 outside
+   MP mode):
+   __mac_mp_fm   File Manager calls (Gestalt gestaltMPCallableAPIsAttr bit
+                 gestaltMPFileManager, and no CarbonLib older than 1.2.5,
+                 TN2006), when the program asks for them with
+                 MAC_THREAD_CONFIG_DIRECT_FILES. The tasks' file calls are
+                 then made by the tasks (route.c: the "fm" and "fd" classes
+                 of routes.txt); otherwise the main thread makes them.
+   __mac_mp_net  its own AF_INET socket calls: synchronous .IPP calls
+                 (gestaltMPDeviceManager) and asynchronous ones started
+                 from a deferred task (DTInstall, MP-safe from Mac OS 9.0),
+                 whose completion routines wake the waiting task (socket.c).
+   Either is cleared by the MAC_THREAD_CONFIG_ROUTED_ bits. */
+extern int __mac_mp_fm;
+extern int __mac_mp_net;
+
+/* The calling task's semaphore (the one its waits sleep on), or 0 on the
+   main thread. Completion routines may signal it (MPSignalSemaphore is
+   interrupt-safe). */
+unsigned long __mac_mp_self_sem(void);
+/* Waits on the calling task's semaphore until a signal or the deadline
+   (__mac_microseconds; 0: none). A task only; callers check again. */
+void __mac_mp_block(unsigned long long deadline);
+
+/* The library's current folder (path.c): in MP mode the main thread's
+   default folder as it last saw it (each path call on the main thread
+   reads it again, chdir sets it); a task uses that copy and never the
+   default folder, which belongs to whichever process is current when the
+   File Manager runs a task's call. Outside MP mode 0 and 0, the default
+   folder. */
+void __mac_cwd(short *vref, long *dir);
+void __mac_cwd_set(short vref, long dir);
+
+/* The File Manager gate (MAC_THREAD_CONFIG_DIRECT_FILES only): an MP
+   task's File Manager calls are made one at a time (mp.c). Measured on Mac
+   OS 9.2.1: test mpio, which died in 15 of 15 runs with three tasks in
+   PBHDeleteSync and one in PBGetCatInfoSync at once, passed 3 of 3 with the
+   gate; but atkfile still died in 3 of 3, with one task alone in a File
+   Manager call (PBHDeleteSync) at the time. So the gate narrows the fault
+   and does not remove it. FMSYNC(call) makes the call inside the gate on a
+   task, and as it is elsewhere. */
+void __mac_fm_enter(void);
+short __mac_fm_leave(short err);
+#define FMSYNC(call) (__mac_fm_enter(), __mac_fm_leave(call))
 
 /* 1 when the caller is an MP task (not the main thread). */
 int __mac_mp_task_running(void);
@@ -118,7 +184,18 @@ void __mac_time_init_mp(void);
 void __mac_entropy_init_mp(void);
 #else
 #define __mac_mp 0
+#define __mac_mp_fm 0
+#define __mac_mp_net 0
 #define __mac_mp_on_task() 0
+static __inline__ void __mac_cwd(short *vref, long *dir) {
+  *vref = 0;
+  *dir = 0;
+}
+#define FMSYNC(call) (call)
+static __inline__ void __mac_cwd_set(short vref, long dir) {
+  (void)vref;
+  (void)dir;
+}
 #endif
 
 #endif

@@ -520,7 +520,7 @@ static int fifo_close(void *obj) {
 static long fifo_nread(void *obj) { return ux_nread(obj); }
 
 static const struct __mac_fd_ops fifo_ops = {fifo_read, fifo_write, fifo_ready, fifo_close, fifo_nread,
-                                             S_IFIFO};
+                                             S_IFIFO, NULL, NULL, NULL};
 
 /* Makes a named pipe: an empty file of type 'fifo'. */
 int mkfifo(const char *path, mode_t mode) {

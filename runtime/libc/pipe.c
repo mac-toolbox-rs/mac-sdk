@@ -123,7 +123,7 @@ static long pipe_nread(void *obj) {
 }
 
 static const struct __mac_fd_ops pipe_ops = {
-    pipe_read, pipe_write, pipe_ready, pipe_close, pipe_nread, S_IFIFO};
+    pipe_read, pipe_write, pipe_ready, pipe_close, pipe_nread, S_IFIFO, NULL, NULL, NULL};
 
 /* Makes a pipe: fds[0] reads what fds[1] writes. flags may have
    O_NONBLOCK and O_CLOEXEC (which changes nothing). */

@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <sys/uio.h>
 #include "macos.h"
+#include "mp.h"
 
 /* The file type and creator that open(..., O_CREAT) gives a new file, as
    in MPW's C library: a TEXT file that SimpleText opens. A program may
@@ -22,27 +23,212 @@ OSType _fcreator = 'ttxt';
 
 #define NFD 32
 
-static struct {
-  short ref;
+/* An open file description: what dup'd descriptors share (the file and its
+   offset, or the pipe or socket). The offset is the library's own: every
+   read and write gives the File Manager its position (fsFromStart), so pread
+   and pwrite never move it and a call is one File Manager request. */
+struct ofd {
+  short ref;            /* the File Manager's reference number of a file */
   int flags;            /* the open() flags */
-  char used;            /* 0 when the slot is free */
+  long pos;             /* a file's offset */
   const struct __mac_fd_ops *ops; /* a pipe's or a socket's, or NULL */
   void *obj;            /* the pipe or the socket */
+  int nfds;             /* descriptors that name it */
+  int calls;            /* calls in progress on it */
+  char used;            /* 0 when the slot is free */
+#if defined(__powerpc__)
+  volatile long lk;     /* a file's offset (read, write, lseek) */
+  volatile long ek;     /* a file's length, while a write makes it longer */
+#endif
+};
+
+static struct ofd ofds[NFD];
+static struct {
+  struct ofd *o;
+  char cloexec;
 } fds[NFD];
 
-/* Tells if fd is not an open file, and sets errno to EBADF if so. */
-static int bad(int fd) {
-  if (fd < 3 || fd >= NFD || !fds[fd].used) {
-    errno = EBADF;
-    return 1;
-  }
-  return 0;
-}
+/* In MP mode the table is shared by the main thread and the tasks (which
+   make their file calls themselves when the system allows it, route.c):
+   tab guards fds[], the slots of ofds[] and the counts, and is held only
+   around those (never across a call). A file's own lock is held across its
+   one File Manager call. A thread that holds either never waits for
+   another thread: the File Manager runs a task's call without the main
+   thread, and a proxy (a Thread Manager thread) never yields inside a
+   synchronous call. */
+#if defined(__powerpc__)
+static volatile long tab;
+#define TLOCK() (__mac_mp ? __mac_ll_lock(&tab) : (void)0)
+#define TUNLOCK() (__mac_mp ? __mac_ll_unlock(&tab) : (void)0)
+#define OLOCK(o) (__mac_mp ? __mac_ll_lock(&(o)->lk) : (void)0)
+#define OUNLOCK(o) (__mac_mp ? __mac_ll_unlock(&(o)->lk) : (void)0)
+#define ELOCK(o) (__mac_mp ? __mac_ll_lock(&(o)->ek) : (void)0)
+#define EUNLOCK(o) (__mac_mp ? __mac_ll_unlock(&(o)->ek) : (void)0)
+#else
+#define TLOCK() ((void)0)
+#define TUNLOCK() ((void)0)
+#define OLOCK(o) ((void)0)
+#define OUNLOCK(o) ((void)0)
+#define ELOCK(o) ((void)0)
+#define EUNLOCK(o) ((void)0)
+#endif
 
 /* Sets errno for a File Manager error and gives -1. */
 static int fail(OSErr err) {
   errno = __mac_errno(err);
   return -1;
+}
+
+/* Tells if the caller may use o: on an MP task only a file (when the tasks
+   make File Manager calls) or an object that says so. */
+static int allowed(struct ofd *o) {
+#if defined(__powerpc__)
+  if (__mac_mp && __mac_mp_on_task())
+    return o->ops ? (o->ops->direct && o->ops->direct(o->obj)) : __mac_mp_fm;
+#endif
+  (void)o;
+  return 1;
+}
+
+/* Closes the file or the object of a description nobody uses any more, and
+   frees the slot. */
+static int final(struct ofd *o) {
+  int r = 0;
+  if (o->ops) {
+    r = o->ops->close(o->obj);
+  } else {
+    ParamBlockRec pb;
+    OSErr err;
+    memset(&pb, 0, sizeof pb);
+    pb.ioParam.ioRefNum = o->ref;
+    err = FMSYNC(PBCloseSync(&pb));
+    if (err != noErr)
+      r = fail(err);
+  }
+  TLOCK();
+  o->ops = NULL;
+  o->obj = NULL;
+  o->used = 0;
+  TUNLOCK();
+  return r;
+}
+
+/* Takes a call reference on the description of fd: it stays (and so does
+   its object) until put, also when fd is closed meanwhile. */
+static struct ofd *get(int fd) {
+  struct ofd *o = NULL;
+  TLOCK();
+  if (fd >= 3 && fd < NFD && (o = fds[fd].o) != NULL)
+    o->calls++;
+  TUNLOCK();
+  if (!o) {
+    errno = EBADF;
+    return NULL;
+  }
+  return o;
+}
+
+static void put(struct ofd *o) {
+  int last;
+  TLOCK();
+  last = --o->calls == 0 && o->nfds == 0;
+  TUNLOCK();
+  if (last)
+    final(o);
+}
+
+/* get, for a call that the caller may make itself (allowed); EBADF when
+   fd changed under a task's call to something it may not touch. */
+static struct ofd *use(int fd) {
+  struct ofd *o = get(fd);
+  if (o && !allowed(o)) {
+    put(o);
+    errno = EBADF;
+    return NULL;
+  }
+  return o;
+}
+
+/* Drops a descriptor's hold on o (the table lock held): gives 1 when o must
+   be closed now (final), 2 when other threads are in its calls and must be
+   woken (the caller then holds a call reference: abort, then put). */
+static int drop(struct ofd *o) {
+  if (--o->nfds > 0)
+    return 0;
+  if (o->calls == 0)
+    return 1;
+  if (o->ops && o->ops->abort) {
+    o->calls++;
+    return 2;
+  }
+  return 0;
+}
+
+static int after_drop(struct ofd *o, int what) {
+  if (what == 1)
+    return final(o);
+  if (what == 2) {
+    o->ops->abort(o->obj);
+    put(o);
+  }
+  return 0;
+}
+
+/* A free description slot (the table lock held), or NULL. */
+static struct ofd *new_ofd(void) {
+  int i;
+  for (i = 0; i < NFD; i++)
+    if (!ofds[i].used) {
+      struct ofd *o = &ofds[i];
+      memset(o, 0, sizeof *o);
+      o->used = 1;
+      o->nfds = 1;
+      return o;
+    }
+  return NULL;
+}
+
+/* The lowest free descriptor that is min or more (the table lock held), or
+   -1. */
+static int free_slot(int min) {
+  int fd;
+  for (fd = min < 3 ? 3 : min; fd < NFD; fd++)
+    if (!fds[fd].o)
+      return fd;
+  return -1;
+}
+
+/* Gives a descriptor for a file or an object, or -1 with EMFILE. */
+static int install(short ref, const struct __mac_fd_ops *ops, void *obj, int flags) {
+  struct ofd *o;
+  int fd;
+  TLOCK();
+  fd = free_slot(3);
+  o = fd < 0 ? NULL : new_ofd();
+  if (o) {
+    o->ref = ref;
+    o->flags = flags;
+    o->ops = ops;
+    o->obj = obj;
+    fds[fd].o = o;
+    fds[fd].cloexec = (flags & O_CLOEXEC) != 0;
+  }
+  TUNLOCK();
+  if (!o) {
+    errno = EMFILE;
+    return -1;
+  }
+  return fd;
+}
+
+int __mac_fd_direct(int fd) {
+  struct ofd *o = get(fd);
+  int r;
+  if (!o)
+    return 0;
+  r = allowed(o);
+  put(o);
+  return r;
 }
 
 /* Gives the length of path without the suffix "/..namedfork/rsrc" or
@@ -63,15 +249,48 @@ static size_t fork_suffix(const char *path, int *rsrc) {
   return n;
 }
 
+/* Makes a file with the type and creator of new files. The H calls name
+   the library's current folder (mp.h; 0 and 0 outside MP mode, the default
+   folder). The 64K ROM has no HFS calls. */
+static OSErr new_file(StringPtr name) {
+  HParamBlockRec pb;
+  short vref;
+  long dir;
+  OSErr err;
+  if (!__mac_has_hfs())
+    return Create(name, 0, _fcreator, _ftype);
+  __mac_cwd(&vref, &dir);
+  memset(&pb, 0, sizeof pb);
+  pb.fileParam.ioNamePtr = name;
+  pb.fileParam.ioVRefNum = vref;
+  pb.fileParam.ioDirID = dir;
+  err = FMSYNC(PBHCreateSync(&pb));
+  if (err != noErr)
+    return err;
+  memset(&pb, 0, sizeof pb);
+  pb.fileParam.ioNamePtr = name;
+  pb.fileParam.ioVRefNum = vref;
+  pb.fileParam.ioDirID = dir;
+  if (FMSYNC(PBHGetFInfoSync(&pb)) == noErr) {
+    pb.fileParam.ioFlFndrInfo.fdType = _ftype;
+    pb.fileParam.ioFlFndrInfo.fdCreator = _fcreator;
+    pb.fileParam.ioDirID = dir;
+    FMSYNC(PBHSetFInfoSync(&pb));
+  }
+  return noErr;
+}
+
 /* Opens the data fork of a file, and makes it if O_CREAT is set. A path
    that ends in "/..namedfork/rsrc" opens the resource fork. */
 int open(const char *path, int flags, ...) {
   Str255 name;
-  ParamBlockRec pb;
+  HParamBlockRec pb;
   OSErr err;
   int fd, acc = flags & O_ACCMODE, rsrc;
   char file[PATH_MAX];
   size_t len = fork_suffix(path, &rsrc);
+  short vref;
+  long dir;
 
   if (len != strlen(path)) {
     if (len >= sizeof file) {
@@ -85,21 +304,22 @@ int open(const char *path, int flags, ...) {
   if (__mac_path(path, name) < 0)
     return -1;
   {
-    /* A named pipe (mkfifo) is a file of type 'fifo' (unix.c). */
+    /* A named pipe (mkfifo) is a file of type 'fifo' (unix.c), which only
+       the main thread may open. */
     CInfoPBRec ci;
     Str255 ciname;
     if (__mac_cat_info(path, &ci, ciname) == noErr && !(ci.hFileInfo.ioFlAttrib & 0x10) &&
-        ci.hFileInfo.ioFlFndrInfo.fdType == 'fifo')
+        ci.hFileInfo.ioFlFndrInfo.fdType == 'fifo') {
+#if defined(__powerpc__)
+      extern int __mac_route_fifo_open(const char *path, int flags);
+      if (__mac_mp_on_task())
+        return __mac_route_fifo_open(path, flags);
+#endif
       return __mac_fifo_open(path, flags);
-  }
-  for (fd = 3; fd < NFD && fds[fd].used; fd++)
-    ;
-  if (fd == NFD) {
-    errno = EMFILE;
-    return -1;
+    }
   }
   if (flags & O_CREAT) {
-    err = Create(name, 0, _fcreator, _ftype);
+    err = new_file(name);
     if (err == dupFNErr) {
       if (flags & O_EXCL)
         return fail(err);
@@ -107,143 +327,198 @@ int open(const char *path, int flags, ...) {
       return fail(err);
     }
   }
-  pb.ioParam.ioCompletion = 0;
-  pb.ioParam.ioNamePtr = name;
-  pb.ioParam.ioVRefNum = 0;
-  pb.ioParam.ioVersNum = 0;
-  pb.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm
-                         : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
-  pb.ioParam.ioMisc = 0;
-  err = rsrc ? PBOpenRFSync(&pb) : PBOpenSync(&pb);
+  memset(&pb, 0, sizeof pb);
+  if (__mac_has_hfs()) {
+    __mac_cwd(&vref, &dir);
+    pb.ioParam.ioNamePtr = name;
+    pb.ioParam.ioVRefNum = vref;
+    pb.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
+    pb.fileParam.ioDirID = dir;
+    err = rsrc ? FMSYNC(PBHOpenRFSync(&pb)) : FMSYNC(PBHOpenSync(&pb));
+  } else {
+    ParamBlockRec ob;
+    memset(&ob, 0, sizeof ob);
+    ob.ioParam.ioNamePtr = name;
+    ob.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
+    err = rsrc ? FMSYNC(PBOpenRFSync(&ob)) : FMSYNC(PBOpenSync(&ob));
+    pb.ioParam.ioRefNum = ob.ioParam.ioRefNum;
+  }
   if (err != noErr)
     return fail(err);
   if ((flags & O_TRUNC) && acc != O_RDONLY) {
-    err = SetEOF(pb.ioParam.ioRefNum, 0);
+    ParamBlockRec eb;
+    memset(&eb, 0, sizeof eb);
+    eb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
+    eb.ioParam.ioMisc = 0;
+    err = FMSYNC(PBSetEOFSync(&eb));
     if (err != noErr) {
-      FSClose(pb.ioParam.ioRefNum);
+      memset(&eb, 0, sizeof eb);
+      eb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
+      FMSYNC(PBCloseSync(&eb));
       return fail(err);
     }
   }
-  fds[fd].ref = pb.ioParam.ioRefNum;
-  fds[fd].flags = flags;
-  fds[fd].used = 1;
+  fd = install(pb.ioParam.ioRefNum, NULL, NULL, flags);
+  if (fd < 0) {
+    ParamBlockRec cb;
+    memset(&cb, 0, sizeof cb);
+    cb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
+    FMSYNC(PBCloseSync(&cb));
+  }
   return fd;
 }
 
-/* Tells if a descriptor other than fd has the same open file, pipe or
-   socket (a copy from dup). */
-static int shared(int fd) {
-  int i;
-  for (i = 3; i < NFD; i++)
-    if (i != fd && fds[i].used && fds[i].ops == fds[fd].ops &&
-        (fds[i].ops ? fds[i].obj == fds[fd].obj : fds[i].ref == fds[fd].ref))
-      return 1;
-  return 0;
-}
-
 /* Closes fd. The file, pipe or socket closes when its last descriptor
-   closes. */
+   closes and no other thread is in one of its calls; a socket that another
+   thread waits in is told first (abort), and that thread's call comes back
+   with an error. */
 int close(int fd) {
-  OSErr err = noErr;
-  int r = 0;
+  struct ofd *o;
+  int what;
   if (fd >= 0 && fd < 3)
     return 0;
-  if (bad(fd))
-    return -1;
-  fds[fd].used = 0;
-  if (fds[fd].ops) {
-    fds[fd].used = 1;
-    if (!shared(fd))
-      r = fds[fd].ops->close(fds[fd].obj);
-    fds[fd].used = 0;
-    fds[fd].ops = 0;
-    return r;
+  TLOCK();
+  o = fd >= 3 && fd < NFD ? fds[fd].o : NULL;
+  if (o) {
+    fds[fd].o = NULL;
+    what = drop(o);
   }
-  fds[fd].used = 1;
-  if (!shared(fd))
-    err = FSClose(fds[fd].ref);
-  fds[fd].used = 0;
-  return err == noErr ? 0 : fail(err);
+  TUNLOCK();
+  if (!o) {
+    errno = EBADF;
+    return -1;
+  }
+  return after_drop(o, what);
 }
 
 /* Gives a new descriptor for an object that is not a file (a pipe or a
    socket). The calls of "ops" read, write and close it. */
 int __mac_fd_new(const struct __mac_fd_ops *ops, void *obj, int flags) {
-  int fd;
-  for (fd = 3; fd < NFD && fds[fd].used; fd++)
-    ;
-  if (fd == NFD) {
-    errno = EMFILE;
-    return -1;
-  }
-  fds[fd].ref = 0;
-  fds[fd].flags = flags;
-  fds[fd].ops = ops;
-  fds[fd].obj = obj;
-  fds[fd].used = 1;
-  return fd;
+  return install(0, ops, obj, flags);
 }
 
 /* Gives the object of a descriptor, if its calls are "ops" (or any calls,
    for NULL), and its flags. Sets ENOTSOCK for other descriptors. */
 void *__mac_fd_obj(int fd, const struct __mac_fd_ops *ops, int *flags) {
+  struct ofd *o;
+  void *obj = NULL;
   if (fd >= 0 && fd < 3) {
     errno = ENOTSOCK;
     return 0;
   }
-  if (bad(fd))
-    return 0;
-  if (!fds[fd].ops || (ops && fds[fd].ops != ops)) {
+  TLOCK();
+  o = fd >= 3 && fd < NFD ? fds[fd].o : NULL;
+  if (o && o->ops && (!ops || o->ops == ops)) {
+    obj = o->obj;
+    if (flags)
+      *flags = o->flags;
+  }
+  TUNLOCK();
+  if (!obj)
+    errno = o ? ENOTSOCK : EBADF;
+  return obj;
+}
+
+void *__mac_fd_get(int fd, const struct __mac_fd_ops *ops, int *flags, void **h) {
+  struct ofd *o;
+  if (fd >= 0 && fd < 3) {
     errno = ENOTSOCK;
     return 0;
   }
+  if (!(o = use(fd)))
+    return NULL;
+  if (!o->ops || (ops && o->ops != ops)) {
+    put(o);
+    errno = ENOTSOCK;
+    return NULL;
+  }
   if (flags)
-    *flags = fds[fd].flags;
-  return fds[fd].obj;
+    *flags = o->flags;
+  *h = o;
+  return o->obj;
+}
+
+void *__mac_fd_hold(int fd, const struct __mac_fd_ops **ops, void **obj) {
+  struct ofd *o = use(fd);
+  if (!o)
+    return NULL;
+  *ops = o->ops;
+  *obj = o->obj;
+  return o;
+}
+
+void __mac_fd_put(void *h) {
+  put(h);
 }
 
 /* Gives the calls of a descriptor, or NULL for a file. */
 const struct __mac_fd_ops *__mac_fd_ops(int fd) {
-  if (fd < 3 || fd >= NFD || !fds[fd].used)
-    return 0;
-  return fds[fd].ops;
+  const struct __mac_fd_ops *ops = NULL;
+  TLOCK();
+  if (fd >= 3 && fd < NFD && fds[fd].o)
+    ops = fds[fd].o->ops;
+  TUNLOCK();
+  return ops;
 }
 
 /* Makes descriptor to (3 or more) a copy of descriptor from. The two
-   share the file and its mark. */
-static int copy_fd(int from, int to) {
+   share the file and its offset. */
+static int copy_fd(int from, int to, int cloexec) {
+  struct ofd *o, *old = NULL;
+  int what = 0;
   if (from >= 0 && from < 3) {
     errno = EINVAL;            /* the console has no descriptor slot */
     return -1;
   }
-  if (bad(from))
+  TLOCK();
+  o = from >= 3 && from < NFD ? fds[from].o : NULL;
+  if (o && to != from) {
+    old = fds[to].o;
+    if (old)
+      what = drop(old);
+    fds[to].o = o;
+    fds[to].cloexec = (char)cloexec;
+    o->nfds++;
+  }
+  TUNLOCK();
+  if (!o) {
+    errno = EBADF;
     return -1;
-  if (to == from)
-    return to;
-  if (fds[to].used)
-    close(to);
-  fds[to] = fds[from];
+  }
+  if (old)
+    after_drop(old, what);
   return to;
 }
 
-/* Gives the lowest free descriptor that is min or more, or -1 with
-   EMFILE. */
-static int free_fd(int min) {
-  int fd;
-  for (fd = min < 3 ? 3 : min; fd < NFD; fd++)
-    if (!fds[fd].used)
-      return fd;
-  errno = EMFILE;
-  return -1;
+/* Gives the lowest free descriptor that is min or more, and makes it a
+   copy of from, in one step. */
+static int dup_from(int from, int min, int cloexec) {
+  struct ofd *o;
+  int to = -1;
+  if (from >= 0 && from < 3) {
+    errno = EINVAL;
+    return -1;
+  }
+  TLOCK();
+  o = from >= 3 && from < NFD ? fds[from].o : NULL;
+  if (o && (to = free_slot(min)) >= 0) {
+    fds[to].o = o;
+    fds[to].cloexec = (char)cloexec;
+    o->nfds++;
+  }
+  TUNLOCK();
+  if (!o) {
+    errno = EBADF;
+    return -1;
+  }
+  if (to < 0)
+    errno = EMFILE;
+  return to;
 }
 
 /* Gives a new descriptor for the file of fd. */
 int dup(int fd) {
-  int to;
-  if (bad(fd))
-    return -1;
-  to = free_fd(3);
-  return to < 0 ? -1 : copy_fd(fd, to);
+  return dup_from(fd, 3, 0);
 }
 
 /* Makes descriptor to a copy of descriptor fd. */
@@ -252,39 +527,60 @@ int dup2(int fd, int to) {
     errno = EBADF;
     return -1;
   }
-  return copy_fd(fd, to);
+  return copy_fd(fd, to, 0);
 }
 
-/* The fcntl commands for descriptors: F_DUPFD, F_GETFD, F_SETFD, F_GETFL
-   and F_SETFL (O_APPEND and O_NONBLOCK; reads and writes never wait for
-   long, so O_NONBLOCK changes nothing). */
+/* The fcntl commands for descriptors: F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD,
+   F_SETFD, F_GETFL and F_SETFL (O_APPEND and O_NONBLOCK; reads and writes
+   of files never wait for long, so O_NONBLOCK changes nothing for them).
+   FD_CLOEXEC is kept, and means nothing: no program is ever started. */
 int fcntl(int fd, int cmd, ...) {
   va_list ap;
-  int arg, to;
+  int arg, r = 0;
+  struct ofd *o;
   va_start(ap, cmd);
   arg = va_arg(ap, int);
   va_end(ap);
   if (fd >= 0 && fd < 3)
     return cmd == F_GETFL ? (fd == 0 ? O_RDONLY : O_WRONLY) : 0;
-  if (bad(fd))
-    return -1;
   switch (cmd) {
   case F_DUPFD:
-    to = free_fd(arg);
-    return to < 0 ? -1 : copy_fd(fd, to);
-  case F_GETFD:
-  case F_SETFD:
-    return 0;
-  case F_GETFL:
-    return fds[fd].flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
-  case F_SETFL:
-    fds[fd].flags = ((fds[fd].flags & ~(O_APPEND | O_NONBLOCK)) |
-                            (arg & (O_APPEND | O_NONBLOCK)));
-    return 0;
-  default:
+    return dup_from(fd, arg, 0);
+#ifdef F_DUPFD_CLOEXEC
+  case F_DUPFD_CLOEXEC:
+    return dup_from(fd, arg, 1);
+#endif
+  }
+  TLOCK();
+  o = fd >= 3 && fd < NFD ? fds[fd].o : NULL;
+  if (o) {
+    switch (cmd) {
+    case F_GETFD:
+      r = fds[fd].cloexec ? FD_CLOEXEC : 0;
+      break;
+    case F_SETFD:
+      fds[fd].cloexec = (arg & FD_CLOEXEC) != 0;
+      break;
+    case F_GETFL:
+      r = o->flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
+      break;
+    case F_SETFL:
+      o->flags = (o->flags & ~(O_APPEND | O_NONBLOCK)) | (arg & (O_APPEND | O_NONBLOCK));
+      break;
+    default:
+      r = -2;
+    }
+  }
+  TUNLOCK();
+  if (!o) {
+    errno = EBADF;
+    return -1;
+  }
+  if (r == -2) {
     errno = EINVAL;
     return -1;
   }
+  return r;
 }
 
 /* Writes the file's buffers to the disk, and then its volume's: the
@@ -295,46 +591,103 @@ int fsync(int fd) {
   ParamBlockRec pb;
   FCBPBRec fcb;
   OSErr err;
+  struct ofd *o;
   if (fd >= 0 && fd < 3)
     return 0;
-  if (bad(fd))
+  if (!(o = use(fd)))
     return -1;
-  if (fds[fd].ops)
+  if (o->ops) {
+    put(o);
     return 0;
-  pb.ioParam.ioCompletion = 0;
-  pb.ioParam.ioRefNum = fds[fd].ref;
-  err = PBFlushFileSync(&pb);
-  if (err != noErr)
-    return fail(err);
-  if (!__mac_has_hfs()) /* the 64K ROM has no GetFCBInfo */
-    return 0;
-  memset(&fcb, 0, sizeof fcb);
-  fcb.ioRefNum = fds[fd].ref;
-  if (PBGetFCBInfoSync(&fcb) == noErr)
-    err = FlushVol(NULL, fcb.ioFCBVRefNum);
+  }
+  memset(&pb, 0, sizeof pb);
+  pb.ioParam.ioRefNum = o->ref;
+  err = FMSYNC(PBFlushFileSync(&pb));
+  if (err == noErr && __mac_has_hfs()) { /* the 64K ROM has no GetFCBInfo */
+    memset(&fcb, 0, sizeof fcb);
+    fcb.ioRefNum = o->ref;
+    if (FMSYNC(PBGetFCBInfoSync(&fcb)) == noErr) {
+      memset(&pb, 0, sizeof pb);
+      pb.ioParam.ioVRefNum = fcb.ioFCBVRefNum;
+      err = FMSYNC(PBFlushVolSync(&pb));
+    }
+  }
+  put(o);
   return err == noErr ? 0 : fail(err);
+}
+
+/* One read or write of a file at a position (fsFromStart), or at its end
+   (fsFromLEOF, append). Gives the File Manager result; *count is in and
+   out; *at gets the position after the bytes. A write past the end makes
+   the file longer first, as the File Manager will not: to pos, and only
+   longer, under the description's length lock, so that two threads whose
+   writes past the end fail together never cut off each other's bytes
+   (pwrite takes no other lock). */
+static OSErr file_io(struct ofd *o, int wr, void *buf, long *count, long pos, int append, long *at) {
+  ParamBlockRec pb;
+  OSErr err;
+  int tries;
+  for (tries = 0; tries < 2; tries++) {
+    memset(&pb, 0, sizeof pb);
+    pb.ioParam.ioRefNum = o->ref;
+    pb.ioParam.ioBuffer = buf;
+    pb.ioParam.ioReqCount = *count;
+    pb.ioParam.ioPosMode = append ? fsFromLEOF : fsFromStart;
+    pb.ioParam.ioPosOffset = append ? 0 : pos;
+    err = wr ? FMSYNC(PBWriteSync(&pb)) : FMSYNC(PBReadSync(&pb));
+    if (wr && !append && (err == eofErr || err == posErr) && tries == 0) {
+      ParamBlockRec eb;
+      OSErr e2;
+      ELOCK(o);
+      memset(&eb, 0, sizeof eb);
+      eb.ioParam.ioRefNum = o->ref;
+      e2 = FMSYNC(PBGetEOFSync(&eb));
+      if (e2 == noErr && (long)eb.ioParam.ioMisc < pos) {
+        memset(&eb, 0, sizeof eb);
+        eb.ioParam.ioRefNum = o->ref;
+        eb.ioParam.ioMisc = (Ptr)pos;
+        e2 = FMSYNC(PBSetEOFSync(&eb));
+      }
+      EUNLOCK(o);
+      if (e2 != noErr)
+        break;
+      continue;
+    }
+    break;
+  }
+  *count = pb.ioParam.ioActCount;
+  if (at)
+    *at = append ? pb.ioParam.ioPosOffset : pos + pb.ioParam.ioActCount;
+  return err;
 }
 
 /* Reads up to n bytes from fd (the console for descriptor 0). */
 ssize_t read(int fd, void *buf, size_t n) {
   long count = (long)n;
   OSErr err;
+  struct ofd *o;
   if (fd == 0) {
     count = __mac_console_read(buf, n);
     if (count < 0)
       errno = EIO;
     return count;
   }
-  if (bad(fd))
+  if (!(o = use(fd)))
     return -1;
-  if ((fds[fd].flags & O_ACCMODE) == O_WRONLY) {
+  if ((o->flags & O_ACCMODE) == O_WRONLY) {
+    put(o);
     errno = EBADF;
     return -1;
   }
-  if (fds[fd].ops)
-    return fds[fd].ops->read(fds[fd].obj, buf, n,
-                             (fds[fd].flags & O_NONBLOCK) != 0);
-  err = FSRead(fds[fd].ref, &count, buf);
+  if (o->ops) {
+    count = o->ops->read(o->obj, buf, n, (o->flags & O_NONBLOCK) != 0);
+    put(o);
+    return count;
+  }
+  OLOCK(o);
+  err = file_io(o, 0, buf, &count, o->pos, 0, &o->pos);
+  OUNLOCK(o);
+  put(o);
   if (err != noErr && err != eofErr)
     return fail(err);
   return count;
@@ -344,110 +697,169 @@ ssize_t read(int fd, void *buf, size_t n) {
 ssize_t write(int fd, const void *buf, size_t n) {
   long count = (long)n;
   OSErr err;
+  struct ofd *o;
   if (fd == 1 || fd == 2) {
     __mac_console_write(buf, n);
     return (ssize_t)n;
   }
-  if (bad(fd))
+  if (!(o = use(fd)))
     return -1;
-  if ((fds[fd].flags & O_ACCMODE) == O_RDONLY) {
+  if ((o->flags & O_ACCMODE) == O_RDONLY) {
+    put(o);
     errno = EBADF;
     return -1;
   }
-  if (fds[fd].ops)
-    return fds[fd].ops->write(fds[fd].obj, buf, n,
-                              (fds[fd].flags & O_NONBLOCK) != 0);
-  if (fds[fd].flags & O_APPEND) {
-    err = SetFPos(fds[fd].ref, fsFromLEOF, 0);
-    if (err != noErr)
-      return fail(err);
+  if (o->ops) {
+    count = o->ops->write(o->obj, buf, n, (o->flags & O_NONBLOCK) != 0);
+    put(o);
+    return count;
   }
-  err = FSWrite(fds[fd].ref, &count, buf);
+  OLOCK(o);
+  err = file_io(o, 1, (void *)buf, &count, o->pos, (o->flags & O_APPEND) != 0, &o->pos);
+  OUNLOCK(o);
+  put(o);
   if (err != noErr)
     return fail(err);
   return count;
 }
 
-/* Moves the mark of fd, and makes the file longer if the new mark is
+/* Moves the offset of fd, and makes the file longer if the new offset is
    after its end. */
 off_t lseek(int fd, off_t offset, int whence) {
-  short ref;
   long pos, eof;
+  ParamBlockRec pb;
   OSErr err;
+  struct ofd *o;
   if (fd >= 0 && fd < 3) {
     errno = ESPIPE;
     return -1;
   }
-  if (bad(fd))
+  if (!(o = use(fd)))
     return -1;
-  if (fds[fd].ops) {
+  if (o->ops) {
+    put(o);
     errno = ESPIPE;
     return -1;
   }
-  ref = fds[fd].ref;
-  /* Work out the new mark, so that a seek past the end can grow the file
-     as POSIX says. */
-  err = GetEOF(ref, &eof);
-  if (err == noErr)
-    err = GetFPos(ref, &pos);
-  if (err != noErr)
-    return fail(err);
-  if (whence == SEEK_SET)
-    pos = 0;
-  else if (whence == SEEK_END)
-    pos = eof;
-  else if (whence != SEEK_CUR) {
-    errno = EINVAL;
-    return -1;
+  OLOCK(o);
+  ELOCK(o); /* the length must not grow between GetEOF and SetEOF (file_io) */
+  memset(&pb, 0, sizeof pb);
+  pb.ioParam.ioRefNum = o->ref;
+  err = FMSYNC(PBGetEOFSync(&pb));
+  eof = (long)pb.ioParam.ioMisc;
+  pos = o->pos;
+  if (err == noErr) {
+    if (whence == SEEK_SET)
+      pos = 0;
+    else if (whence == SEEK_END)
+      pos = eof;
+    else if (whence != SEEK_CUR)
+      err = 1;
   }
-  if (offset > 0x7FFFFFFF - pos || pos + offset < 0) {
-    errno = EINVAL;
-    return -1;
-  }
-  pos += (long)offset;
-  if (pos > eof) {
-    if ((fds[fd].flags & O_ACCMODE) == O_RDONLY) {
-      errno = EINVAL;
-      return -1;
+  if (err == noErr && (offset > 0x7FFFFFFF - pos || pos + offset < 0))
+    err = 1;
+  if (err == noErr) {
+    pos += (long)offset;
+    if (pos > eof) {
+      if ((o->flags & O_ACCMODE) == O_RDONLY) {
+        err = 1;
+      } else {
+        memset(&pb, 0, sizeof pb);
+        pb.ioParam.ioRefNum = o->ref;
+        pb.ioParam.ioMisc = (Ptr)pos;
+        err = FMSYNC(PBSetEOFSync(&pb));
+      }
     }
-    err = SetEOF(ref, pos);
-    if (err != noErr)
-      return fail(err);
   }
-  err = SetFPos(ref, fsFromStart, pos);
+  EUNLOCK(o);
+  if (err == noErr)
+    o->pos = pos;
+  OUNLOCK(o);
+  put(o);
+  if (err == 1) {
+    errno = EINVAL;
+    return -1;
+  }
   if (err != noErr)
     return fail(err);
   return pos;
 }
 
-/* Reads at offset without a change to the mark of fd. */
+/* Reads at offset without a change to the offset of fd. */
 ssize_t pread(int fd, void *buf, size_t n, off_t offset) {
-  off_t was = lseek(fd, 0, SEEK_CUR);
-  ssize_t got;
-  if (was < 0 || lseek(fd, offset, SEEK_SET) < 0)
+  long count = (long)n;
+  OSErr err;
+  struct ofd *o;
+  if (fd >= 0 && fd < 3) {
+    errno = ESPIPE;
     return -1;
-  got = read(fd, buf, n);
-  lseek(fd, was, SEEK_SET);
-  return got;
+  }
+  if (!(o = use(fd)))
+    return -1;
+  if (o->ops) {
+    put(o);
+    errno = ESPIPE;
+    return -1;
+  }
+  if (offset < 0 || offset > 0x7FFFFFFF) {
+    put(o);
+    errno = EINVAL;
+    return -1;
+  }
+  err = file_io(o, 0, buf, &count, (long)offset, 0, NULL);
+  put(o);
+  if (err != noErr && err != eofErr)
+    return fail(err);
+  return count;
 }
 
-/* Writes at offset without a change to the mark of fd. */
+/* Writes at offset without a change to the offset of fd. */
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t offset) {
-  off_t was = lseek(fd, 0, SEEK_CUR);
-  ssize_t put;
-  if (was < 0 || lseek(fd, offset, SEEK_SET) < 0)
+  long count = (long)n;
+  OSErr err;
+  struct ofd *o;
+  if (fd >= 0 && fd < 3) {
+    errno = ESPIPE;
     return -1;
-  put = write(fd, buf, n);
-  lseek(fd, was, SEEK_SET);
-  return put;
+  }
+  if (!(o = use(fd)))
+    return -1;
+  if (o->ops) {
+    put(o);
+    errno = ESPIPE;
+    return -1;
+  }
+  if (offset < 0 || offset > 0x7FFFFFFF) {
+    put(o);
+    errno = EINVAL;
+    return -1;
+  }
+  err = file_io(o, 1, (void *)buf, &count, (long)offset, 0, NULL);
+  put(o);
+  if (err != noErr)
+    return fail(err);
+  return count;
+}
+
+long __mac_fd_tell(int fd) {
+  struct ofd *o = get(fd);
+  long pos;
+  if (!o)
+    return -1;
+  pos = o->ops ? -1 : o->pos;
+  put(o);
+  return pos;
 }
 
 /* Gives the File Manager reference number of an open file descriptor,
    or 0 for the console or a descriptor that is not open. */
 short __mac_fd_ref(int fd) {
-  if (fd < 3 || fd >= NFD || !fds[fd].used)
-    return 0;
-  return fds[fd].ref;
+  short ref = 0;
+  TLOCK();
+  if (fd >= 3 && fd < NFD && fds[fd].o && !fds[fd].o->ops)
+    ref = fds[fd].o->ref;
+  TUNLOCK();
+  return ref;
 }
 
 /* Tells if fd is the console. */

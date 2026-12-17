@@ -42,6 +42,15 @@ struct sock {
   long rcvtimeo;                 /* SO_RCVTIMEO in milliseconds, 0: none */
   in_addr_t host, peer_host;     /* AF_INET addresses, network order */
   in_port_t port, peer_port;
+  /* The semaphores of the MP tasks that wait on this socket (0: free
+     slot): completion routines and the threads that shut the socket down
+     or close it signal them (socket.c). Plain words, so that interrupt-level
+     code reads them without a lock. */
+  volatile unsigned long watch[4];
+  volatile int aborted;          /* its last descriptor was closed under a call */
+  volatile int cb;               /* completion routines running (they wake its waiters) */
+  volatile int lclosed;          /* a listener that was shut down */
+  int leaked;                    /* calls still in progress at close: never freed */
 };
 
 /* Makes the AF_UNIX part of a new socket (unix.c). */

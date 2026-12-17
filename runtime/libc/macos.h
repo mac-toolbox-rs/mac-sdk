@@ -109,6 +109,17 @@ struct __mac_fd_ops {
   int (*close)(void *obj);
   long (*nread)(void *obj);    /* the bytes a read gives now (FIONREAD) */
   unsigned mode;               /* S_IFIFO or S_IFSOCK, for fstat */
+  /* PowerPC MP mode; NULL for the kinds only the main thread may touch
+     (pipes, FIFOs, AF_UNIX sockets). */
+  int (*direct)(void *obj);    /* 1 when an MP task may make obj's calls itself */
+  /* The last descriptor of obj was closed while another thread is in one
+     of its calls: make that call come back (with an error), soon. close
+     comes later, when the last such call has ended. */
+  void (*abort)(void *obj);
+  /* Adds (on 1) or removes (on 0) a task's semaphore among those that obj
+     signals when its state changes; gives 0 when there is no room (the
+     waiter then polls). */
+  int (*watch)(void *obj, unsigned long sem, int on);
 };
 
 /* Gives a new descriptor (3 or more) for obj, with the open() flags
@@ -125,6 +136,25 @@ void *__mac_fd_obj(int fd, const struct __mac_fd_ops *ops, int *flags);
 /* The functions of descriptor fd, or NULL when it is a file, the
    console or not open. */
 const struct __mac_fd_ops *__mac_fd_ops(int fd);
+
+/* As __mac_fd_obj, and keeps the object (its descriptor may be closed
+   meanwhile: the object stays until __mac_fd_put). *h gets the handle to
+   give back. */
+void *__mac_fd_get(int fd, const struct __mac_fd_ops *ops, int *flags, void **h);
+void __mac_fd_put(void *h);
+/* Keeps descriptor fd's file or object (as __mac_fd_get): *ops gets its
+   functions (NULL for a file) and *obj its object. Gives the handle, or
+   NULL with errno set. */
+void *__mac_fd_hold(int fd, const struct __mac_fd_ops **ops, void **obj);
+
+/* What an MP task may do with descriptor fd itself: 1 for a file when
+   tasks make File Manager calls, or an object whose direct() says so; 0
+   for the console, pipes, FIFOs, AF_UNIX sockets and bad descriptors
+   (route.c then routes the call to the main thread). */
+int __mac_fd_direct(int fd);
+
+/* The offset of file descriptor fd (FIONREAD), or -1. */
+long __mac_fd_tell(int fd);
 
 /* Opens a named pipe (unix.c). */
 int __mac_fifo_open(const char *path, int flags);
