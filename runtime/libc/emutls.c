@@ -70,8 +70,17 @@ void *__emutls_get_address(struct __emutls_control *control) {
   uintptr_t i;
   void *obj;
   pthread_once(&key_once, make_key);
+#if defined(__powerpc__)
+  /* Two MP tasks may meet a variable for the first time at once. */
+  if (__atomic_load_n(&control->object.index, __ATOMIC_ACQUIRE) == 0) {
+    uintptr_t mine = __atomic_add_fetch(&next_index, 1, __ATOMIC_ACQ_REL), none = 0;
+    __atomic_compare_exchange_n(&control->object.index, &none, mine, 0, __ATOMIC_ACQ_REL,
+                                __ATOMIC_ACQUIRE);
+  }
+#else
   if (control->object.index == 0)
     control->object.index = ++next_index;
+#endif
   i = control->object.index - 1;
   c = pthread_getspecific(key);
   if (c == NULL || i >= c->count) {

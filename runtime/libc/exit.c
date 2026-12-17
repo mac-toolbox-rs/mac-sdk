@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <SegLoad.h>
 #include "macos.h"
+#include "mp.h"
 
 int main(int argc, char **argv);
 void __crt_main(void);
@@ -27,6 +28,9 @@ void __crt_main(void) {
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
+#if defined(__powerpc__)
+  __mac_mp_init();              /* the thread mode, before the first malloc (mp.c) */
+#endif
   app = LMGetCurApName();
   n = app[0] > 31 ? 31 : app[0];
   for (i = 0; i < n; i++)
@@ -39,7 +43,42 @@ void __crt_main(void) {
 /* The first long of ApplScratch: the exit status for the emulators. */
 #define EXIT_STATUS_AT ((volatile long *)0x0A78)
 
+#if defined(__powerpc__)
+/* exit and _exit asked for by an MP task run on the main thread: the atexit
+   functions, the static destructors and the stdio flush then run there, not
+   concurrently with it (picolibc's stdio has no locks), and so does
+   ExitToShell. picolibc's PowerPC build names its exit __picolibc_exit
+   (build-libc.sh), so that this exit comes first. */
+void __picolibc_exit(int status) __attribute__((__noreturn__));
+
+static void exit_thunk(void *arg) {
+  __mac_mp_leave_service();
+  __picolibc_exit(*(int *)arg);
+}
+
+static void _exit_thunk(void *arg) {
+  __mac_mp_leave_service();
+  _exit(*(int *)arg);
+}
+
+void exit(int status) {
+  if (__mac_mp_on_task()) {
+    __mac_blue_call(exit_thunk, &status); /* does not come back */
+    for (;;)
+      ;
+  }
+  __picolibc_exit(status);
+}
+#endif
+
 void _exit(int status) {
+#if defined(__powerpc__)
+  if (__mac_mp_on_task()) {
+    __mac_blue_call(_exit_thunk, &status); /* does not come back */
+    for (;;)
+      ;
+  }
+#endif
   *EXIT_STATUS_AT = status;
   __mac_console_close();
   ExitToShell();

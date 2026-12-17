@@ -22,6 +22,30 @@
 #include <MacMemory.h>
 #include <macstack.h>
 #include "macos.h"
+#include "mp.h"
+
+#if defined(__powerpc__)
+/* The MP versions (mp.c), used in MP mode. */
+int __mac_mp_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+int __mac_mp_pthread_join(pthread_t, void **);
+int __mac_mp_pthread_detach(pthread_t);
+void __mac_mp_pthread_exit(void *) __attribute__((__noreturn__));
+pthread_t __mac_mp_pthread_self(void);
+int __mac_mp_mutex_lock(pthread_mutex_t *, const struct timespec *, int);
+int __mac_mp_mutex_unlock(pthread_mutex_t *);
+int __mac_mp_cond_wait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+int __mac_mp_cond_wake(pthread_cond_t *, int);
+int __mac_mp_once(pthread_once_t *, void (*)(void));
+int __mac_mp_key_create(pthread_key_t *, void (*)(void *));
+int __mac_mp_key_delete(pthread_key_t);
+void *__mac_mp_getspecific(pthread_key_t);
+int __mac_mp_setspecific(pthread_key_t, const void *);
+#define MP(call) do { if (__mac_mp) return call; } while (0)
+#define MPV(call) do { if (__mac_mp) { call; return; } } while (0)
+#else
+#define MP(call) do { } while (0)
+#define MPV(call) do { } while (0)
+#endif
 
 /* The Thread Manager calls are newer than the oldest Systems; this file
    checks with Gestalt before it uses them. */
@@ -70,6 +94,8 @@ static unsigned nkeys;
 /* Tells if the Thread Manager is present. */
 static int have_manager(void) {
   long attr;
+  if (manager == 0 && __mac_thread_config_mode() == MAC_THREAD_CONFIG_NONE)
+    manager = -1;
   if (manager == 0)
     manager = __mac_gestalt(gestaltThreadMgrAttr, &attr) == noErr && (attr & (1L << MANAGER_BIT))
                   ? 1
@@ -204,6 +230,7 @@ int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *size) {
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                    void *(*start)(void *), void *arg) {
   struct __mac_thread *t;
+  MP(__mac_mp_pthread_create(thread, attr, start, arg));
   ThreadID id;
   Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize : DEFAULT_STACK;
   static int heap_grown;
@@ -241,6 +268,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 
 /* Waits until a thread ends, and gives its result. */
 int pthread_join(pthread_t thread, void **result) {
+  MP(__mac_mp_pthread_join(thread, result));
   if (thread == pthread_self())
     return EDEADLK;
   if (!known(thread))
@@ -257,6 +285,7 @@ int pthread_join(pthread_t thread, void **result) {
 
 /* Lets a thread release its record itself when it ends. */
 int pthread_detach(pthread_t thread) {
+  MP(__mac_mp_pthread_detach(thread));
   if (!known(thread))
     return ESRCH;
   if (thread->detached)
@@ -271,7 +300,12 @@ int pthread_detach(pthread_t thread) {
 /* Ends the current thread with a result. In the main thread, it waits
    until all other threads end, then ends the program. */
 void pthread_exit(void *result) {
-  pthread_t self = pthread_self();
+  pthread_t self;
+#if defined(__powerpc__)
+  if (__mac_mp)
+    __mac_mp_pthread_exit(result);
+#endif
+  self = pthread_self();
   if (self == &main_thread) {
     run_destructors(self);
     for (;;) {
@@ -300,6 +334,7 @@ int pthread_cancel(pthread_t thread) {
 pthread_t pthread_self(void) {
   ThreadID id;
   struct __mac_thread *t;
+  MP(__mac_mp_pthread_self());
   if (!threads || !have_manager() || GetCurrentThread(&id) != noErr)
     return &main_thread;
   for (t = threads; t; t = t->next)
@@ -349,6 +384,7 @@ int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr) 
 
 /* Ends the use of a mutex. A locked mutex gives EBUSY. */
 int pthread_mutex_destroy(pthread_mutex_t *mutex) {
+  MP(mutex->__count ? EBUSY : 0);
   return mutex->__owner ? EBUSY : 0;
 }
 
@@ -374,12 +410,15 @@ static int lock(pthread_mutex_t *mutex, const struct timespec *abstime) {
 /* Locks a mutex, and waits while another thread has it. A thread that
    locks a non-recursive mutex again gets EDEADLK. */
 int pthread_mutex_lock(pthread_mutex_t *mutex) {
+  MP(__mac_mp_mutex_lock(mutex, NULL, 0));
   return lock(mutex, NULL);
 }
 
 /* Locks a mutex, or gives EBUSY when it is locked. */
 int pthread_mutex_trylock(pthread_mutex_t *mutex) {
-  pthread_t self = pthread_self();
+  pthread_t self;
+  MP(__mac_mp_mutex_lock(mutex, NULL, 1));
+  self = pthread_self();
   if (mutex->__owner && (mutex->__owner != self ||
                          mutex->__type != PTHREAD_MUTEX_RECURSIVE))
     return EBUSY;
@@ -388,11 +427,13 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex) {
 
 /* Locks a mutex, and gives ETIMEDOUT at the time abstime. */
 int pthread_mutex_timedlock(pthread_mutex_t *mutex, const struct timespec *abstime) {
+  MP(__mac_mp_mutex_lock(mutex, abstime, 0));
   return lock(mutex, abstime);
 }
 
 /* Unlocks a mutex that the current thread has. */
 int pthread_mutex_unlock(pthread_mutex_t *mutex) {
+  MP(__mac_mp_mutex_unlock(mutex));
   if (mutex->__owner != pthread_self())
     return EPERM;
   if (--mutex->__count == 0)
@@ -453,24 +494,28 @@ static int wait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 
 /* Waits for a signal on the condition variable. */
 int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
+  MP(__mac_mp_cond_wait(cond, mutex, NULL));
   return wait(cond, mutex, NULL);
 }
 
 /* Waits for a signal, and gives ETIMEDOUT at the time abstime. */
 int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
                            const struct timespec *abstime) {
+  MP(__mac_mp_cond_wait(cond, mutex, abstime));
   return wait(cond, mutex, abstime);
 }
 
 /* Wakes the threads that wait on the condition variable. POSIX permits
    this to wake more than one. */
 int pthread_cond_signal(pthread_cond_t *cond) {
+  MP(__mac_mp_cond_wake(cond, 0));
   cond->__seq++;
   return 0;
 }
 
 /* Wakes all threads that wait on the condition variable. */
 int pthread_cond_broadcast(pthread_cond_t *cond) {
+  MP(__mac_mp_cond_wake(cond, 1));
   cond->__seq++;
   return 0;
 }
@@ -479,6 +524,7 @@ int pthread_cond_broadcast(pthread_cond_t *cond) {
 int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
   unsigned k;
   struct __mac_thread *t;
+  MP(__mac_mp_key_create(key, destructor));
   for (k = 0; k < nkeys && keys[k].used; k++)
     ;
   if (k == nkeys) {
@@ -511,6 +557,7 @@ int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
 
 /* Ends the use of a key. The destructor is not called. */
 int pthread_key_delete(pthread_key_t key) {
+  MP(__mac_mp_key_delete(key));
   if (key >= nkeys || !keys[key].used)
     return EINVAL;
   keys[key].used = 0;
@@ -519,7 +566,9 @@ int pthread_key_delete(pthread_key_t key) {
 
 /* Gives the current thread's value for a key. */
 void *pthread_getspecific(pthread_key_t key) {
-  struct __mac_thread *t = pthread_self();
+  struct __mac_thread *t;
+  MP(__mac_mp_getspecific(key));
+  t = pthread_self();
   if (key >= t->nvalues)
     return NULL;
   return (void *)t->values[key];
@@ -527,7 +576,9 @@ void *pthread_getspecific(pthread_key_t key) {
 
 /* Sets the current thread's value for a key. */
 int pthread_setspecific(pthread_key_t key, const void *value) {
-  struct __mac_thread *t = pthread_self();
+  struct __mac_thread *t;
+  MP(__mac_mp_setspecific(key, value));
+  t = pthread_self();
   if (key >= nkeys || !keys[key].used)
     return EINVAL;
   if (key >= t->nvalues) {
@@ -550,6 +601,7 @@ int pthread_setspecific(pthread_key_t key, const void *value) {
 /* Calls init one time. A second thread waits until the first call
    ends. */
 int pthread_once(pthread_once_t *once, void (*init)(void)) {
+  MP(__mac_mp_once(once, init));
   if (once->__done == 0) {
     once->__done = 1;
     init();
@@ -562,6 +614,7 @@ int pthread_once(pthread_once_t *once, void (*init)(void)) {
 
 /* Gives the processor to the next ready thread. */
 int sched_yield(void) {
+  MP(__mac_mp_sched_yield());
   yield();
   return 0;
 }
@@ -576,6 +629,16 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
     errno = EINVAL;
     return -1;
   }
+#if defined(__powerpc__)
+  if (__mac_mp) {
+    __mac_mp_nanosleep(req); /* before rem: std passes the same timespec for both */
+    if (rem) {
+      rem->tv_sec = 0;
+      rem->tv_nsec = 0;
+    }
+    return 0;
+  }
+#endif
   us = (unsigned long long)req->tv_sec * 1000000 +
        (unsigned long)((req->tv_nsec + 999) / 1000);
   end = __mac_microseconds() + us;
@@ -606,6 +669,7 @@ int usleep(useconds_t usec) {
 void __mac_wait(void) {
   static unsigned long last;
   unsigned long now;
+  MPV(__mac_mp_wait());
   yield();
   now = TickCount();
   if (now != last) {
@@ -619,3 +683,31 @@ void __mac_wait(void) {
     }
   }
 }
+
+#if defined(__powerpc__)
+/* For mp.c's proxies and its main-thread wait (mp.h). */
+int __mac_have_thread_manager(void) {
+  return have_manager();
+}
+
+void __mac_blue_yield(void) {
+  if (have_manager())
+    yield();
+}
+#endif
+
+/* The thread mode (mp.h). */
+int __mac_thread_mode(void) {
+#if defined(__powerpc__)
+  if (__mac_mp)
+    return MAC_THREADS_MP;
+#endif
+  return have_manager() ? MAC_THREADS_COOPERATIVE : MAC_THREADS_NONE;
+}
+
+#if !defined(__powerpc__)
+/* Every thread may call the Toolbox when threads are cooperative. */
+int __mac_in_main_task(void) {
+  return 1;
+}
+#endif

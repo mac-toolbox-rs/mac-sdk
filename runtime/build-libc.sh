@@ -31,8 +31,14 @@ trap 'rm -rf "$work"' EXIT
 for cpu in m68k ppc; do
   case $cpu in
     m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', "
-      mflags="-mcmodel=large" ;;
-    ppc) target=powerpc-apple-macos9; family=powerpc; cpuname=ppc; flags=""; mflags="" ;;
+      mflags="-mcmodel=large"; errno="-Dnewlib-global-errno=true"; route="" ;;
+    # PowerPC: errno is a function (mp.c), one errno per MP task, and the Mac
+    # layer's POSIX entry points are routed to the main thread (route.h, route.c).
+    # picolibc's exit is renamed __picolibc_exit: the Mac layer's exit (exit.c)
+    # runs it on the main thread when an MP task calls exit.
+    ppc) target=powerpc-apple-macos9; family=powerpc; cpuname=ppc; flags="'-Dexit=__picolibc_exit', "; mflags=""
+      errno="-Dnewlib-global-errno=false -Derrno-function=__mac_errno_location"
+      route="-include $here/libc/route.h" ;;
   esac
   cat > "$work/cross-$cpu.txt" <<EOF
 [binaries]
@@ -56,7 +62,7 @@ EOF
     -Ddebug=false -Doptimization=s -Dmultilib=false -Dpicocrt=false \
     -Dsemihost=false -Dtests=false -Dsingle-thread=true \
     -Dthread-local-storage=false -Dspecsdir=none -Dposix-console=true \
-    -Denable-malloc=false -Dnewlib-global-errno=true \
+    -Denable-malloc=false $errno \
     >"$work/setup-$cpu.log" 2>&1 || { tail -20 "$work/setup-$cpu.log"; exit 1; }
   ninja -C "$work/build-$cpu" install >"$work/build-$cpu.log" 2>&1 ||
     { grep -E '^FAILED|error' "$work/build-$cpu.log" | head -20; exit 1; }
@@ -76,6 +82,17 @@ EOF
     fi
     # The Mac layer's own headers (pthread.h, dlfcn.h, sys/utsname.h).
     cp -R "$here"/libc/include/. "$out/include/"
+    # The headers are the 68k build's, whose errno is a variable. On PowerPC
+    # errno is the function of the PowerPC build (one errno per MP task).
+    cat >>"$out/include/picolibc.h" <<'EOT'
+
+/* clang-retro: on PowerPC errno is a function of the Mac layer (mp.c), one
+   errno per Multiprocessing Services task; picolibc's PowerPC build is made
+   with -Derrno-function=__mac_errno_location. */
+#if defined(__powerpc__) && !defined(__PICOLIBC_ERRNO_FUNCTION)
+#define __PICOLIBC_ERRNO_FUNCTION __mac_errno_location
+#endif
+EOT
   fi
 
   # The Mac layer, one archive member per file. Each function and each
@@ -83,8 +100,9 @@ EOF
   # a program uses.
   mkdir -p "$work/macos-$cpu"
   for f in "$here"/libc/*.c; do
-    "$CLANG" --target=$target $mflags -O2 -ffreestanding -ffunction-sections -fdata-sections -Wall -Wextra -Werror \
-      -isystem "$out/include" -I "$sdk/include" \
+    case $f in */route.c) r="" ;; *) r=$route ;; esac
+    "$CLANG" --target=$target $mflags $r -O2 -ffreestanding -ffunction-sections -fdata-sections -Wall -Wextra -Werror \
+      -isystem "$out/include" -isystem "$sdk/include" \
       -c "$f" -o "$work/macos-$cpu/$(basename "$f" .c).o"
   done
   rm -f "$out/$cpu/libmacos.a"
@@ -95,7 +113,7 @@ EOF
   mkdir -p "$work/window-$cpu"
   for f in "$here"/libc/window/*.c; do
     "$CLANG" --target=$target $mflags -O2 -ffreestanding -ffunction-sections -fdata-sections -Wall -Wextra -Werror \
-      -isystem "$out/include" -I "$sdk/include" \
+      -isystem "$out/include" -isystem "$sdk/include" \
       -c "$f" -o "$work/window-$cpu/$(basename "$f" .c).o"
   done
   rm -f "$out/$cpu/libmacconsole.a"

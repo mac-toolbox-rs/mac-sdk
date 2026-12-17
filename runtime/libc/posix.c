@@ -31,6 +31,7 @@
 #include <Events.h>
 #include <Gestalt.h>
 #include "macos.h"
+#include "mp.h"
 
 /* The ioctl request for the number of bytes that a read can get, as on
    Linux. */
@@ -204,6 +205,12 @@ long sysconf(int name) {
   switch (name) {
   case _SC_NPROCESSORS_ONLN:
   case _SC_NPROCESSORS_CONF:
+#if defined(__powerpc__)
+    if (__mac_mp) {
+      extern long __mac_mp_processors(void);
+      return __mac_mp_processors();  /* MPProcessorsScheduled */
+    }
+#endif
     return 1;
   default:
     return __fallback_sysconf(name);

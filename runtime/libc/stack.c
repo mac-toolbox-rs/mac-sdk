@@ -46,6 +46,7 @@
 #include <MacMemory.h>
 #include <Threads.h>
 #include "macos.h"
+#include "mp.h"
 
 #define GUARD_WORDS 16
 #define GUARD 0x4D535447UL /* 'MSTG' */
@@ -181,6 +182,12 @@ void __mac_stack_check(void) {
   const volatile unsigned long *g;
   char *sp;
   int i;
+#if defined(__powerpc__)
+  /* An MP task has its own bounds in its record (mp.c); this file's
+     current stack is the main thread's. */
+  if (__mac_mp && __mac_mp_task_stack_check())
+    return;
+#endif
   if (!s || !s->lo)
     return;
   sp = stack_pointer();
@@ -227,6 +234,11 @@ void __mac_stack_thread_start(struct __mac_stack *s, unsigned long id, unsigned 
   if (__mac_stack_config.flags & MAC_STACK_PAINT)
     paint_stack(s);
   __mac_stack_current = s;
+}
+
+/* The main thread's stack (mp.c tells the main thread by it). */
+const struct __mac_stack *__mac_main_stack(void) {
+  return &main_stack;
 }
 
 size_t __mac_stack_size(void) {
