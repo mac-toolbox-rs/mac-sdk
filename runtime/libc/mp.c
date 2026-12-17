@@ -48,6 +48,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <Events.h>
+#include <Files.h>
 #include <Multiprocessing.h>
 #include <DriverServices.h>
 #include <Threads.h>
@@ -388,8 +389,29 @@ static void futex_wake(volatile uint32_t *addr, int n) {
 /* ---- the File Manager gate (mp.h) ----
    A futex mutex (0 free, 1 held, 2 held with waiters), taken by tasks only:
    the main thread's calls go through the trap dispatcher as they always
-   did. A task holds it across one File Manager call and nothing else. */
+   did. A task holds it across one File Manager call and the barrier call
+   that follows it.
+
+   The barrier. A task's synchronous call returns to the task when the File
+   Manager has set ioResult, but the main (blue) task, which runs the call,
+   may not be done with the parameter block then: a patch that runs after the
+   call reads it again. Measured on Mac OS 9.2.1 with a program that has no
+   C library: when the task set ioNamePtr to a bad address right after
+   PBGetCatInfoSync or PBHGetFInfoSync had returned, the program ended with
+   an error of type 1 in 19 of 19 runs (not after every such call: 0 of 3
+   after the call for a folder's first item), and never when the task first
+   made one more call (4 of 4) or left the block alone (5 of 5). The create,
+   delete and volume calls tried, and open, rename and PBSetCatInfoSync
+   calls that failed, were not read again (3 or 4 runs each). The
+   library's blocks and names are on the task's stack or in a block that is
+   freed after the call, so the next lines of the task overwrote them:
+   readdir freed its block, the next malloc gave it to a string, and the
+   program died. So before the gate is released the task makes one more
+   call, PBHGetVolSync with a block of its own that is never changed and has
+   no name: the main task runs a task's calls one after the other, so when
+   the barrier returns it is done with the call before it. */
 static volatile uint32_t fm_gate;
+static WDPBRec fm_barrier;
 
 void __mac_fm_enter(void) {
   uint32_t c = 0;
@@ -406,8 +428,11 @@ void __mac_fm_enter(void) {
 }
 
 short __mac_fm_leave(short err) {
-  if (__mac_mp && task_self() && __atomic_exchange_n(&fm_gate, 0, __ATOMIC_RELEASE) == 2)
-    futex_wake(&fm_gate, 1);
+  if (__mac_mp && task_self()) {
+    PBHGetVolSync(&fm_barrier);
+    if (__atomic_exchange_n(&fm_gate, 0, __ATOMIC_RELEASE) == 2)
+      futex_wake(&fm_gate, 1);
+  }
   return err;
 }
 
