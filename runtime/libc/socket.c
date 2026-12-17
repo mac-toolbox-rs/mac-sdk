@@ -13,11 +13,12 @@
  * MP mode with __mac_mp_net (PowerPC, Mac OS 9; mp.h): the threads make
  * their own socket calls, and no wait for the network needs the main thread
  * to do anything for it (no request, no lock the main thread holds), so
- * there is no cycle through the main thread. Two calls are still requests
- * to the main thread, which runs them at its next wait in the library: the
- * first opening of the .IPP driver, and a TCPCreate or udpCreate that has
- * failed for about 200 ms (create_code). A wait may still be slow while the
- * main thread computes, see "Stalls" below.
+ * there is no cycle through the main thread. Three things are still the main
+ * thread's, at its waits in the library: the first opening of the .IPP
+ * driver; making the spare TCP streams that tasks take (spare_take; see
+ * "Stalls"); and a TCPCreate or udpCreate that a task has tried for about
+ * 200 ms (create_code), which happens only when the spares have run out and
+ * Open Transport has no memory for the task's own call.
  *  - Short calls (TCPCreate, TCPRelease, TCPAbort, TCPStatus, TCPSend,
  *    udpCreate, udpWrite, ...) are synchronous control calls, which a task
  *    may make itself (gestaltMPDeviceManager); the main thread makes them
@@ -37,29 +38,49 @@
  *    last descriptor is closed under a call stays until that call has come
  *    back (fd.c), and its memory stays while a call of the driver is in
  *    progress.
- * Stalls (measured on Mac OS 9.2.1 under QEMU, Open Transport's MacTCP;
- * test mpnet, 6 runs): while the main thread computes without calling the
- * Event Manager, a task's wait for data sometimes ends late. In case F the
- * greeting that the host sends at once reached the task after 3.9 to 4.8 s,
- * from 0.1 s before to 0.8 s after the end of the main thread's 4 s compute;
- * in H2 the poll for two loopback connections ended 0.3 s after its 5 s
- * compute (6 of 6). Yet in A the same greeting came during a 6 s compute
- * (after 0.9 s in 5 runs, 13 ms in one), and in G 2 x 200 echo round trips
- * took 0.13 s during an 8 s compute. So Open Transport does deliver data to
- * the tasks while the main thread computes, but not always at once. Nor is
- * it simply that Open Transport needs the main thread: a TCPRcv started from
- * a deferred task before the data came completed 13 ms later while the main
- * thread spun 4 s without a system call (probe rcvprobe2, S9, 6 of 6). What
- * delays the library's waits is not known yet. Such a stall is not a
- * deadlock: the waiting task holds no lock and has no request with the
- * main thread, so the main
- * thread's computation goes on and ends; and every wait of the main thread
- * in the library (__mac_mp_blue_poll: a lock, a join, a channel, a sleep)
- * calls EventAvail once a tick, after which every stall seen ended within
- * 0.8 s. (Probe rcvprobe's S8, "completions 0; busy 1", was not a stall:
- * its task's semaphore kept a signal from an earlier step, so the wait
- * returned 0 ms after the call started, before any data; rcvprobe2 takes
- * such signals first, and its S8 completed, 8 of 8.)
+ * Stalls (Mac OS 9.2.1 under QEMU 10, Open Transport 2.7.8's MacTCP; test
+ * mpnet and the probes hsprobe, otprobe, tmprobe, crprobe). Two kinds of
+ * wait of a task could end late while the main thread computed. Neither is
+ * a wait for the main thread, and only the second was this library's.
+ *  - The first data of a connection, late (mpnet F: the host's greeting 0.9
+ *    to 5.1 s after the connect in 8 of 13 runs). The host sends its greeting
+ *    when the handshake is complete, and Open Transport sometimes sends the
+ *    handshake's last ACK late, by 0.1 to about 6 s, under QEMU's default
+ *    TCG. That is not the library's: it happens with no MP task at all (the
+ *    main thread's own TCPActiveOpen: 13 of 48 handshakes after an idle gap),
+ *    through native Open Transport endpoints too (5 of 24), whatever the main
+ *    thread does meanwhile (EventAvail, SystemTask, WaitNextEvent or OTIdle
+ *    in its loop), for a synchronous or an asynchronous open from a task, a
+ *    deferred task or the main thread alike, and never under QEMU -icount
+ *    (0 of 74). The late ACK leaves with the next of Open Transport's own
+ *    timer-driven sends (for about 6 s after TCP/IP loads, the next ARP probe
+ *    of its duplicate-address check: hence mpnet A's steady 0.9 s). A
+ *    connection that sends first is not affected: the ACK rides on its data
+ *    (mpnet S: data within 9 ms of the connect in 13 of 13 runs). The guest's
+ *    own timers are late under TCG too: a 10 ms Time Manager task misses 0.3
+ *    to 0.5 s about every 4.5 s, and MP time-outs (MPWaitOnSemaphore,
+ *    MPDelayUntil) end up to 2.2 s late (mpnet's watchdog, 13 runs; once
+ *    9.8 s), so a timed read or a poll may come back late by as much. Under
+ *    QEMU -icount neither shows (mpnet A, F, H, H2: greetings in 12 ms,
+ *    time-outs on time, 2 of 2 runs). Real hardware is not measured.
+ *  - A task's TCPCreate failing (mpnet H2: accept making the listener's new
+ *    stream got insufficientResources, -23009, for 200 ms, then create_code
+ *    handed the call to the main thread, which was computing: the poll ended
+ *    only after the compute. Before this change: creates failed in 5 of 5
+ *    runs of mpnet, and H2 failed in 4 of them; after it, 0 failed creates
+ *    and H2 passed, 8 of 8). A task's synchronous control call, and a
+ *    deferred task's, runs at interrupt time, where Open Transport cannot
+ *    grow its memory (TN1128: its pools grow only at system task time). Once
+ *    a run had used up what it had, every create at interrupt time failed,
+ *    TCP with any buffer and udpCreate alike. So the main thread grows Open
+ *    Transport's memory when it opens the driver (prewarm), and makes the TCP
+ *    streams that tasks take (the spares). A stream is not reused after its
+ *    connection: a TCPActiveOpen on an aborted stream fails at once (probe
+ *    reuse, 11 of 11).
+ * A stall is not a deadlock: the waiting task holds no lock and has no
+ * request with the main thread, and every wait of the main thread in the
+ * library (__mac_mp_blue_poll: a lock, a join, a channel, a sleep) runs the
+ * requests and calls EventAvail once a tick.
  *
  * Interrupt-level code here takes no lock and waits for nothing: it reads
  * the watch slots, signals semaphores, starts one call and clears a busy
@@ -195,6 +216,150 @@ static void net_leave(void) {
 
 static short ipp;  /* its reference number, 0 before it is opened */
 
+#if defined(__powerpc__)
+/* Spare TCP streams (MP mode with __mac_mp_net; "Stalls" above). A task
+   that needs a TCP stream (connect, accept, listen) takes a spare, which
+   the main thread has made: SPARE of them when it opens the driver, after
+   it has made and released PREWARM streams (that grows Open Transport's
+   memory, at a time when it can grow), and again at its next wait in the
+   library (sock_idle, from __mac_mp_blue_poll) once a task has found fewer
+   than SPARE. A task makes a stream itself (create_code, at interrupt
+   time) only when the spares have run out. A stream that has had a
+   connection is released, not kept: under Open Transport a TCPActiveOpen
+   on a stream whose connection was aborted fails at once with openFailed
+   (probe reuse, 11 of 11). */
+#define SPARE 4              /* spares the main thread keeps ready */
+#define PREWARM 16           /* streams made and released at the opening */
+#define PREWARM_BUFFER 4096
+static struct {
+  StreamPtr s;
+  char *buf;                 /* its receive buffer, TCP_BUFFER bytes */
+} spare[SPARE];
+static int nspare;
+static volatile long spare_lk;
+static volatile long spare_short; /* a task found fewer than SPARE */
+/* For tests: [0] spares taken by tasks, [1] refills at the main thread's
+   waits, [2] spares the main thread made, [3] streams tasks made themselves
+   (no spare left). */
+volatile long __mac_sock_spares[4];
+static int engine_used;
+void __mac_sock_exit(void);
+static void engine_on(void) {
+  extern void (*__mac_exit_sockets)(void);
+  if (!engine_used) {
+    engine_used = 1;
+    __mac_exit_sockets = __mac_sock_exit;
+  }
+}
+
+/* Takes a spare stream, or gives 0. */
+static StreamPtr spare_take(char **buf) {
+  StreamPtr s = 0;
+  __mac_ll_lock(&spare_lk);
+  if (nspare > 0) {
+    nspare--;
+    s = spare[nspare].s;
+    *buf = spare[nspare].buf;
+  }
+  if (nspare < SPARE)
+    spare_short = 1;
+  __mac_ll_unlock(&spare_lk);
+  return s;
+}
+
+/* Keeps a new stream as a spare. Gives 0 when there are enough. */
+static int spare_put(StreamPtr s, char *buf) {
+  int ok = 0;
+  __mac_ll_lock(&spare_lk);
+  if (nspare < SPARE) {
+    spare[nspare].s = s;
+    spare[nspare].buf = buf;
+    nspare++;
+    ok = 1;
+  }
+  __mac_ll_unlock(&spare_lk);
+  return ok;
+}
+
+/* The main thread makes a stream (synchronously: TCPCreate does not wait
+   for the network) with a buffer of len bytes. Gives it, or 0. */
+static StreamPtr make_on_main(char *buf, long len) {
+  TCPiopb pb;
+  memset(&pb, 0, sizeof pb);
+  pb.ioCRefNum = ipp;
+  pb.csCode = TCPCreate;
+  pb.csParam.create.rcvBuff = buf;
+  pb.csParam.create.rcvBuffLen = len;
+  if (PBControlSync((ParmBlkPtr)&pb) != noErr)
+    return 0;
+  return pb.tcpStream;
+}
+
+static void release_on_main(StreamPtr s) {
+  TCPiopb pb;
+  memset(&pb, 0, sizeof pb);
+  pb.ioCRefNum = ipp;
+  pb.csCode = TCPRelease;
+  pb.tcpStream = s;
+  PBControlSync((ParmBlkPtr)&pb);
+}
+
+/* The main thread makes spares up to SPARE. */
+static void spare_fill(void) {
+  while (__atomic_load_n(&nspare, __ATOMIC_RELAXED) < SPARE) {
+    char *b = malloc(TCP_BUFFER);
+    StreamPtr s;
+    if (!b)
+      return;
+    if (!(s = make_on_main(b, TCP_BUFFER))) {
+      free(b);
+      return;
+    }
+    if (!spare_put(s, b)) {
+      release_on_main(s);
+      free(b);
+      return;
+    }
+    __mac_sock_spares[2]++;
+  }
+}
+
+/* The opening of the driver in MP mode (main thread). */
+static void prewarm(void) {
+  StreamPtr s[PREWARM];
+  char *b[PREWARM];
+  int i, n = 0;
+  for (i = 0; i < PREWARM; i++) {
+    if (!(b[n] = malloc(PREWARM_BUFFER)))
+      break;
+    if (!(s[n] = make_on_main(b[n], PREWARM_BUFFER))) {
+      free(b[n]);
+      break;
+    }
+    n++;
+  }
+  for (i = 0; i < n; i++) {
+    release_on_main(s[i]);
+    free(b[i]);
+  }
+  engine_on(); /* exit releases the spares */
+  spare_fill();
+}
+
+/* The main thread at its waits in the library (__mac_mp_blue_poll). */
+static void sock_idle(void) {
+  static int in;
+  if (!__atomic_load_n(&spare_short, __ATOMIC_ACQUIRE) || in || !ipp ||
+      __atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST))
+    return;
+  in = 1;
+  __atomic_store_n(&spare_short, 0, __ATOMIC_RELEASE);
+  __mac_sock_spares[1]++;
+  spare_fill();
+  in = 0;
+}
+#endif
+
 static void open_driver(void *p) {
   OSErr err;
   if (ipp) {
@@ -204,6 +369,13 @@ static void open_driver(void *p) {
   err = OpenDriver((ConstStringPtr) "\p.IPP", &ipp);
   if (err != noErr)
     ipp = 0;
+#if defined(__powerpc__)
+  else if (__mac_mp_net) {
+    extern void (*__mac_sock_idle)(void);
+    prewarm();
+    __mac_sock_idle = sock_idle;
+  }
+#endif
   *(OSErr *)p = err;
 }
 
@@ -276,8 +448,6 @@ static void tr(int code, const void *k, unsigned long v) {
 /* 1 when calls that wait for the network end with a completion routine
    that wakes the waiting tasks (MP mode, __mac_mp_net). */
 #define ENGINE() (__mac_mp_net)
-static int engine_used;
-void __mac_sock_exit(void);
 
 /* Wakes the tasks that wait on k. Interrupt-safe: reads words, signals. */
 static void wake(struct sock *k) {
@@ -374,11 +544,7 @@ static void start(struct apb *a, short code) {
       return;
     }
     p->ioCompletion = (ProcPtr)&done_rd;
-    if (!engine_used) {
-      extern void (*__mac_exit_sockets)(void);
-      engine_used = 1;
-      __mac_exit_sockets = __mac_sock_exit;
-    }
+    engine_on();
     __atomic_store_n(&a->busy, 1, __ATOMIC_RELEASE);
     if (__mac_mp_on_task()) {
       memset(&a->dt, 0, sizeof a->dt);
@@ -524,12 +690,12 @@ static void create_on_main(void *pb) {
 }
 #endif
 
-/* TCPCreate or udpCreate. Measured under Mac OS
-   9.2.1 (tests/mpnet): from an MP task it sometimes fails with
-   insufficientResources with no stream in use, when other driver calls are
-   being made at the same time; the memory MacTCP (Open Transport's) wants
-   then is had again shortly. So a task tries again for about 200 ms, then
-   has the main thread make the call. */
+/* TCPCreate or udpCreate. From an MP task it runs at interrupt time and
+   fails with insufficientResources when Open Transport has no memory left
+   that it can use there ("Stalls"); the memory may come back when a stream
+   is released. So a task tries again for about 200 ms, then has the main
+   thread make the call. A task's TCP streams normally come from the spares
+   (new_stream), so this is the case only when they have run out. */
 static OSErr create_code(void *pb, short code) {
   OSErr err = call(pb, code);
 #if defined(__powerpc__)
@@ -562,6 +728,17 @@ static int new_stream(struct stream *t, struct sock *k) {
     errno = ENETDOWN;
     return -1;
   }
+#if defined(__powerpc__)
+  if (ENGINE() && __mac_mp_on_task()) {
+    if ((t->s = spare_take(&t->buf)) != 0) {
+      __mac_sock_spares[0]++;
+      __mac_sock_streams[0]++;
+      net_leave();
+      return 0;
+    }
+    __mac_sock_spares[3]++;
+  }
+#endif
   t->buf = malloc(TCP_BUFFER);
   if (!t->buf) {
     net_leave();
@@ -1619,6 +1796,16 @@ void __mac_sock_exit(void) {
         call(&pb, TCPRelease);
         n->pend[i].s = 0;
       }
+  }
+  /* 4. The spares (no call is in progress on them; no thread takes one
+     any more: new_stream fails once exit has begun). */
+  while (nspare > 0) {
+    TCPiopb pb;
+    nspare--;
+    memset(&pb, 0, sizeof pb);
+    pb.tcpStream = spare[nspare].s;
+    call(&pb, TCPRelease);
+    spare[nspare].s = 0;
   }
 #endif
 }

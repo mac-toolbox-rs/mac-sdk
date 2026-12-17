@@ -667,6 +667,10 @@ static void poll_terminations(void) {
 
 /* ---- the main thread's wait ---- */
 
+/* socket.c: makes spare TCP streams for the tasks when they are short
+   (set when the .IPP driver is opened in MP mode). */
+void (*__mac_sock_idle)(void);
+
 void __mac_mp_blue_poll(void) {
   static unsigned long last;
   unsigned long now;
@@ -675,6 +679,8 @@ void __mac_mp_blue_poll(void) {
   if (on_main_stack(stack_pointer())) {
     service();
     poll_terminations();
+    if (__mac_sock_idle)
+      __mac_sock_idle();
   }
   now = TickCount();
   if (now != last) {
