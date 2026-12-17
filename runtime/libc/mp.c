@@ -949,6 +949,10 @@ void __mac_mp_pthread_exit(void *result) {
   longjmp(t->exit, 1);
 }
 
+int __mac_mp_threads_running(void) {
+  return (int)__atomic_load_n(&live, __ATOMIC_ACQUIRE);
+}
+
 pthread_t __mac_mp_pthread_self(void) {
   return (pthread_t)self();
 }
