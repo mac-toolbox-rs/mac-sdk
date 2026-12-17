@@ -27,6 +27,7 @@
 #include <DriverServices.h>
 #endif
 #include "macos.h"
+#include "mp.h"
 
 /* Seconds from 1904-01-01 to 1970-01-01. */
 #define MAC_EPOCH 2082844800UL
@@ -183,9 +184,15 @@ int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
   (void)tz;
   if (!zone_read)
     read_zone();
-  GetDateTime(&secs);
   us = __mac_microseconds();
-  if (!have_base || secs > base_secs + (us - base_us) / 1000000 + 1) {
+  /* In MP mode a task may not read the Mac's clock (GetDateTime): the time
+     is the base taken at start-up plus the fine clock, on every thread, so
+     that times taken on different threads compare. */
+  if (__mac_mp)
+    secs = 0;
+  else
+    GetDateTime(&secs);
+  if (!have_base || (!__mac_mp && secs > base_secs + (us - base_us) / 1000000 + 1)) {
     base_secs = secs;
     base_us = us;
     have_base = 1;
@@ -258,3 +265,19 @@ int ftime(struct timeb *tb) {
   tb->dstflag = (short)dst_on;
   return 0;
 }
+
+#if defined(__powerpc__)
+/* MP mode (mp.c): everything that reads the Toolbox happens here, on the
+   main thread, before any task exists. */
+void __mac_time_init_mp(void) {
+  struct timeval tv;
+  if (fine_clock == FINE_UNKNOWN)
+    select_fine_clock();
+  if (!zone_read)
+    read_zone();
+  GetDateTime(&base_secs);
+  base_us = __mac_microseconds();
+  have_base = 1;
+  gettimeofday(&tv, NULL);
+}
+#endif

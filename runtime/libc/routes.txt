@@ -1,0 +1,84 @@
+# name | return | parameter types [| wait]  (route.c's wrappers; route.h renames the real ones)
+# "wait": the call may wait (sockets, pipes, FIFOs, the console, the resolver, and any
+# call on a descriptor that may be one of those); a task's call is made by a proxy
+# thread so that the main thread keeps running the other requests (mp.c). The rest
+# never wait and run on the main thread at its next wait.
+open|int|VARARGS|wait
+fcntl|int|VARARGS
+close|int|int|wait
+dup|int|int
+dup2|int|int,int
+fsync|int|int
+read|ssize_t|int,void *,size_t|wait
+write|ssize_t|int,const void *,size_t|wait
+lseek|off_t|int,off_t,int
+pread|ssize_t|int,void *,size_t,off_t|wait
+pwrite|ssize_t|int,const void *,size_t,off_t|wait
+isatty|int|int
+readv|ssize_t|int,const struct iovec *,int|wait
+writev|ssize_t|int,const struct iovec *,int|wait
+unlink|int|const char *
+rename|int|const char *,const char *
+stat|int|const char *,struct stat *
+lstat|int|const char *,struct stat *
+fstat|int|int,struct stat *
+ftruncate|int|int,off_t
+mkdir|int|const char *,mode_t
+rmdir|int|const char *
+utime|int|const char *,const struct utimbuf *
+access|int|const char *,int
+chmod|int|const char *,mode_t
+futimens|int|int,const struct timespec *
+opendir|DIR *|const char *
+readdir|struct dirent *|DIR *
+rewinddir|void|DIR *
+closedir|int|DIR *
+getcwd|char *|char *,size_t
+chdir|int|const char *
+realpath|char *|const char *,char *
+readlink|ssize_t|const char *,char *,size_t
+gethostname|int|char *,size_t
+uname|int|struct utsname *
+flock|int|int,int
+poll|int|struct pollfd *,nfds_t,int|wait
+select|int|int,fd_set *,fd_set *,fd_set *,struct timeval *|wait
+ioctl|int|int,unsigned long,void *
+chown|int|const char *,uid_t,gid_t
+fchown|int|int,uid_t,gid_t
+fchmod|int|int,mode_t
+mmap|void *|void *,size_t,int,int,int,off_t
+munmap|int|void *,size_t
+msync|int|void *,size_t,int
+pipe|int|int *|wait
+pipe2|int|int *,int|wait
+mkfifo|int|const char *,mode_t|wait
+socket|int|int,int,int|wait
+socketpair|int|int,int,int,int *|wait
+bind|int|int,const struct sockaddr *,socklen_t|wait
+listen|int|int,int|wait
+accept4|int|int,struct sockaddr *,socklen_t *,int|wait
+accept|int|int,struct sockaddr *,socklen_t *|wait
+connect|int|int,const struct sockaddr *,socklen_t|wait
+sendto|ssize_t|int,const void *,size_t,int,const struct sockaddr *,socklen_t|wait
+send|ssize_t|int,const void *,size_t,int|wait
+recvfrom|ssize_t|int,void *,size_t,int,struct sockaddr *,socklen_t *|wait
+recv|ssize_t|int,void *,size_t,int|wait
+sendmsg|ssize_t|int,const struct msghdr *,int|wait
+recvmsg|ssize_t|int,struct msghdr *,int|wait
+shutdown|int|int,int|wait
+getsockopt|int|int,int,int,void *,socklen_t *|wait
+setsockopt|int|int,int,int,const void *,socklen_t|wait
+getsockname|int|int,struct sockaddr *,socklen_t *|wait
+getpeername|int|int,struct sockaddr *,socklen_t *|wait
+gethostbyname|struct hostent *|const char *|wait
+gethostbyaddr|struct hostent *|const void *,socklen_t,int|wait
+getservbyname|struct servent *|const char *,const char *|wait
+getservbyport|struct servent *|int,const char *|wait
+getprotobyname|struct protoent *|const char *|wait
+getprotobynumber|struct protoent *|int|wait
+getaddrinfo|int|const char *,const char *,const struct addrinfo *,struct addrinfo **|wait
+getnameinfo|int|const struct sockaddr *,socklen_t,char *,socklen_t,char *,socklen_t,int|wait
+mkdtemp|char *|char *
+shm_open|int|const char *,int,mode_t|wait
+shm_unlink|int|const char *
+mprotect|int|void *,size_t,int

@@ -24,3 +24,11 @@ int __mac_errno(OSErr err) {
   default: return EIO;
   }
 }
+
+#if !defined(__powerpc__)
+/* The address of errno, as on PowerPC (where mp.c has it, one per MP task);
+   std calls it. On 68k errno is one variable. */
+int *__mac_errno_location(void) {
+  return &errno;
+}
+#endif

@@ -45,6 +45,27 @@
 #include <Memory.h>
 #include <macstack.h>
 #include "macos.h"
+#include "mp.h"
+
+#if defined(__powerpc__)
+/* In MP mode (mp.h) every block comes from mpheap.c, a heap that the main
+   thread and the MP tasks share under a lock (a task may not call the Memory
+   Manager), on the main thread as on the tasks. The mode is fixed before the
+   first malloc, so no block ever crosses allocators. */
+void *__mac_mpheap_alloc(size_t n, size_t align, int clear);
+void __mac_mpheap_free(void *p);
+void *__mac_mpheap_realloc(void *old, size_t n);
+size_t __mac_mpheap_usable(void *p);
+#define MP_ALLOC(n, align, clear) \
+  do { \
+    if (__mac_mp) { \
+      __mac_stack_check(); \
+      return __mac_mpheap_alloc((n), (align), (clear)); \
+    } \
+  } while (0)
+#else
+#define MP_ALLOC(n, align, clear) do { } while (0)
+#endif
 
 /* The smallest block that can come from temporary memory. */
 #define TEMP_MIN 65536L
@@ -145,6 +166,7 @@ static void *aligned_new(size_t align, size_t n);
 /* Gives a block of n bytes, or NULL with ENOMEM. */
 void *malloc(size_t n) {
   void *p;
+  MP_ALLOC(n, 8, 0);
   __mac_stack_check();
   p = NewPtr((Size)n);
   if (!p)
@@ -164,6 +186,12 @@ void free(void *p) {
   struct aligned *a;
   if (!p)
     return;
+#if defined(__powerpc__)
+  if (__mac_mp) {
+    __mac_mpheap_free(p);
+    return;
+  }
+#endif
   if (temp_blocks && temp_free(p))
     return;
   a = aligned_blocks ? take_aligned(p) : NULL;
@@ -178,6 +206,7 @@ void *calloc(size_t count, size_t size) {
     errno = ENOMEM;
     return NULL;
   }
+  MP_ALLOC(count * size, 8, 1);
   p = NewPtrClear((Size)(count * size));
   if (p && ((uintptr_t)p & (MALLOC_ALIGN - 1))) {
     DisposePtr(p);
@@ -196,6 +225,12 @@ void *realloc(void *old, size_t n) {
   Size have;
   struct aligned *a;
   struct temp *t;
+#if defined(__powerpc__)
+  if (__mac_mp) {
+    __mac_stack_check();
+    return __mac_mpheap_realloc(old, n);
+  }
+#endif
   if (!old)
     return malloc(n);
   __mac_stack_check();
@@ -245,6 +280,9 @@ void *aligned_alloc(size_t align, size_t n) {
     errno = EINVAL;
     return NULL;
   }
+#if defined(__powerpc__)
+  MP_ALLOC(n, align, 0);
+#endif
   p = malloc(n);
   if (!p || !((uintptr_t)p & (align - 1)))
     return p;
@@ -301,6 +339,10 @@ size_t malloc_usable_size(void *p) {
   struct temp *t;
   if (!p)
     return 0;
+#if defined(__powerpc__)
+  if (__mac_mp)
+    return __mac_mpheap_usable(p);
+#endif
   if (temp_blocks && (t = find_temp(p)) != NULL)
     return t->size;
   for (a = aligned_blocks; a; a = a->next)
