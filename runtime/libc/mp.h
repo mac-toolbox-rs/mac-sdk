@@ -76,6 +76,12 @@ static __inline__ unsigned long __mac_thread_config_bits(void) {
    mode). Exported for programs (mac-toolbox-rs, tests). */
 int __mac_thread_mode(void);
 int __mac_in_main_task(void);
+/* How many threads that pthread_create made have not ended yet (detached
+   ones included; the main thread is not counted). An event loop sleeps
+   briefly in WaitNextEvent while this is not 0, so that what a thread hands
+   to the main thread is seen soon (mac-toolbox-rs). Any thread may call it;
+   it calls nothing. Exported for programs. */
+int __mac_threads_running(void);
 
 #if defined(__powerpc__)
 /* 1 in MP mode. */
@@ -156,6 +162,9 @@ void __mac_blue_yield(void);
    tasks that died, lets the other programs run about once a tick, and gives
    the processor to the tasks. */
 void __mac_mp_blue_poll(void);
+
+/* The number of MP tasks not yet ended (thread.c's __mac_threads_running). */
+int __mac_mp_threads_running(void);
 
 /* The MP versions of thread.c's functions (thread.c calls them in MP mode). */
 struct timespec;

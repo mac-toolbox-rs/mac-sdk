@@ -696,6 +696,21 @@ void __mac_blue_yield(void) {
 }
 #endif
 
+/* The threads that pthread_create made and that have not ended (mp.h). A
+   cooperative thread that is running counts until its start function
+   returns. */
+int __mac_threads_running(void) {
+  struct __mac_thread *t;
+  int n = 0;
+#if defined(__powerpc__)
+  if (__mac_mp)
+    return __mac_mp_threads_running();
+#endif
+  for (t = threads; t; t = t->next)
+    n += !t->done;
+  return n;
+}
+
 /* The thread mode (mp.h). */
 int __mac_thread_mode(void) {
 #if defined(__powerpc__)
