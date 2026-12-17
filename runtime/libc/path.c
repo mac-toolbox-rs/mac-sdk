@@ -3,6 +3,8 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <stdint.h>
+#include <string.h>
 #include "macos.h"
 
 int __mac_path(const char *path, Str255 out) {
@@ -70,3 +72,46 @@ toolong:
   errno = ENAMETOOLONG;
   return -1;
 }
+
+#if defined(__powerpc__)
+#include "mp.h"
+
+/* The library's current folder in MP mode (mp.h). The two words are kept
+   with a sequence number, so a task never reads one folder's volume with
+   another's directory ID. */
+static volatile uint32_t cwd_seq;
+static volatile short cwd_vref;
+static volatile long cwd_dir;
+
+void __mac_cwd_set(short vref, long dir) {
+  uint32_t q = __atomic_load_n(&cwd_seq, __ATOMIC_RELAXED);
+  __atomic_store_n(&cwd_seq, q + 1, __ATOMIC_RELAXED);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  cwd_vref = vref;
+  cwd_dir = dir;
+  __atomic_store_n(&cwd_seq, q + 2, __ATOMIC_RELEASE);
+}
+
+void __mac_cwd(short *vref, long *dir) {
+  uint32_t q;
+  if (!__mac_mp) {
+    *vref = 0;
+    *dir = 0;
+    return;
+  }
+  if (!__mac_mp_on_task()) {
+    /* The main thread's default folder, which the program may have changed
+       (HSetVol, Standard File): read it again, and keep it for the tasks. */
+    WDPBRec pb;
+    memset(&pb, 0, sizeof pb);
+    if (PBHGetVolSync(&pb) == noErr && (pb.ioWDVRefNum != cwd_vref || pb.ioWDDirID != cwd_dir))
+      __mac_cwd_set(pb.ioWDVRefNum, pb.ioWDDirID);
+  }
+  do {
+    q = __atomic_load_n(&cwd_seq, __ATOMIC_ACQUIRE);
+    *vref = cwd_vref;
+    *dir = cwd_dir;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  } while ((q & 1) || __atomic_load_n(&cwd_seq, __ATOMIC_RELAXED) != q);
+}
+#endif

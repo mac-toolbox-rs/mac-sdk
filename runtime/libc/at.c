@@ -62,6 +62,7 @@ static long dir_nread(void *obj) {
 
 static const struct __mac_fd_ops dir_ops = {
   dir_read, dir_write, dir_ready, dir_close, dir_nread, S_IFDIR,
+  NULL, NULL, NULL,
 };
 
 int __mac_dir_open(const char *path, int flags) {

@@ -4,20 +4,45 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include "macos.h"
+#include "mp.h"
+
+/* The File Manager calls here name the library's current folder (mp.h;
+   0 and 0, the default folder, outside MP mode), with the H calls, which
+   an MP task may make (the 64K ROM has none: the MFS calls there). */
+static OSErr h_delete(StringPtr name) {
+  HParamBlockRec pb;
+  if (!__mac_has_hfs())
+    return FSDelete(name, 0);
+  memset(&pb, 0, sizeof pb);
+  pb.fileParam.ioNamePtr = name;
+  __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
+  return FMSYNC(PBHDeleteSync(&pb));
+}
+
+static OSErr h_rename(StringPtr from, StringPtr to) {
+  HParamBlockRec pb;
+  if (!__mac_has_hfs())
+    return Rename(from, 0, to);
+  memset(&pb, 0, sizeof pb);
+  pb.ioParam.ioNamePtr = from;
+  pb.ioParam.ioMisc = (Ptr)to;
+  __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
+  return FMSYNC(PBHRenameSync(&pb));
+}
 
 int unlink(const char *path) {
   Str255 name;
   OSErr err;
   if (__mac_path(path, name) < 0)
     return -1;
-  err = FSDelete(name, 0);
+  err = h_delete(name);
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
   }
-  __mac_dir_changes++;
   return 0;
 }
 
@@ -30,9 +55,8 @@ static OSErr folder_id(const unsigned char *path, unsigned len, long *dir) {
   OSErr err;
   if (!__mac_has_hfs())
     return __mac_unimpErr;      /* the 64K ROM has no folders */
-  pb.dirInfo.ioCompletion = 0;
-  pb.dirInfo.ioVRefNum = 0;
-  pb.dirInfo.ioDrDirID = 0;
+  memset(&pb, 0, sizeof pb);
+  __mac_cwd(&pb.dirInfo.ioVRefNum, &pb.dirInfo.ioDrDirID);
   if (len) {
     for (i = 1; i <= len; i++)
       f[i] = path[i];
@@ -43,7 +67,7 @@ static OSErr folder_id(const unsigned char *path, unsigned len, long *dir) {
     pb.dirInfo.ioNamePtr = NULL;
     pb.dirInfo.ioFDirIndex = -1;
   }
-  err = PBGetCatInfoSync(&pb);
+  err = FMSYNC(PBGetCatInfoSync(&pb));
   if (err == noErr && !(pb.dirInfo.ioFlAttrib & 0x10))
     err = dirNFErr;
   *dir = pb.dirInfo.ioDrDirID;
@@ -53,13 +77,12 @@ static OSErr folder_id(const unsigned char *path, unsigned len, long *dir) {
 /* Moves path into the folder dir (same volume only). */
 static OSErr move(unsigned char *path, long dir) {
   CMovePBRec pb;
-  pb.ioCompletion = 0;
+  memset(&pb, 0, sizeof pb);
   pb.ioNamePtr = path;
-  pb.ioVRefNum = 0;
+  __mac_cwd(&pb.ioVRefNum, &pb.ioDirID);
   pb.ioNewName = NULL;
   pb.ioNewDirID = dir;
-  pb.ioDirID = 0;
-  return PBCatMoveSync(&pb);
+  return FMSYNC(PBCatMoveSync(&pb));
 }
 
 static int fail(OSErr err) {
@@ -70,7 +93,7 @@ static int fail(OSErr err) {
 /* Within a folder this is the File Manager's Rename. Into another folder
    it is Rename and CatMove (HFS volumes; EXDEV across volumes). As in
    POSIX, a file already at the new path is replaced. */
-static int move_name(const char *from, const char *to) {
+int rename(const char *from, const char *to) {
   Str255 a, b, mid;
   OSErr err;
   long dir;
@@ -87,18 +110,18 @@ static int move_name(const char *from, const char *to) {
   for (i = 1; same && i <= sa; i++)
     same = a[i] == b[i];
   if (same) {
-    err = Rename(a, 0, b);
+    err = h_rename(a, b);
     if (err == dupFNErr) {
-      err = FSDelete(b, 0);
+      err = h_delete(b);
       if (err == noErr)
-        err = Rename(a, 0, b);
+        err = h_rename(a, b);
     }
     return err == noErr ? 0 : fail(err);
   }
   err = folder_id(b, sb, &dir);
   if (err != noErr)
     return fail(err);
-  err = FSDelete(b, 0);
+  err = h_delete(b);
   if (err != noErr && err != fnfErr)
     return fail(err);
   /* Give the file its new name in its old folder, then move it. */
@@ -115,22 +138,15 @@ static int move_name(const char *from, const char *to) {
   for (i = 1; same && i <= a[0] - sa; i++)
     same = a[sa + i] == b[sb + i];
   if (!same) {
-    err = Rename(a, 0, mid);
+    err = h_rename(a, mid);
     if (err != noErr)
       return fail(err);
   }
   err = move(mid, dir);
   if (err != noErr) {
     if (!same)
-      Rename(mid, 0, a);
+      h_rename(mid, a);
     return fail(err);
   }
   return 0;
-}
-
-/* Gives the file or folder at from the path to. readdir finds out that
-   the items of the folder moved. */
-int rename(const char *from, const char *to) {
-  __mac_dir_changes++;
-  return move_name(from, to);
 }

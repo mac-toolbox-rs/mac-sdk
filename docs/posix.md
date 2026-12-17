@@ -74,11 +74,11 @@ after `chdir`.
 - `read` and `write` of a folder descriptor fail with `EISDIR`.
 
 The File Manager lists a folder by index. When a program removes or
-renames an item, the next item gets its index. Thus after `unlink`,
-`rmdir` or `rename`, `readdir` first makes sure that the item that it
-gave last is still there. If it is not, `readdir` reads the same index
-again. A program can remove each item while it lists the folder, as
-`std::filesystem::remove_all` does.
+renames an item, the next item gets its index. Thus the first `readdir`
+of a listing reads the names of all the items into memory, and the later
+ones give them from there. A program can remove each item while it lists
+the folder, as `std::filesystem::remove_all` does. `rewinddir` reads the
+folder again.
 
 ## Old Systems
 

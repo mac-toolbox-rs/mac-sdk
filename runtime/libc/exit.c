@@ -44,6 +44,8 @@ void __crt_main(void) {
 #define EXIT_STATUS_AT ((volatile long *)0x0A78)
 
 #if defined(__powerpc__)
+void (*__mac_exit_sockets)(void);
+
 /* exit and _exit asked for by an MP task run on the main thread: the atexit
    functions, the static destructors and the stdio flush then run there, not
    concurrently with it (picolibc's stdio has no locks), and so does
@@ -77,6 +79,14 @@ void _exit(int status) {
     __mac_blue_call(_exit_thunk, &status); /* does not come back */
     for (;;)
       ;
+  }
+  /* Sockets whose calls end with completion routines and deferred tasks:
+     none may run after the program is gone (socket.c sets the hook, so
+     that a program without sockets does not link them). */
+  if (__mac_exit_sockets && !__mac_mp_on_task()) {
+    void (*f)(void) = __mac_exit_sockets;
+    __mac_exit_sockets = 0;
+    f();
   }
 #endif
   *EXIT_STATUS_AT = status;

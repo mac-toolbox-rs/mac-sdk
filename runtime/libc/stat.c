@@ -8,10 +8,12 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
 #include "macos.h"
+#include "mp.h"
 
 /* The special times of futimens, when the C library does not have them. */
 #ifndef UTIME_NOW
@@ -36,6 +38,12 @@ unsigned long __mac_time_to_date(long long t) {
   return (unsigned long)(t + (long long)MAC_EPOCH + __mac_gmt_delta());
 }
 
+/* The current time as a Mac date. time() reads no Toolbox clock in MP
+   mode (time.c), so a task may call it. */
+static unsigned long date_now(void) {
+  return __mac_time_to_date((long long)time(NULL));
+}
+
 /* Gives the reference number of the volume that the full Mac path name
    starts with, or 0 when name is not a full path or the volume is not
    found. */
@@ -54,7 +62,7 @@ static short volume_of(const Str255 name) {
   memset(&vp, 0, sizeof vp);
   vp.volumeParam.ioNamePtr = vol;
   vp.volumeParam.ioVolIndex = -1;     /* find the volume by its name */
-  if (PBHGetVInfoSync(&vp) != noErr)
+  if (FMSYNC(PBHGetVInfoSync(&vp)) != noErr)
     return 0;
   return vp.volumeParam.ioVRefNum;
 }
@@ -66,6 +74,8 @@ static short volume_of(const Str255 name) {
    volume, which can be another one. */
 OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   OSErr err;
+  short vref;
+  long dir;
   memset(pb, 0, sizeof *pb);
   if (path[0] == 0 || (path[0] == '.' && path[1] == 0)) {
     /* The current folder itself. */
@@ -82,10 +92,15 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   if (!__mac_has_hfs()) {
     /* The 64K ROM has no catalog calls. GetFileInfo, which MFS has, fills
        the start of the record in the same places. */
-    return PBGetFInfoSync((ParmBlkPtr)pb);
+    return FMSYNC(PBGetFInfoSync((ParmBlkPtr)pb));
   }
-  err = PBGetCatInfoSync(pb);
-  if (err == noErr && pb->hFileInfo.ioVRefNum == 0) {
+  /* Relative names start at the library's current folder (mp.h; 0 and 0,
+     the default folder, outside MP mode). */
+  __mac_cwd(&vref, &dir);
+  pb->hFileInfo.ioVRefNum = vref;
+  pb->dirInfo.ioDrDirID = dir;
+  err = FMSYNC(PBGetCatInfoSync(pb));
+  if (err == noErr) {
     short vol = volume_of(name);
     if (vol)
       pb->hFileInfo.ioVRefNum = vol;
@@ -104,7 +119,7 @@ OSErr __mac_fcb_info(short ref, FCBPBRec *fcb, Str255 name) {
   name[0] = 0;
   fcb->ioNamePtr = name;
   fcb->ioRefNum = ref;
-  err = PBGetFCBInfoSync(fcb);
+  err = FMSYNC(PBGetFCBInfoSync(fcb));
   if (err != noErr || name[0] != 0)
     return err;
   /* An MFS volume gives no name. Its folder is the volume, so look at the
@@ -114,7 +129,7 @@ OSErr __mac_fcb_info(short ref, FCBPBRec *fcb, Str255 name) {
     pb.hFileInfo.ioNamePtr = name;
     pb.hFileInfo.ioVRefNum = fcb->ioFCBVRefNum;
     pb.hFileInfo.ioFDirIndex = i;
-    if (PBGetCatInfoSync(&pb) != noErr) {
+    if (FMSYNC(PBGetCatInfoSync(&pb)) != noErr) {
       name[0] = 0;
       return fnfErr;
     }
@@ -202,7 +217,7 @@ int fstat(int fd, struct stat *st) {
   pb.hFileInfo.ioNamePtr = name;
   pb.hFileInfo.ioVRefNum = fcb.ioFCBVRefNum;
   pb.hFileInfo.ioDirID = fcb.ioFCBParID;
-  err = PBGetCatInfoSync(&pb);
+  err = FMSYNC(PBGetCatInfoSync(&pb));
   if (err != noErr)
     return fail(err);
   fill_stat(&pb, st);
@@ -223,7 +238,13 @@ int ftruncate(int fd, off_t length) {
     errno = EINVAL;
     return -1;
   }
-  err = SetEOF(ref, (long)length);
+  {
+    ParamBlockRec eb;
+    memset(&eb, 0, sizeof eb);
+    eb.ioParam.ioRefNum = ref;
+    eb.ioParam.ioMisc = (Ptr)(long)length;
+    err = FMSYNC(PBSetEOFSync(&eb));
+  }
   return err == noErr ? 0 : fail(err);
 }
 
@@ -237,7 +258,8 @@ int mkdir(const char *path, mode_t mode) {
     return -1;
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
-  err = __mac_has_hfs() ? PBDirCreateSync(&pb) : wrgVolTypeErr;   /* the 64K ROM has no folders */
+  __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
+  err = __mac_has_hfs() ? FMSYNC(PBDirCreateSync(&pb)) : wrgVolTypeErr;   /* the 64K ROM has no folders */
   if (err == dupFNErr) {
     errno = EEXIST;
     return -1;
@@ -258,14 +280,19 @@ int rmdir(const char *path) {
   }
   if (__mac_path(path, name) < 0)
     return -1;
-  err = FSDelete(name, 0);
+  {
+    HParamBlockRec hp;
+    memset(&hp, 0, sizeof hp);
+    hp.fileParam.ioNamePtr = name;
+    __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
+    err = FMSYNC(PBHDeleteSync(&hp));
+  }
   if (err == fBsyErr) {
     errno = ENOTEMPTY;
     return -1;
   }
   if (err != noErr)
     return fail(err);
-  __mac_dir_changes++;
   return 0;
 }
 
@@ -281,7 +308,7 @@ int utime(const char *path, const struct utimbuf *times) {
   if (times) {
     date = __mac_time_to_date(times->modtime);
   } else {
-    GetDateTime(&date);
+    date = date_now();
   }
   if (pb.hFileInfo.ioFlAttrib & ATTR_DIR)
     pb.dirInfo.ioDrMdDat = date;
@@ -289,12 +316,16 @@ int utime(const char *path, const struct utimbuf *times) {
     pb.hFileInfo.ioFlMdDat = date;
   /* GetCatInfo put the item's own ID in ioDirID. With a name, SetCatInfo
      must find the item as GetCatInfo did: the name, relative to the
-     current folder (ID 0). Without a name (the current folder), the
-     folder's own ID names it. */
-  if (name[0] != 0)
-    pb.hFileInfo.ioDirID = 0;
+     current folder. Without a name (the current folder), the folder's own
+     ID names it. */
+  if (name[0] != 0) {
+    short vref;
+    long dir;
+    __mac_cwd(&vref, &dir);
+    pb.hFileInfo.ioDirID = dir;
+  }
   pb.hFileInfo.ioFDirIndex = 0;
-  err = __mac_has_hfs() ? PBSetCatInfoSync(&pb) : __mac_unimpErr;   /* not in the 64K ROM */
+  err = __mac_has_hfs() ? FMSYNC(PBSetCatInfoSync(&pb)) : __mac_unimpErr;   /* not in the 64K ROM */
   return err == noErr ? 0 : fail(err);
 }
 
@@ -329,7 +360,8 @@ int chmod(const char *path, mode_t mode) {
       return -1;
     memset(&hp, 0, sizeof hp);
     hp.fileParam.ioNamePtr = name;
-    err = (mode & 0222) ? PBHRstFLockSync(&hp) : PBHSetFLockSync(&hp);
+    __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
+    err = (mode & 0222) ? FMSYNC(PBHRstFLockSync(&hp)) : FMSYNC(PBHSetFLockSync(&hp));
   }
   return err == noErr ? 0 : fail(err);
 }
@@ -357,16 +389,16 @@ int futimens(int fd, const struct timespec times[2]) {
   pb.hFileInfo.ioNamePtr = name;
   pb.hFileInfo.ioVRefNum = fcb.ioFCBVRefNum;
   pb.hFileInfo.ioDirID = fcb.ioFCBParID;
-  err = PBGetCatInfoSync(&pb);
+  err = FMSYNC(PBGetCatInfoSync(&pb));
   if (err != noErr)
     return fail(err);
   if (times && times[1].tv_nsec != UTIME_NOW)
     date = __mac_time_to_date(times[1].tv_sec);
   else
-    GetDateTime(&date);
+    date = date_now();
   pb.hFileInfo.ioFlMdDat = date;
   pb.hFileInfo.ioDirID = fcb.ioFCBParID;
   pb.hFileInfo.ioFDirIndex = 0;
-  err = PBSetCatInfoSync(&pb);
+  err = FMSYNC(PBSetCatInfoSync(&pb));
   return err == noErr ? 0 : fail(err);
 }

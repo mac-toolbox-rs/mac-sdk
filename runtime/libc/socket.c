@@ -10,6 +10,62 @@
  * accept takes a stream that has a connection and puts a new stream in
  * its place. A UDP socket is one UDP stream with one read in progress.
  *
+ * MP mode with __mac_mp_net (PowerPC, Mac OS 9; mp.h): the threads make
+ * their own socket calls, and no wait for the network needs the main thread
+ * to do anything for it (no request, no lock the main thread holds), so
+ * there is no cycle through the main thread. Two calls are still requests
+ * to the main thread, which runs them at its next wait in the library: the
+ * first opening of the .IPP driver, and a TCPCreate or udpCreate that has
+ * failed for about 200 ms (create_code). A wait may still be slow while the
+ * main thread computes, see "Stalls" below.
+ *  - Short calls (TCPCreate, TCPRelease, TCPAbort, TCPStatus, TCPSend,
+ *    udpCreate, udpWrite, ...) are synchronous control calls, which a task
+ *    may make itself (gestaltMPDeviceManager); the main thread makes them
+ *    asynchronously and polls, as before.
+ *  - The calls that wait for the network (TCPRcv, TCPPassiveOpen,
+ *    TCPActiveOpen, TCPClose, udpRead) are asynchronous, with a completion
+ *    routine; a task starts them from a deferred task (DTInstall, MP-safe
+ *    from Mac OS 9.0; MacTCP's asynchronous calls may be made at interrupt
+ *    time). The completion routine wakes the tasks that wait on the socket:
+ *    each puts its MP semaphore in the socket's watch slots and sleeps on
+ *    it (MPSignalSemaphore is interrupt-safe). Time-outs are the
+ *    semaphore wait's.
+ *  - A connected TCP socket keeps one TCPRcv in progress into its own
+ *    buffer while a reader wants data; its completion is "data is there".
+ *  - shutdown(SHUT_RD), shutdown of a listener and close wake the waiters
+ *    themselves (and TCPAbort ends the calls in progress); a socket whose
+ *    last descriptor is closed under a call stays until that call has come
+ *    back (fd.c), and its memory stays while a call of the driver is in
+ *    progress.
+ * Stalls (measured on Mac OS 9.2.1 under QEMU, Open Transport's MacTCP;
+ * test mpnet, 6 runs): while the main thread computes without calling the
+ * Event Manager, a task's wait for data sometimes ends late. In case F the
+ * greeting that the host sends at once reached the task after 3.9 to 4.8 s,
+ * from 0.1 s before to 0.8 s after the end of the main thread's 4 s compute;
+ * in H2 the poll for two loopback connections ended 0.3 s after its 5 s
+ * compute (6 of 6). Yet in A the same greeting came during a 6 s compute
+ * (after 0.9 s in 5 runs, 13 ms in one), and in G 2 x 200 echo round trips
+ * took 0.13 s during an 8 s compute. So Open Transport does deliver data to
+ * the tasks while the main thread computes, but not always at once. Nor is
+ * it simply that Open Transport needs the main thread: a TCPRcv started from
+ * a deferred task before the data came completed 13 ms later while the main
+ * thread spun 4 s without a system call (probe rcvprobe2, S9, 6 of 6). What
+ * delays the library's waits is not known yet. Such a stall is not a
+ * deadlock: the waiting task holds no lock and has no request with the
+ * main thread, so the main
+ * thread's computation goes on and ends; and every wait of the main thread
+ * in the library (__mac_mp_blue_poll: a lock, a join, a channel, a sleep)
+ * calls EventAvail once a tick, after which every stall seen ended within
+ * 0.8 s. (Probe rcvprobe's S8, "completions 0; busy 1", was not a stall:
+ * its task's semaphore kept a signal from an earlier step, so the wait
+ * returned 0 ms after the call started, before any data; rcvprobe2 takes
+ * such signals first, and its S8 completed, 8 of 8.)
+ *
+ * Interrupt-level code here takes no lock and waits for nothing: it reads
+ * the watch slots, signals semaphores, starts one call and clears a busy
+ * word. The threads' locks (lk) are held only around memory changes and
+ * the start of a call, never across a wait.
+ *
  * AF_UNIX sockets, between programs on one Mac, are in unix.c.
  *
  * Copyright (C) clang-retro contributors.
@@ -30,47 +86,140 @@
 #include <Events.h>
 #include <Multiverse.h>
 #include "macos.h"
+#include "mp.h"
 #include "socket.h"
+#if defined(__powerpc__)
+#include <MixedMode.h>
+#include <Multiprocessing.h>
+#include <OSUtils.h>
+#endif
 
+/* [0] TCP streams made and not yet released, [1] TCPCreate failures,
+   [2] the last TCPCreate error, [3] streams left as they were (leaked). */
+volatile long __mac_sock_streams[4];
 #define TCP_BUFFER 16384      /* a TCP stream's receive buffer */
 #define UDP_BUFFER 8192       /* a UDP stream's receive buffer */
 #define MAX_PENDING 4         /* streams that wait for connections */
 #define SEGMENT 32768         /* the most bytes one TCPSend sends */
+#define INBUF 8192            /* bytes taken from MacTCP but not read */
+#define NWATCH 4
+
+/* A parameter block whose call may be in progress. */
+struct apb {
+  union {
+    TCPiopb t;
+    UDPiopb u;
+  } pb;                     /* first: the completion routine gets its address */
+  struct sock *k;           /* whose waiters the completion wakes */
+  volatile long busy;       /* with completions: 1 until the completion has run */
+#if defined(__powerpc__)
+  DeferredTask dt;          /* starts the call when a task makes it */
+#endif
+};
 
 /* A TCP stream and its parameter block, for a call in progress. */
 struct stream {
   StreamPtr s;
   char *buf;
-  TCPiopb pb;
+  struct apb a;
 };
 
 struct inet {
   struct stream conn;               /* the connection, or none (s 0) */
-  struct stream pend[MAX_PENDING];  /* a listener's waiting streams */
+  struct stream pend[MAX_PENDING];  /* a listener's waiting streams (s 0: none) */
+  char taken[MAX_PENDING];          /* being accepted by a thread */
   int npend;
-  TCPiopb closepb;                  /* TCPClose after shutdown */
+  struct apb closepb;               /* TCPClose after shutdown */
   int closing;
-  char in[1024];                    /* bytes taken from MacTCP but not read */
-  size_t inlen;
-  UDPiopb upb;              /* the UDP read in progress */
+  struct apb rcv;                   /* with completions: the TCPRcv into in */
+  int rcv_posted;
+  int eof;                          /* the other end closed, or the connection is gone */
+  char in[INBUF];                   /* bytes taken from MacTCP but not read: in[inoff..inlen) */
+  size_t inoff, inlen;
+  struct apb ur;                    /* the UDP read in progress */
   int reading;
   char *ubuf;
   StreamPtr us;
+  volatile long lk;                 /* MP mode: the fields above */
+  struct inet *next;                /* the live sockets (for exit) */
+  struct sock *k;
 };
+
+#if defined(__powerpc__)
+#define LOCK(n) (__mac_mp ? __mac_ll_lock(&(n)->lk) : (void)0)
+#define UNLOCK(n) (__mac_mp ? __mac_ll_unlock(&(n)->lk) : (void)0)
+static volatile long glk;           /* bound[], the live list */
+#define GLOCK() (__mac_mp ? __mac_ll_lock(&glk) : (void)0)
+#define GUNLOCK() (__mac_mp ? __mac_ll_unlock(&glk) : (void)0)
+#else
+#define LOCK(n) ((void)0)
+#define UNLOCK(n) ((void)0)
+#define GLOCK() ((void)0)
+#define GUNLOCK() ((void)0)
+#endif
+
+static unsigned long long now_us(void) { return __mac_microseconds(); }
+
+/* The exit of the program (__mac_sock_exit) against the threads that still
+   run. Every section that starts a call of the driver (start) or makes a
+   stream (TCPCreate, udpCreate) is counted in net_busy, and is not entered
+   once net_exiting is set: it fails instead (connectionTerminated, or
+   ENETDOWN). Exit sets net_exiting first and then waits for net_busy to
+   reach 0, so from then on no thread starts a call or makes a stream, and
+   the sockets exit finds stay: a socket is unlisted and freed only under
+   GLOCK while net_exiting is clear (inet_close), so one that exit listed
+   under GLOCK is never freed. */
+#if defined(__powerpc__)
+static volatile long net_exiting;
+static volatile long net_busy;
+static int net_enter(void) {
+  __atomic_fetch_add(&net_busy, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST)) {
+    __atomic_fetch_sub(&net_busy, 1, __ATOMIC_SEQ_CST);
+    return 0;
+  }
+  return 1;
+}
+static void net_leave(void) {
+  __atomic_fetch_sub(&net_busy, 1, __ATOMIC_SEQ_CST);
+}
+#define EXITING() __atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST)
+#else
+#define net_enter() 1
+#define net_leave() ((void)0)
+#define EXITING() 0
+#endif
 
 /* ------------------------------------------------------------------ */
 /* The .IPP driver */
 
 static short ipp;  /* its reference number, 0 before it is opened */
 
-/* Opens the .IPP driver the first time. Gives 0, or -1 with errno. */
+static void open_driver(void *p) {
+  OSErr err;
+  if (ipp) {
+    *(OSErr *)p = noErr;
+    return;
+  }
+  err = OpenDriver((ConstStringPtr) "\p.IPP", &ipp);
+  if (err != noErr)
+    ipp = 0;
+  *(OSErr *)p = err;
+}
+
+/* Opens the .IPP driver the first time (on the main thread: OpenDriver is
+   no call for a task). Gives 0, or -1 with errno. */
 static int driver(void) {
   OSErr err;
   if (ipp)
     return 0;
-  err = OpenDriver((ConstStringPtr) "\p.IPP", &ipp);
+#if defined(__powerpc__)
+  if (__mac_mp_on_task())
+    __mac_blue_call(open_driver, &err);
+  else
+#endif
+    open_driver(&err);
   if (err != noErr) {
-    ipp = 0;
     errno = ENETDOWN;
     return -1;
   }
@@ -99,25 +248,259 @@ static int tcp_errno(OSErr err) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Calls, and waits */
+
+/* A trace of the engine's steps, for tests (built with MAC_SOCK_TRACE):
+   triples (code << 24 | low bits of the socket's address, value, ms). */
+#if defined(__powerpc__)
+volatile unsigned long __mac_sock_trace[768];
+volatile unsigned long __mac_sock_trace_at;
+extern unsigned long long __mac_microseconds(void);
+#ifdef MAC_SOCK_TRACE
+static void tr(int code, const void *k, unsigned long v) {
+  unsigned long i = __atomic_fetch_add(&__mac_sock_trace_at, 1, __ATOMIC_RELAXED) % 256 * 3;
+  __mac_sock_trace[i] = (unsigned long)code << 24 | ((unsigned long)k & 0xFFFFFF);
+  __mac_sock_trace[i + 1] = v;
+  __mac_sock_trace[i + 2] = (unsigned long)(__mac_microseconds() / 1000);
+}
+#define TR(c, k, v) tr(c, k, (unsigned long)(v))
+#else /* the trace is kept only when the library is built with MAC_SOCK_TRACE */
+#define TR(c, k, v) ((void)0)
+#endif
+#else
+#define TR(c, k, v) ((void)0)
+#endif
+
+#if defined(__powerpc__)
+/* 1 when calls that wait for the network end with a completion routine
+   that wakes the waiting tasks (MP mode, __mac_mp_net). */
+#define ENGINE() (__mac_mp_net)
+static int engine_used;
+void __mac_sock_exit(void);
+
+/* Wakes the tasks that wait on k. Interrupt-safe: reads words, signals. */
+static void wake(struct sock *k) {
+  int i;
+  if (!k)
+    return;
+  for (i = 0; i < NWATCH; i++) {
+    unsigned long s = __atomic_load_n(&k->watch[i], __ATOMIC_ACQUIRE);
+    if (s) {
+      OSStatus r = MPSignalSemaphore((MPSemaphoreID)s);
+      TR(9, k, (unsigned long)r << 16 | i);
+      (void)r;
+    }
+  }
+}
+
+/* The completion routine of every asynchronous call (A0: the parameter
+   block, which is the start of its struct apb). The last thing it does is
+   to clear busy: after that the block's memory may be reused or freed. */
+/* Counters, for tests: [0] deferred tasks installed, [1] run, [2] completions,
+   [3] the last deferred task's parameter, [4] the last apb a task started,
+   [5] the last completion's block, [6] DTInstall failures, [7] the last
+   PBControlAsync result from a deferred task. */
+volatile long __mac_sock_stats[8];
+
+static void io_done(TCPiopb *pb) {
+  struct apb *a = (struct apb *)pb;
+  __mac_sock_stats[2]++;
+  __mac_sock_stats[5] = (long)pb;
+  struct sock *k = a->k;
+  TR(8, k, (unsigned long)pb << 8 | (pb->csCode & 0xFF));
+  /* busy is cleared before the waiters are woken: signalling a semaphore
+     here can switch at once to the waiting MP task, which must then see the
+     call finished (else it waits again and nothing wakes it). After busy is
+     clear the block may be reused, so only k is touched; cb keeps k from
+     being freed until this routine is done with it (sock_free). */
+  if (k)
+    k->cb++;
+  __atomic_store_n(&a->busy, 0, __ATOMIC_RELEASE);
+  if (k) {
+    wake(k);
+    k->cb--;
+  }
+}
+/* uppIOCompletionProcInfo: register based, the parameter block in A0. */
+static RoutineDescriptor done_rd = {0xAAFE, 7, 0, 0, 0, 0, 0, {{0x00009802, 0, 1, 4, (ProcPtr)io_done, 0, 0}}};
+
+/* A deferred task that starts a task's call (A1: its struct apb). */
+static void dt_start(long param) {
+  struct apb *a = (struct apb *)param;
+  __mac_sock_stats[1]++;
+  __mac_sock_stats[3] = param;
+  __mac_sock_stats[7] = PBControlAsync((ParmBlkPtr)&a->pb);
+}
+/* uppDeferredTaskProcInfo: register based, dtParam in A1. */
+static RoutineDescriptor dt_rd = {0xAAFE, 7, 0, 0, 0, 0, 0, {{0x0000B802, 0, 1, 4, (ProcPtr)dt_start, 0, 0}}};
+#define DT_QTYPE 7          /* dtQType */
+
+static int watch_add(struct sock *k, unsigned long sem) {
+  int i;
+  for (i = 0; i < NWATCH; i++) {
+    unsigned long z = 0;
+    if (__atomic_compare_exchange_n(&k->watch[i], &z, sem, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      return 1;
+  }
+  return 0;
+}
+
+static void watch_del(struct sock *k, unsigned long sem) {
+  int i;
+  for (i = 0; i < NWATCH; i++) {
+    unsigned long v = sem;
+    if (__atomic_compare_exchange_n(&k->watch[i], &v, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      return;
+  }
+}
+#else
+#define ENGINE() 0
+static void wake(struct sock *k) { (void)k; }
+#endif
+
 /* Starts a control call of the driver. */
-static void start(void *pb, short code) {
-  TCPiopb *p = pb;
-  p->ioCompletion = 0;
+static void start(struct apb *a, short code) {
+  TCPiopb *p = &a->pb.t;
   p->ioCRefNum = ipp;
   p->csCode = code;
   p->ioResult = inProgress;
+#if defined(__powerpc__)
+  if (ENGINE()) {
+    if (!net_enter()) {
+      /* the program is ending: no new call (the caller sees it ended) */
+      p->ioResult = connectionTerminated;
+      __atomic_store_n(&a->busy, 0, __ATOMIC_RELEASE);
+      return;
+    }
+    p->ioCompletion = (ProcPtr)&done_rd;
+    if (!engine_used) {
+      extern void (*__mac_exit_sockets)(void);
+      engine_used = 1;
+      __mac_exit_sockets = __mac_sock_exit;
+    }
+    __atomic_store_n(&a->busy, 1, __ATOMIC_RELEASE);
+    if (__mac_mp_on_task()) {
+      memset(&a->dt, 0, sizeof a->dt);
+      a->dt.qType = DT_QTYPE;
+      a->dt.dtAddr = (DeferredTaskUPP)&dt_rd;
+      a->dt.dtParam = (long)a;
+      __mac_sock_stats[0]++;
+      __mac_sock_stats[4] = (long)a;
+      if (DTInstall(&a->dt) != noErr) {
+        __mac_sock_stats[6]++;
+        p->ioResult = insufficientResources;
+        __atomic_store_n(&a->busy, 0, __ATOMIC_RELEASE);
+      }
+      net_leave();
+      return;
+    }
+    PBControlAsync((ParmBlkPtr)p);
+    net_leave();
+    return;
+  }
+#endif
+  p->ioCompletion = 0;
   PBControlAsync((ParmBlkPtr)p);
 }
 
 /* Tells if the call of pb has ended. */
 static int done(const void *pb) { return ((const TCPiopb *)pb)->ioResult <= 0; }
 
-/* Makes a control call and waits for its end. Gives its result. */
+/* Tells if the call of a has ended and nothing of the system touches a any
+   more (its completion routine has run). */
+static int finished(struct apb *a) {
+  if (ENGINE())
+    return !__atomic_load_n(&a->busy, __ATOMIC_ACQUIRE);
+  return done(&a->pb);
+}
+
+/* Makes a control call and waits for its end. Gives its result. A task
+   makes it synchronously: the system runs it without the main thread. */
 static OSErr call(void *pb, short code) {
-  start(pb, code);
+  TCPiopb *p = pb;
+#if defined(__powerpc__)
+  if (ENGINE() && __mac_mp_on_task()) {
+    p->ioCompletion = 0;
+    p->ioCRefNum = ipp;
+    p->csCode = code;
+    return PBControlSync((ParmBlkPtr)p);
+  }
+#endif
+  p->ioCompletion = 0;
+  p->ioCRefNum = ipp;
+  p->csCode = code;
+  p->ioResult = inProgress;
+  PBControlAsync((ParmBlkPtr)p);
   while (!done(pb))
     __mac_wait();
-  return ((TCPiopb *)pb)->ioResult;
+  return p->ioResult;
+}
+
+/* A thread's wait for a socket: a task sleeps on its semaphore, which k's
+   completions and closers signal; the main thread (and a proxy) polls. */
+struct waiter {
+  struct sock *k;
+  unsigned long sem;
+  int listed;
+};
+
+static void wait_begin(struct waiter *w, struct sock *k) {
+  w->k = k;
+  w->sem = 0;
+  w->listed = 0;
+#if defined(__powerpc__)
+  if (ENGINE() && (w->sem = __mac_mp_self_sem()) != 0)
+    w->listed = watch_add(k, w->sem);
+  __atomic_thread_fence(__ATOMIC_SEQ_CST); /* listed before the caller looks */
+#endif
+}
+
+/* One wait, until something may have changed or the deadline (now_us; 0:
+   none). Callers look again. */
+static void wait_step(struct waiter *w, unsigned long long deadline) {
+#if defined(__powerpc__)
+  TR(6, w->k, w->sem << 4 | w->listed);
+  if (w->sem) {
+    if (!w->listed) {
+      /* no room among the socket's waiters: look again every 10 ms */
+      unsigned long long p = now_us() + 10000;
+      if (!deadline || p < deadline)
+        deadline = p;
+    }
+    __mac_mp_block(deadline);
+    TR(7, w->k, 0);
+    return;
+  }
+#endif
+  (void)w;
+  (void)deadline;
+  __mac_wait();
+}
+
+static void wait_end(struct waiter *w) {
+#if defined(__powerpc__)
+  if (w->listed)
+    watch_del(w->k, w->sem);
+#endif
+  w->listed = 0;
+}
+
+/* Waits up to ms for the call of a to finish. Gives 1 when it did. */
+static int settle(struct apb *a, unsigned long ms) {
+  unsigned long long end = now_us() + (unsigned long long)ms * 1000;
+  while (!finished(a)) {
+    if (now_us() >= end || EXITING())
+      return 0;
+#if defined(__powerpc__)
+    if (__mac_mp_on_task()) {
+      __mac_mp_block(now_us() + 2000);
+      continue;
+    }
+#endif
+    __mac_wait();
+  }
+  return 1;
 }
 
 /* Gives our IP address, or 0. */
@@ -134,57 +517,132 @@ in_addr_t __mac_ip_address(void) {
 /* ------------------------------------------------------------------ */
 /* TCP streams */
 
-/* Makes a TCP stream. Gives 0, or -1 with errno. */
-static int new_stream(struct stream *t) {
+#if defined(__powerpc__)
+static void create_on_main(void *pb) {
+  TCPiopb *p = pb;
+  p->ioResult = call(p, p->csCode);
+}
+#endif
+
+/* TCPCreate or udpCreate. Measured under Mac OS
+   9.2.1 (tests/mpnet): from an MP task it sometimes fails with
+   insufficientResources with no stream in use, when other driver calls are
+   being made at the same time; the memory MacTCP (Open Transport's) wants
+   then is had again shortly. So a task tries again for about 200 ms, then
+   has the main thread make the call. */
+static OSErr create_code(void *pb, short code) {
+  OSErr err = call(pb, code);
+#if defined(__powerpc__)
+  int i;
+  if (err != insufficientResources || !__mac_mp_on_task() || EXITING())
+    return err;
+  for (i = 0; i < 20 && err == insufficientResources; i++) {
+    AbsoluteTime when = AddDurationToAbsolute(10, UpTime());
+    __mac_sock_streams[1]++;
+    MPDelayUntil(&when);
+    err = call(pb, code);
+  }
+  if (err == insufficientResources) {
+    ((TCPiopb *)pb)->csCode = code;
+    __mac_blue_call(create_on_main, pb);
+    err = ((TCPiopb *)pb)->ioResult;
+  }
+#endif
+  return err;
+}
+#define create(pb) create_code(pb, TCPCreate)
+
+/* Makes a TCP stream for socket k. Gives 0, or -1 with errno. */
+static int new_stream(struct stream *t, struct sock *k) {
   OSErr err;
+  TCPiopb pb;
   memset(t, 0, sizeof *t);
+  t->a.k = k;
+  if (!net_enter()) {
+    errno = ENETDOWN;
+    return -1;
+  }
   t->buf = malloc(TCP_BUFFER);
   if (!t->buf) {
+    net_leave();
     errno = ENOBUFS;
     return -1;
   }
-  t->pb.csParam.create.rcvBuff = t->buf;
-  t->pb.csParam.create.rcvBuffLen = TCP_BUFFER;
-  t->pb.csParam.create.notifyProc = 0;
-  err = call(&t->pb, TCPCreate);
+  memset(&pb, 0, sizeof pb);
+  pb.csParam.create.rcvBuff = t->buf;
+  pb.csParam.create.rcvBuffLen = TCP_BUFFER;
+  pb.csParam.create.notifyProc = 0;
+  err = create(&pb);
   if (err != noErr) {
+    __mac_sock_streams[2] = err;
     free(t->buf);
     t->buf = 0;
+    net_leave();
     errno = tcp_errno(err);
     return -1;
   }
-  t->s = t->pb.tcpStream;
+  t->s = pb.tcpStream;
+  __mac_sock_streams[0]++;
+  net_leave();
   return 0;
 }
 
-/* Ends a TCP stream and its connection at once. */
-static void release(struct stream *t) {
+static void tcp_abort(StreamPtr s) {
   TCPiopb pb;
+  memset(&pb, 0, sizeof pb);
+  pb.tcpStream = s;
+  call(&pb, TCPAbort);
+}
+
+/* Ends a TCP stream and its connection at once, after the calls of the
+   blocks given (its own and others on it) have ended. Gives 0 when a call
+   did not end: the stream and its memory are then left as they are. */
+static int release_with(struct stream *t, struct apb **more, int nmore) {
+  TCPiopb pb;
+  int i, busy = !finished(&t->a);
   if (!t->s)
-    return;
-  if (!done(&t->pb)) {
-    memset(&pb, 0, sizeof pb);
-    pb.tcpStream = t->s;
-    call(&pb, TCPAbort);
-    while (!done(&t->pb))
-      __mac_wait();
+    return 1;
+  /* once exit has begun, exit releases the stream (a section: exit waits
+     for one that has begun, so a stream is never released twice) */
+  if (!net_enter())
+    return 0;
+  for (i = 0; i < nmore; i++)
+    busy |= !finished(more[i]);
+  if (busy) {
+    tcp_abort(t->s);
+    if (!settle(&t->a, 5000)) {
+      __mac_sock_streams[3]++;
+      net_leave();
+      return 0;
+    }
+    for (i = 0; i < nmore; i++)
+      if (!settle(more[i], 5000)) {
+        __mac_sock_streams[3]++;
+        net_leave();
+        return 0;
+      }
   }
   memset(&pb, 0, sizeof pb);
   pb.tcpStream = t->s;
-  call(&pb, TCPRelease);
+  if (call(&pb, TCPRelease) == noErr)
+    __mac_sock_streams[0]--;
   free(t->buf);
   t->s = 0;
   t->buf = 0;
+  net_leave();
+  return 1;
 }
+
+static int release(struct stream *t) { return release_with(t, NULL, 0); }
 
 /* Starts a passive open on a stream: it waits for a connection to
    host and port. */
 static void passive(struct stream *t, ip_addr host, unsigned short port) {
-  memset(&t->pb.csParam, 0, sizeof t->pb.csParam);
-  t->pb.tcpStream = t->s;
-  t->pb.csParam.open.localHost = host;
-  t->pb.csParam.open.localPort = port;
-  start(&t->pb, TCPPassiveOpen);
+  memset(&t->a.pb.t.csParam, 0, sizeof t->a.pb.t.csParam);
+  t->a.pb.t.tcpStream = t->s;
+  t->a.pb.t.csParam.open.localHost = host;
+  t->a.pb.t.csParam.open.localPort = port;
+  start(&t->a, TCPPassiveOpen);
 }
 
 /* Gets the status of a stream's connection. Gives the MacTCP result. */
@@ -200,6 +658,8 @@ static OSErr status(StreamPtr s, TCPStatusPB *st) {
 
 /* ------------------------------------------------------------------ */
 /* AF_INET */
+
+static struct inet *live;           /* every AF_INET socket's part */
 
 static int in_addr_of(const struct sockaddr *a, socklen_t len, ip_addr *host, unsigned short *port) {
   const struct sockaddr_in *in = (const struct sockaddr_in *)a;
@@ -220,7 +680,7 @@ static int udp_open(struct sock *k);
 static struct sock *bound[MAX_BOUND];
 
 /* Tells if another TCP socket of this program has the port of k on an
-   address that overlaps, and neither socket permits reuse. */
+   address that overlaps, and neither socket permits reuse (GLOCK held). */
 static int port_in_use(struct sock *k) {
   int i;
   for (i = 0; i < MAX_BOUND; i++) {
@@ -235,7 +695,8 @@ static int port_in_use(struct sock *k) {
   return 0;
 }
 
-/* Adds k to the TCP sockets that have a port, or removes it. */
+/* Adds k to the TCP sockets that have a port, or removes it (GLOCK
+   held). */
 static void set_bound(struct sock *k, int on) {
   int i, free_slot = -1;
   for (i = 0; i < MAX_BOUND; i++) {
@@ -258,18 +719,20 @@ static void set_bound(struct sock *k, int on) {
 static int inet_bind(struct sock *k, const struct sockaddr *a, socklen_t len) {
   ip_addr host;
   unsigned short port;
+  int r = 0;
   if (in_addr_of(a, len, &host, &port) < 0)
     return -1;
   k->host = host;
   k->port = port;
   if (k->type == SOCK_DGRAM)
     return udp_open(k);
+  GLOCK();
   if (!port) {
     /* Choose the port now, so that getsockname gives it before listen. */
     static unsigned short next;
     int tries;
     if (!next)
-      next = (unsigned short)(49152 + TickCount() % 8192);
+      next = (unsigned short)(49152 + (now_us() / 16667) % 8192);
     for (tries = 0; tries < 16384; tries++) {
       k->port = htons(next);
       next = next >= 65535 ? 49152 : next + 1;
@@ -278,11 +741,14 @@ static int inet_bind(struct sock *k, const struct sockaddr *a, socklen_t len) {
     }
   } else if (port_in_use(k)) {
     k->port = 0;
-    errno = EADDRINUSE;
-    return -1;
+    r = -1;
   }
-  set_bound(k, 1);
-  return 0;
+  if (r == 0)
+    set_bound(k, 1);
+  GUNLOCK();
+  if (r < 0)
+    errno = EADDRINUSE;
+  return r;
 }
 
 /* Makes a UDP socket's stream the first time. */
@@ -290,37 +756,56 @@ static int udp_open(struct sock *k) {
   struct inet *n = k->impl;
   UDPiopb pb;
   OSErr err;
+  char *buf;
   if (n->us)
     return 0;
-  n->ubuf = malloc(UDP_BUFFER);
-  if (!n->ubuf) {
+  if (!net_enter()) {
+    errno = ENETDOWN;
+    return -1;
+  }
+  buf = malloc(UDP_BUFFER);
+  if (!buf) {
+    net_leave();
     errno = ENOBUFS;
     return -1;
   }
   memset(&pb, 0, sizeof pb);
-  pb.csParam.create.rcvBuff = n->ubuf;
+  pb.csParam.create.rcvBuff = buf;
   pb.csParam.create.rcvBuffLen = UDP_BUFFER;
   pb.csParam.create.localPort = k->port;
-  err = call(&pb, udpCreate);
+  err = create_code(&pb, udpCreate);
   if (err != noErr) {
-    free(n->ubuf);
-    n->ubuf = 0;
+    free(buf);
+    net_leave();
     errno = tcp_errno(err);
     return -1;
   }
+  LOCK(n);
+  if (n->us) {
+    /* another thread made one meanwhile */
+    UNLOCK(n);
+    memset(&pb.csParam, 0, sizeof pb.csParam);
+    call(&pb, udpRelease);
+    free(buf);
+    net_leave();
+    return 0;
+  }
+  n->ubuf = buf;
   n->us = pb.udpStream;
   k->port = pb.csParam.create.localPort;
+  UNLOCK(n);
+  net_leave();
   return 0;
 }
 
-/* Starts a UDP read, unless one is in progress or has data. */
+/* Starts a UDP read, unless one is in progress or has data (lk held). */
 static void udp_read(struct inet *n) {
   if (n->reading)
     return;
-  memset(&n->upb, 0, sizeof n->upb);
-  n->upb.udpStream = n->us;
-  n->upb.csParam.receive.timeOut = 0;  /* no time-out */
-  start(&n->upb, udpRead);
+  memset(&n->ur.pb.u, 0, sizeof n->ur.pb.u);
+  n->ur.pb.u.udpStream = n->us;
+  n->ur.pb.u.csParam.receive.timeOut = 0;  /* no time-out */
+  start(&n->ur, udpRead);
   n->reading = 1;
 }
 
@@ -337,29 +822,37 @@ static int inet_listen(struct sock *k, int backlog) {
     return 0;
   want = backlog < 1 ? 1 : backlog > MAX_PENDING ? MAX_PENDING : backlog;
   for (i = 0; i < want; i++) {
-    if (new_stream(&n->pend[i]) < 0)
+    struct stream t;
+    if (new_stream(&t, k) < 0)
       break;
-    passive(&n->pend[i], k->host, k->port);
+    LOCK(n);
+    n->pend[n->npend] = t;
+    passive(&n->pend[n->npend], k->host, k->port);
     n->npend++;
+    UNLOCK(n);
     if (k->port == 0) {
       /* MacTCP chose the port: the next streams wait on it too. */
       TCPStatusPB st;
-      if (status(n->pend[i].s, &st) == noErr)
+      if (status(t.s, &st) == noErr)
         k->port = st.localPort;
     }
   }
   if (!n->npend)
     return -1;
-  if (k->port)
+  if (k->port) {
+    GLOCK();
     set_bound(k, 1);
+    GUNLOCK();
+  }
   return 0;
 }
 
-/* Gives a waiting stream whose passive open has ended, or -1. */
+/* Gives a waiting stream whose passive open has ended, or -1 (lk
+   held). */
 static int accepted(struct inet *n) {
   int i;
   for (i = 0; i < n->npend; i++)
-    if (done(&n->pend[i].pb))
+    if (n->pend[i].s && !n->taken[i] && finished(&n->pend[i].a))
       return i;
   return -1;
 }
@@ -368,34 +861,80 @@ static int accepted(struct inet *n) {
    opens a new passive stream in its place. */
 static int inet_accept(struct sock *k, struct sock *c, int nonblock) {
   struct inet *n = k->impl, *cn = c->impl;
-  struct stream *t;
-  int i;
+  struct stream *t, fresh;
+  struct waiter w;
+  int i, r = 0;
   OSErr err;
+  wait_begin(&w, k);
   for (;;) {
-    while ((i = accepted(n)) < 0) {
-      if (nonblock) {
-        errno = EAGAIN;
-        return -1;
-      }
-      __mac_wait();
-    }
-    t = &n->pend[i];
-    err = t->pb.ioResult;
-    if (err == noErr)
+    if (k->aborted) {
+      errno = EBADF;
+      r = -1;
       break;
-    /* The open failed (a time-out or an abort): wait again. */
-    passive(t, k->host, k->port);
+    }
+    if (k->lclosed) {
+      errno = EINVAL;
+      r = -1;
+      break;
+    }
+    LOCK(n);
+    i = accepted(n);
+    if (i >= 0) {
+      t = &n->pend[i];
+      err = t->a.pb.t.ioResult;
+      if (err == noErr) {
+        n->taken[i] = 1;
+        UNLOCK(n);
+        break;
+      }
+      /* The open failed (a time-out or an abort): wait again, unless the
+         listener is being shut down or closed. */
+      if (!k->aborted && !k->lclosed)
+        passive(t, k->host, k->port);
+      UNLOCK(n);
+      continue;
+    }
+    UNLOCK(n);
+    if (nonblock) {
+      errno = EAGAIN;
+      r = -1;
+      break;
+    }
+    wait_step(&w, 0);
   }
-  cn->conn = *t;
-  c->peer_host = t->pb.csParam.open.remoteHost;
-  c->peer_port = t->pb.csParam.open.remotePort;
-  c->host = t->pb.csParam.open.localHost;
-  c->port = t->pb.csParam.open.localPort;
+  wait_end(&w);
+  if (r < 0)
+    return r;
+  if (!net_enter()) {
+    /* the program is ending: the stream stays the listener's (exit ends it) */
+    errno = ECONNABORTED;
+    return -1;
+  }
+  t = &n->pend[i];
+  cn->conn.s = t->s;
+  cn->conn.buf = t->buf;
+  cn->conn.a.pb.t = t->a.pb.t;
+  cn->conn.a.k = c;
+  c->peer_host = t->a.pb.t.csParam.open.remoteHost;
+  c->peer_port = t->a.pb.t.csParam.open.remotePort;
+  c->host = t->a.pb.t.csParam.open.localHost;
+  c->port = t->a.pb.t.csParam.open.localPort;
   c->connected = 1;
-  if (new_stream(t) == 0)
-    passive(t, k->host, k->port);
-  else
-    n->pend[i] = n->pend[--n->npend];
+  if (k->aborted || k->lclosed || new_stream(&fresh, k) < 0) {
+    LOCK(n);
+    t->s = 0;
+    t->buf = 0;
+    n->taken[i] = 0;
+    UNLOCK(n);
+    net_leave();
+    return 0;
+  }
+  LOCK(n);
+  *t = fresh;
+  passive(t, k->host, k->port);
+  n->taken[i] = 0;
+  UNLOCK(n);
+  net_leave();
   return 0;
 }
 
@@ -405,6 +944,8 @@ static int inet_connect(struct sock *k, const struct sockaddr *a, socklen_t len,
   struct inet *n = k->impl;
   ip_addr host;
   unsigned short port;
+  struct waiter w;
+  struct stream t;
   if (in_addr_of(a, len, &host, &port) < 0)
     return -1;
   if (k->type == SOCK_DGRAM) {
@@ -421,42 +962,72 @@ static int inet_connect(struct sock *k, const struct sockaddr *a, socklen_t len,
     errno = EALREADY;
     return -1;
   }
-  if (new_stream(&n->conn) < 0)
+  if (!net_enter()) {
+    errno = ENETDOWN;
     return -1;
-  memset(&n->conn.pb.csParam, 0, sizeof n->conn.pb.csParam);
-  n->conn.pb.tcpStream = n->conn.s;
-  n->conn.pb.csParam.open.remoteHost = host;
-  n->conn.pb.csParam.open.remotePort = port;
-  n->conn.pb.csParam.open.localPort = k->port;
-  n->conn.pb.csParam.open.ulpTimeoutValue = 30;
-  n->conn.pb.csParam.open.ulpTimeoutAction = 1;   /* abort */
-  n->conn.pb.csParam.open.validityFlags = timeoutValue | timeoutAction;
-  start(&n->conn.pb, TCPActiveOpen);
+  }
+  if (new_stream(&t, k) < 0) {
+    net_leave();
+    return -1;
+  }
+  LOCK(n);
+  n->conn = t;
+  memset(&n->conn.a.pb.t.csParam, 0, sizeof n->conn.a.pb.t.csParam);
+  n->conn.a.pb.t.tcpStream = n->conn.s;
+  n->conn.a.pb.t.csParam.open.remoteHost = host;
+  n->conn.a.pb.t.csParam.open.remotePort = port;
+  n->conn.a.pb.t.csParam.open.localPort = k->port;
+  n->conn.a.pb.t.csParam.open.ulpTimeoutValue = 30;
+  n->conn.a.pb.t.csParam.open.ulpTimeoutAction = 1;   /* abort */
+  n->conn.a.pb.t.csParam.open.validityFlags = timeoutValue | timeoutAction;
   k->peer_host = host;
   k->peer_port = port;
   k->connecting = 1;
+  TR(1, k, &n->conn.a);
+  start(&n->conn.a, TCPActiveOpen);
+  UNLOCK(n);
+  net_leave();
   if (nonblock) {
     errno = EINPROGRESS;
     return -1;
   }
-  while (!done(&n->conn.pb))
-    __mac_wait();
+  wait_begin(&w, k);
+  while (!finished(&n->conn.a) && !k->aborted)
+    wait_step(&w, 0);
+  wait_end(&w);
+  TR(2, k, n->conn.a.pb.t.ioResult);
+  if (k->aborted && !finished(&n->conn.a)) {
+    errno = EBADF;
+    return -1;
+  }
   return __mac_sock_connected(k);
 }
 
 /* Ends a connect in progress whose call has ended: gives 0, or -1 with
-   errno and the socket's error set. */
+   errno and the socket's error set. Only one thread does it. */
 int __mac_sock_connected(struct sock *k) {
   struct inet *n = k->impl;
-  OSErr err = n->conn.pb.ioResult;
-  k->connecting = 0;
+  OSErr err;
+  int mine;
+  LOCK(n);
+  mine = k->connecting && finished(&n->conn.a);
+  if (mine)
+    k->connecting = 0;
+  UNLOCK(n);
+  if (!mine) {
+    if (k->connected)
+      return 0;
+    errno = k->error ? k->error : EALREADY;
+    return -1;
+  }
+  err = n->conn.a.pb.t.ioResult;
   if (err != noErr) {
     release(&n->conn);
     k->error = errno = tcp_errno(err);
     return -1;
   }
-  k->host = n->conn.pb.csParam.open.localHost;
-  k->port = n->conn.pb.csParam.open.localPort;
+  k->host = n->conn.a.pb.t.csParam.open.localHost;
+  k->port = n->conn.a.pb.t.csParam.open.localPort;
   k->connected = 1;
   return 0;
 }
@@ -467,6 +1038,10 @@ static long inet_send(struct sock *k, const void *buf, size_t len, int nonblock,
   struct inet *n = k->impl;
   size_t sent = 0;
   (void)nonblock;
+  if (k->aborted) {
+    errno = EBADF;
+    return -1;
+  }
   if (k->type == SOCK_DGRAM) {
     UDPiopb pb;
     wdsEntry wds[2];
@@ -525,7 +1100,7 @@ static long inet_send(struct sock *k, const void *buf, size_t len, int nonblock,
     if (err != noErr) {
       if (sent)
         return (long)sent;
-      errno = tcp_errno(err);
+      errno = k->aborted ? EBADF : tcp_errno(err);
       if (errno == ENOTCONN || errno == ECONNRESET)
         errno = EPIPE;
       return -1;
@@ -552,13 +1127,14 @@ static int at_end(TCPStatusPB *st, OSErr err) {
   }
 }
 
-/* Takes up to n bytes that MacTCP has for a connection into n->in.
-   Gives the count, 0 at the end, or -1 (EAGAIN) when there are none. */
+/* Without completions: takes up to n bytes that MacTCP has for a connection
+   into n->in. Gives the count, 0 at the end, or -1 (EAGAIN) when there are
+   none. */
 static long take_data(struct inet *n) {
   TCPStatusPB st;
   TCPiopb pb;
   OSErr err = status(n->conn.s, &st);
-  size_t want = sizeof n->in - n->inlen;
+  size_t want = 1024 - n->inlen;
   if (err == noErr && st.amtUnreadData) {
     if (want > st.amtUnreadData)
       want = st.amtUnreadData;
@@ -579,80 +1155,181 @@ static long take_data(struct inet *n) {
   return -1;
 }
 
+/* With completions: takes the result of the TCPRcv in progress if it has
+   ended, and starts one when nothing is buffered (lk held). */
+static void rcv_harvest(struct inet *n) {
+  if (n->rcv_posted && finished(&n->rcv)) {
+    OSErr err = n->rcv.pb.t.ioResult;
+    TR(5, n->k, (unsigned short)err << 16 | n->rcv.pb.t.csParam.receive.rcvBuffLen);
+    n->rcv_posted = 0;
+    if (err == noErr) {
+      n->inoff = 0;
+      n->inlen = n->rcv.pb.t.csParam.receive.rcvBuffLen;
+    } else {
+      /* connectionClosing: the other end closed; the others (an abort, a
+         reset): the connection is gone. Reads give the end, as they do
+         without completions. */
+      n->eof = 1;
+    }
+  }
+}
+
+static void rcv_post(struct inet *n) {
+  if (n->rcv_posted || n->eof || n->inlen > n->inoff || !n->conn.s)
+    return;
+  memset(&n->rcv.pb.t.csParam, 0, sizeof n->rcv.pb.t.csParam);
+  n->rcv.pb.t.tcpStream = n->conn.s;
+  n->rcv.pb.t.csParam.receive.rcvBuff = n->in;
+  n->rcv.pb.t.csParam.receive.rcvBuffLen = INBUF;
+  n->rcv.pb.t.csParam.receive.commandTimeoutValue = 0; /* none */
+  n->inoff = n->inlen = 0;
+  n->rcv_posted = 1;
+  TR(4, n->k, &n->rcv);
+  start(&n->rcv, TCPRcv);
+}
+
 /* Receives bytes from a TCP connection, or one datagram on a UDP socket. */
 static long inet_recv(struct sock *k, void *buf, size_t len, int nonblock, int peek, struct sockaddr *from,
                       socklen_t *fromlen) {
   struct inet *n = k->impl;
-  unsigned long end = k->rcvtimeo ? TickCount() + (k->rcvtimeo * 60 + 999) / 1000 : 0;
+  unsigned long long deadline = k->rcvtimeo ? now_us() + (unsigned long long)k->rcvtimeo * 1000 : 0;
+  struct waiter w;
+  long r = -1;
   if (k->type == SOCK_DGRAM) {
     size_t got;
+    int have = 0;
     if (udp_open(k) < 0)
       return -1;
-    udp_read(n);
-    while (!done(&n->upb)) {
-      if (nonblock || (end && (long)(end - TickCount()) <= 0)) {
-        errno = EAGAIN;
-        return -1;
+    wait_begin(&w, k);
+    for (;;) {
+      if (k->aborted) {
+        errno = EBADF;
+        break;
       }
-      __mac_wait();
+      if (k->rdshut) {
+        r = 0;
+        break;
+      }
+      LOCK(n);
+      udp_read(n);
+      if (finished(&n->ur)) {
+        have = 1;
+        break; /* with lk */
+      }
+      UNLOCK(n);
+      if (nonblock || (deadline && now_us() >= deadline)) {
+        errno = EAGAIN;
+        break;
+      }
+      wait_step(&w, deadline);
     }
-    if (n->upb.ioResult != noErr) {
+    wait_end(&w);
+    if (!have)
+      return r;
+    if (n->ur.pb.u.ioResult != noErr) {
       n->reading = 0;
-      errno = tcp_errno(n->upb.ioResult);
+      UNLOCK(n);
+      errno = tcp_errno(n->ur.pb.u.ioResult);
       return -1;
     }
-    got = n->upb.csParam.receive.rcvBuffLen;
+    got = n->ur.pb.u.csParam.receive.rcvBuffLen;
     if (got > len)
       got = len;
-    memcpy(buf, n->upb.csParam.receive.rcvBuff, got);
+    memcpy(buf, n->ur.pb.u.csParam.receive.rcvBuff, got);
     if (from && fromlen) {
       struct sockaddr_in in;
       memset(&in, 0, sizeof in);
       in.sin_family = AF_INET;
-      in.sin_addr.s_addr = n->upb.csParam.receive.remoteHost;
-      in.sin_port = n->upb.csParam.receive.remotePort;
+      in.sin_addr.s_addr = n->ur.pb.u.csParam.receive.remoteHost;
+      in.sin_port = n->ur.pb.u.csParam.receive.remotePort;
       memcpy(from, &in, *fromlen < sizeof in ? *fromlen : sizeof in);
       *fromlen = sizeof in;
     }
     if (!peek) {
       UDPiopb pb;
+      Ptr rb = n->ur.pb.u.csParam.receive.rcvBuff;
+      n->reading = 0;
+      UNLOCK(n);
       memset(&pb, 0, sizeof pb);
       pb.udpStream = n->us;
-      pb.csParam.receive.rcvBuff = n->upb.csParam.receive.rcvBuff;
+      pb.csParam.receive.rcvBuff = rb;
       call(&pb, udpBfrReturn);
-      n->reading = 0;
+      LOCK(n);
       udp_read(n);
     }
+    UNLOCK(n);
     return (long)got;
   }
   if (!k->connected) {
-    errno = ENOTCONN;
+    errno = k->aborted ? EBADF : ENOTCONN;
     return -1;
   }
-  if (k->rdshut || len == 0)
+  if (len == 0)
     return 0;
-  while (n->inlen == 0) {
-    long got = take_data(n);
-    if (got == 0)
-      return 0;
-    if (got > 0)
+  TR(3, k, len);
+  wait_begin(&w, k);
+  for (;;) {
+    if (k->aborted) {
+      errno = EBADF;
       break;
-    if (nonblock || (end && (long)(end - TickCount()) <= 0)) {
-      errno = EAGAIN;
-      return -1;
     }
-    __mac_wait();
+    if (k->rdshut) {
+      r = 0;
+      break;
+    }
+    if (ENGINE()) {
+      LOCK(n);
+      rcv_harvest(n);
+      if (n->inlen > n->inoff) {
+        size_t got = n->inlen - n->inoff;
+        if (got > len)
+          got = len;
+        memcpy(buf, n->in + n->inoff, got);
+        if (!peek) {
+          n->inoff += got;
+          if (n->inoff == n->inlen)
+            n->inoff = n->inlen = 0;
+        }
+        UNLOCK(n);
+        r = (long)got;
+        break;
+      }
+      if (n->eof) {
+        UNLOCK(n);
+        r = 0;
+        break;
+      }
+      rcv_post(n);
+      UNLOCK(n);
+    } else {
+      long got = n->inlen ? (long)n->inlen : take_data(n);
+      if (got == 0) {
+        r = 0;
+        break;
+      }
+      if (got > 0) {
+        if (len > n->inlen)
+          len = n->inlen;
+        memcpy(buf, n->in, len);
+        if (!peek) {
+          memmove(n->in, n->in + len, n->inlen - len);
+          n->inlen -= len;
+        }
+        r = (long)len;
+        break;
+      }
+    }
+    if (nonblock || (deadline && now_us() >= deadline)) {
+      errno = EAGAIN;
+      break;
+    }
+    wait_step(&w, deadline);
   }
-  if (len > n->inlen)
-    len = n->inlen;
-  memcpy(buf, n->in, len);
-  if (!peek) {
-    memmove(n->in, n->in + len, n->inlen - len);
-    n->inlen -= len;
-  }
-  if (from && fromlen)
+  wait_end(&w);
+  TR(10, k, r);
+  if (r > 0 && from && fromlen)
     __mac_sock_name(k, 1, from, fromlen);
-  return (long)len;
+  return r;
 }
 
 /* Gives the poll events that are ready on an IP socket. */
@@ -660,25 +1337,49 @@ static short inet_ready(struct sock *k) {
   struct inet *n = k->impl;
   TCPStatusPB st;
   OSErr err;
+  short r;
+  if (k->aborted)
+    return POLLNVAL;
   if (k->type == SOCK_DGRAM) {
-    short r = POLLOUT;
+    r = POLLOUT;
     if (n->us) {
+      LOCK(n);
       udp_read(n);
-      if (done(&n->upb))
+      if (finished(&n->ur))
         r |= POLLIN;
+      UNLOCK(n);
     }
+    if (k->rdshut)
+      r |= POLLIN;
     return r;
   }
-  if (n->npend)
-    return accepted(n) >= 0 ? POLLIN : 0;
+  if (k->listening) {
+    if (k->lclosed)
+      return POLLIN | POLLERR;
+    LOCK(n);
+    r = accepted(n) >= 0 ? POLLIN : 0;
+    UNLOCK(n);
+    return r;
+  }
   if (k->connecting) {
-    if (!done(&n->conn.pb))
+    if (!finished(&n->conn.a))
       return 0;
     __mac_sock_connected(k);
     return k->error ? POLLOUT | POLLERR : POLLOUT;
   }
   if (!k->connected)
     return k->error ? POLLERR : POLLOUT | POLLHUP;
+  if (ENGINE()) {
+    LOCK(n);
+    rcv_harvest(n);
+    r = k->wrshut ? 0 : POLLOUT;
+    if (n->inlen > n->inoff || n->eof || k->rdshut)
+      r |= POLLIN;
+    else
+      rcv_post(n);
+    UNLOCK(n);
+    return r;
+  }
   if (n->inlen || k->rdshut)
     return POLLIN | (k->wrshut ? 0 : POLLOUT);
   err = status(n->conn.s, &st);
@@ -695,66 +1396,231 @@ static short inet_ready(struct sock *k) {
 static long inet_nread(struct sock *k) {
   struct inet *n = k->impl;
   TCPStatusPB st;
+  long r;
   if (k->type == SOCK_DGRAM) {
-    if (n->us && n->reading && done(&n->upb) && n->upb.ioResult == noErr)
-      return n->upb.csParam.receive.rcvBuffLen;
+    if (n->us && n->reading && finished(&n->ur) && n->ur.pb.u.ioResult == noErr)
+      return n->ur.pb.u.csParam.receive.rcvBuffLen;
     return 0;
   }
   if (!k->connected)
     return 0;
+  if (ENGINE()) {
+    LOCK(n);
+    rcv_harvest(n);
+    r = (long)(n->inlen - n->inoff);
+    UNLOCK(n);
+    return r;
+  }
   if (status(n->conn.s, &st) != noErr)
     return (long)n->inlen;
   return (long)(n->inlen + st.amtUnreadData);
 }
 
-/* Ends the sending side of a TCP connection (TCPClose), or stops reads. */
+/* Ends the sending side of a TCP connection (TCPClose), stops reads (and
+   wakes the readers), or shuts a listener down: its waiting streams are
+   aborted and accept gives EINVAL. */
 static int inet_shutdown(struct sock *k, int how) {
   struct inet *n = k->impl;
+  int i;
+  if (k->type == SOCK_STREAM && k->listening) {
+    k->lclosed = 1;
+    wake(k);
+    for (i = 0; i < n->npend; i++)
+      if (n->pend[i].s && !finished(&n->pend[i].a))
+        tcp_abort(n->pend[i].s);
+    return 0;
+  }
   if (k->type == SOCK_STREAM && !k->connected) {
     errno = ENOTCONN;
     return -1;
   }
-  if (how == SHUT_RD || how == SHUT_RDWR)
+  if (how == SHUT_RD || how == SHUT_RDWR) {
     k->rdshut = 1;
+    wake(k);
+  }
   if ((how == SHUT_WR || how == SHUT_RDWR) && !k->wrshut && k->type == SOCK_STREAM) {
     k->wrshut = 1;
-    memset(&n->closepb, 0, sizeof n->closepb);
-    n->closepb.tcpStream = n->conn.s;
+    LOCK(n);
+    memset(&n->closepb.pb.t, 0, sizeof n->closepb.pb.t);
+    n->closepb.pb.t.tcpStream = n->conn.s;
     start(&n->closepb, TCPClose);
     n->closing = 1;
+    UNLOCK(n);
   }
   return 0;
 }
 
-/* Releases the MacTCP streams of an IP socket. */
-static void inet_close(struct sock *k) {
+/* The last descriptor was closed while other threads are in calls on the
+   socket: wake them (they give EBADF), and end the calls in progress. */
+static void inet_abort(struct sock *k) {
   struct inet *n = k->impl;
   int i;
+  k->aborted = 1;
+  wake(k);
+  if (k->type != SOCK_STREAM)
+    return;
+  if (n->conn.s)
+    tcp_abort(n->conn.s);
+  for (i = 0; i < n->npend; i++)
+    if (n->pend[i].s && !finished(&n->pend[i].a))
+      tcp_abort(n->pend[i].s);
+}
+
+/* Takes n off the live list (GLOCK held). */
+static void unlist_locked(struct inet *n) {
+  struct inet **p;
+  for (p = &live; *p; p = &(*p)->next)
+    if (*p == n) {
+      *p = n->next;
+      break;
+    }
+}
+
+/* Releases the MacTCP streams of an IP socket. No other thread is in its
+   calls any more (fd.c). */
+static void inet_close(struct sock *k) {
+  struct inet *n = k->impl;
+  int i, ok = 1;
+  if (!net_enter()) {
+    k->leaked = 1; /* exit ends its streams; nothing is freed any more */
+    return;
+  }
+  GLOCK();
   set_bound(k, 0);
+  GUNLOCK();
   if (k->type == SOCK_DGRAM) {
     if (n->us) {
       UDPiopb pb;
       memset(&pb, 0, sizeof pb);
       pb.udpStream = n->us;
-      call(&pb, udpRelease);
-      free(n->ubuf);
+      call(&pb, udpRelease);       /* ends the read in progress */
+      if (n->reading && !settle(&n->ur, 5000))
+        ok = 0;
+      else
+        free(n->ubuf);
     }
   } else {
     for (i = 0; i < n->npend; i++)
-      release(&n->pend[i]);
+      if (!release(&n->pend[i]))
+        ok = 0;
     if (n->conn.s) {
-      if (k->connected && !k->wrshut)
+      struct apb *more[2];
+      if (k->connected && !k->wrshut && !k->aborted)
         inet_shutdown(k, SHUT_WR);
-      if (n->closing) {
+      if (n->closing && !k->aborted) {
         /* Let MacTCP send what is left, for up to 10 seconds. */
-        unsigned long end = TickCount() + 600;
-        while (!done(&n->closepb) && (long)(end - TickCount()) > 0)
-          __mac_wait();
+        unsigned long long end = now_us() + 10000000ULL;
+        struct waiter w;
+        wait_begin(&w, k);
+        while (!finished(&n->closepb) && now_us() < end && !EXITING())
+          wait_step(&w, end);
+        wait_end(&w);
       }
-      release(&n->conn);
+      more[0] = &n->rcv;
+      more[1] = &n->closepb;
+      if (!release_with(&n->conn, more, 2))
+        ok = 0;
     }
   }
+  /* Unlisted and freed only while exit has not begun (under GLOCK, as exit
+     takes its list): a socket exit has listed is never freed. */
+  GLOCK();
+  if (EXITING())
+    ok = 0;
+  else
+    unlist_locked(n);
+  GUNLOCK();
+  net_leave();
+  if (!ok) {
+    /* A call of the driver did not end (or exit has the socket): its memory
+       must stay. */
+    k->leaked = 1;
+    return;
+  }
   free(n);
+}
+
+/* The exit of a program whose threads used completions (mp.h, exit.c):
+   ends every socket's calls and streams, so that no completion routine or
+   deferred task runs after the program is gone. The main thread, once.
+   Threads that wait on a socket wake with an error. */
+void __mac_sock_exit(void) {
+#if defined(__powerpc__)
+  struct inet *n;
+  unsigned long long end;
+  int i, again;
+  if (!engine_used)
+    return;
+  /* 1. No thread starts a call, makes a stream, or frees a socket from now
+     on (net_enter fails). Wake every waiter, so that threads in a wait
+     (recv, accept, a graceful close) come back with an error; then wait
+     for the sections already begun, which end without waiting for the
+     network (each is at most a few synchronous calls). */
+  __atomic_store_n(&net_exiting, 1, __ATOMIC_SEQ_CST);
+  GLOCK();
+  for (n = live; n; n = n->next) {
+    n->k->aborted = 1;
+    wake(n->k);
+  }
+  GUNLOCK();
+  end = now_us() + 2000000ULL;
+  while (__atomic_load_n(&net_busy, __ATOMIC_SEQ_CST) && now_us() < end)
+    __mac_wait();
+  /* 2. The list is now fixed: inet_new adds and inet_close removes only
+     under GLOCK while net_exiting is clear, so taking GLOCK once orders
+     this walk after the last change. */
+  GLOCK();
+  GUNLOCK();
+  for (n = live; n; n = n->next) {
+    struct sock *k = n->k;
+    wake(k);
+    if (k->type == SOCK_DGRAM) {
+      if (n->us) {
+        UDPiopb pb;
+        memset(&pb, 0, sizeof pb);
+        pb.udpStream = n->us;
+        call(&pb, udpRelease);
+        n->us = 0;
+      }
+      continue;
+    }
+    if (n->conn.s)
+      tcp_abort(n->conn.s);
+    for (i = 0; i < n->npend; i++)
+      if (n->pend[i].s)
+        tcp_abort(n->pend[i].s);
+  }
+  /* 3. At most 2 seconds for the calls in progress to end (their
+     completion routines run), then release the streams. */
+  end = now_us() + 2000000ULL;
+  do {
+    again = 0;
+    for (n = live; n; n = n->next) {
+      again |= !finished(&n->conn.a) || !finished(&n->rcv) || !finished(&n->closepb) ||
+               !finished(&n->ur);
+      for (i = 0; i < n->npend; i++)
+        again |= !finished(&n->pend[i].a);
+    }
+    if (again)
+      __mac_wait();
+  } while (again && now_us() < end);
+  for (n = live; n; n = n->next) {
+    TCPiopb pb;
+    if (n->conn.s) {
+      memset(&pb, 0, sizeof pb);
+      pb.tcpStream = n->conn.s;
+      call(&pb, TCPRelease);
+      n->conn.s = 0;
+    }
+    for (i = 0; i < n->npend; i++)
+      if (n->pend[i].s) {
+        memset(&pb, 0, sizeof pb);
+        pb.tcpStream = n->pend[i].s;
+        call(&pb, TCPRelease);
+        n->pend[i].s = 0;
+      }
+  }
+#endif
 }
 
 /* Gives the local or the peer address of an IP socket. */
@@ -792,14 +1658,31 @@ static const struct proto inet_proto = {
 
 /* Makes the AF_INET part of a socket. */
 static int inet_new(struct sock *k) {
+  struct inet *n;
+  int i;
   if (driver() < 0)
     return -1;
-  k->impl = calloc(1, sizeof(struct inet));
-  if (!k->impl) {
+  k->impl = n = calloc(1, sizeof(struct inet));
+  if (!n) {
     errno = ENOBUFS;
     return -1;
   }
+  n->k = k;
+  n->conn.a.k = n->closepb.k = n->rcv.k = n->ur.k = k;
+  for (i = 0; i < MAX_PENDING; i++)
+    n->pend[i].a.k = k;
   k->proto = &inet_proto;
+  GLOCK();
+  if (EXITING()) {
+    GUNLOCK();
+    free(n);
+    k->impl = NULL;
+    errno = ENETDOWN;
+    return -1;
+  }
+  n->next = live;
+  live = n;
+  GUNLOCK();
   return 0;
 }
 
@@ -824,11 +1707,25 @@ static short sock_ready(void *obj) {
   return k->proto->ready(k);
 }
 
+/* Frees a socket once no completion routine is using it (unless leaked:
+   a call that could not be stopped still names it). */
+static void sock_free(struct sock *k) {
+  if (k->leaked)
+    return;
+  while (k->cb) {
+#if defined(__powerpc__)
+    if (__mac_mp_on_task())
+      MPYield();
+#endif
+  }
+  free(k);
+}
+
 /* Closes a socket descriptor and releases the socket. */
 static int sock_close(void *obj) {
   struct sock *k = obj;
   k->proto->close(k);
-  free(k);
+  sock_free(k);
   return 0;
 }
 
@@ -838,24 +1735,61 @@ static long sock_nread(void *obj) {
   return k->proto->nread(k);
 }
 
-static const struct __mac_fd_ops sock_ops = {sock_read, sock_write, sock_ready, sock_close, sock_nread,
-                                             S_IFSOCK};
+/* A task may make the calls of an AF_INET socket itself in MP mode with
+   __mac_mp_net; AF_UNIX sockets use the PPC Toolbox, the main thread's. */
+static int sock_direct(void *obj) {
+  struct sock *k = obj;
+  return ENGINE() && k->family == AF_INET;
+}
 
-/* Gives the socket of fd, or NULL with errno set (ENOTSOCK or EBADF). */
-static struct sock *sock_of(int fd, int *nonblock) {
+static void sock_abort(void *obj) {
+  struct sock *k = obj;
+  if (k->family == AF_INET) {
+    inet_abort(k);
+  } else {
+    k->aborted = 1;
+    wake(k);
+  }
+}
+
+static int sock_watch(void *obj, unsigned long sem, int on) {
+#if defined(__powerpc__)
+  struct sock *k = obj;
+  if (!on) {
+    watch_del(k, sem);
+    return 1;
+  }
+  return watch_add(k, sem);
+#else
+  (void)obj;
+  (void)sem;
+  (void)on;
+  return 0;
+#endif
+}
+
+static const struct __mac_fd_ops sock_ops = {sock_read, sock_write, sock_ready, sock_close, sock_nread,
+                                             S_IFSOCK, sock_direct, sock_abort, sock_watch};
+
+/* Gives the socket of fd and keeps it until sock_put (it stays also if
+   another thread closes fd meanwhile), or NULL with errno set (ENOTSOCK
+   or EBADF). */
+static struct sock *sock_of(int fd, int *nonblock, void **h) {
   int flags;
-  struct sock *k = __mac_fd_obj(fd, &sock_ops, &flags);
+  struct sock *k = __mac_fd_get(fd, &sock_ops, &flags, h);
   if (k && nonblock)
     *nonblock = (flags & O_NONBLOCK) != 0;
   return k;
 }
+
+static void sock_put(void *h) { __mac_fd_put(h); }
 
 /* Gives a descriptor for a new socket, or -1. */
 static int new_fd(struct sock *k, int nonblock) {
   int fd = __mac_fd_new(&sock_ops, k, O_RDWR | (nonblock ? O_NONBLOCK : 0));
   if (fd < 0) {
     k->proto->close(k);
-    free(k);
+    sock_free(k);
   }
   return fd;
 }
@@ -904,59 +1838,74 @@ int socketpair(int domain, int type, int protocol, int sv[2]) {
 
 /* Gives an address to a socket. */
 int bind(int fd, const struct sockaddr *a, socklen_t len) {
-  struct sock *k = sock_of(fd, NULL);
+  void *h;
+  struct sock *k = sock_of(fd, NULL, &h);
+  int r;
   if (!k)
     return -1;
   if (!a) {
     errno = EINVAL;
-    return -1;
+    r = -1;
+  } else {
+    r = k->proto->bind(k, a, len);
   }
-  return k->proto->bind(k, a, len);
+  sock_put(h);
+  return r;
 }
 
 /* Starts to wait for connections on a socket. */
 int listen(int fd, int backlog) {
-  struct sock *k = sock_of(fd, NULL);
+  void *h;
+  struct sock *k = sock_of(fd, NULL, &h);
+  int r = 0;
   if (!k)
     return -1;
   if (k->proto->listen(k, backlog) < 0)
-    return -1;
-  k->listening = 1;
-  return 0;
+    r = -1;
+  else
+    k->listening = 1;
+  sock_put(h);
+  return r;
 }
 
 /* Takes a waiting connection, with SOCK_NONBLOCK and SOCK_CLOEXEC flags. */
 int accept4(int fd, struct sockaddr *a, socklen_t *len, int flags) {
-  int nonblock;
-  struct sock *k = sock_of(fd, &nonblock), *c;
+  int nonblock, r;
+  void *h;
+  struct sock *k = sock_of(fd, &nonblock, &h), *c;
   if (!k)
     return -1;
   if (!k->listening) {
+    sock_put(h);
     errno = EINVAL;
     return -1;
   }
   c = calloc(1, sizeof *c);
   if (!c) {
+    sock_put(h);
     errno = ENOBUFS;
     return -1;
   }
   c->family = k->family;
   c->type = k->type;
   if ((k->family == AF_INET ? inet_new(c) : __mac_unix_new(c)) < 0) {
+    sock_put(h);
     free(c);
     return -1;
   }
   if (k->proto->accept(k, c, nonblock) < 0) {
     int e = errno;
+    sock_put(h);
     c->proto->close(c);
-    free(c);
+    sock_free(c);
     errno = e;
     return -1;
   }
-  fd = new_fd(c, (flags & SOCK_NONBLOCK) != 0);
-  if (fd >= 0 && a && len)
+  sock_put(h);
+  r = new_fd(c, (flags & SOCK_NONBLOCK) != 0);
+  if (r >= 0 && a && len)
     c->proto->name(c, 1, a, len);
-  return fd;
+  return r;
 }
 
 /* Takes a waiting connection. */
@@ -964,28 +1913,37 @@ int accept(int fd, struct sockaddr *a, socklen_t *len) { return accept4(fd, a, l
 
 /* Connects a socket to an address. */
 int connect(int fd, const struct sockaddr *a, socklen_t len) {
-  int nonblock;
-  struct sock *k = sock_of(fd, &nonblock);
+  int nonblock, r;
+  void *h;
+  struct sock *k = sock_of(fd, &nonblock, &h);
   if (!k)
     return -1;
   if (!a) {
     errno = EINVAL;
-    return -1;
+    r = -1;
+  } else {
+    r = k->proto->connect(k, a, len, nonblock);
   }
-  return k->proto->connect(k, a, len, nonblock);
+  sock_put(h);
+  return r;
 }
 
 /* Sends bytes, to an address for a datagram socket. */
 ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *to, socklen_t len) {
   int nonblock;
-  struct sock *k = sock_of(fd, &nonblock);
+  long r;
+  void *h;
+  struct sock *k = sock_of(fd, &nonblock, &h);
   if (!k)
     return -1;
   if (flags & MSG_OOB) {
     errno = EOPNOTSUPP;
-    return -1;
+    r = -1;
+  } else {
+    r = k->proto->send(k, buf, n, nonblock || (flags & MSG_DONTWAIT), to, len);
   }
-  return k->proto->send(k, buf, n, nonblock || (flags & MSG_DONTWAIT), to, len);
+  sock_put(h);
+  return r;
 }
 
 /* Sends bytes on a connected socket. */
@@ -994,21 +1952,26 @@ ssize_t send(int fd, const void *buf, size_t n, int flags) { return sendto(fd, b
 /* Receives bytes, and the address of the sender. */
 ssize_t recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *from, socklen_t *len) {
   int nonblock;
-  struct sock *k = sock_of(fd, &nonblock);
+  void *h;
+  struct sock *k = sock_of(fd, &nonblock, &h);
   long got, total = 0;
   if (!k)
     return -1;
   if (flags & MSG_OOB) {
+    sock_put(h);
     errno = EINVAL;           /* MacTCP gives no urgent data */
     return -1;
   }
   nonblock = nonblock || (flags & MSG_DONTWAIT);
   do {
     got = k->proto->recv(k, (char *)buf + total, n - total, nonblock, (flags & MSG_PEEK) != 0, from, len);
-    if (got <= 0)
+    if (got <= 0) {
+      sock_put(h);
       return total ? total : got;
+    }
     total += got;
   } while ((flags & MSG_WAITALL) && k->type == SOCK_STREAM && (size_t)total < n && !(flags & MSG_PEEK));
+  sock_put(h);
   return total;
 }
 
@@ -1051,16 +2014,21 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
   return r;
 }
 
-/* Ends one or both directions of a connection. */
+/* Ends one or both directions of a connection, or stops a listener. */
 int shutdown(int fd, int how) {
-  struct sock *k = sock_of(fd, NULL);
+  void *h;
+  struct sock *k = sock_of(fd, NULL, &h);
+  int r;
   if (!k)
     return -1;
   if (how < SHUT_RD || how > SHUT_RDWR) {
     errno = EINVAL;
-    return -1;
+    r = -1;
+  } else {
+    r = k->proto->shutdown(k, how);
   }
-  return k->proto->shutdown(k, how);
+  sock_put(h);
+  return r;
 }
 
 /* Gives an int option's value. */
@@ -1075,10 +2043,7 @@ static int put_int(void *value, socklen_t *len, int v) {
 }
 
 /* Gives the value of a socket option. */
-int getsockopt(int fd, int level, int name, void *value, socklen_t *len) {
-  struct sock *k = sock_of(fd, NULL);
-  if (!k)
-    return -1;
+static int getsockopt_k(struct sock *k, int level, int name, void *value, socklen_t *len) {
   if (level == SOL_SOCKET) {
     switch (name) {
     case SO_ERROR: {
@@ -1129,11 +2094,8 @@ int getsockopt(int fd, int level, int name, void *value, socklen_t *len) {
 
 /* Sets a socket option. Some options that MacTCP does not have are
    accepted and ignored. */
-int setsockopt(int fd, int level, int name, const void *value, socklen_t len) {
-  struct sock *k = sock_of(fd, NULL);
+static int setsockopt_k(struct sock *k, int level, int name, const void *value, socklen_t len) {
   int v = value && len >= sizeof(int) ? *(const int *)value : 0;
-  if (!k)
-    return -1;
   if (level == SOL_SOCKET) {
     switch (name) {
     case SO_REUSEADDR: k->reuse = v; return 0;
@@ -1165,31 +2127,53 @@ int setsockopt(int fd, int level, int name, const void *value, socklen_t len) {
   return -1;
 }
 
+/* Gives the value of a socket option. */
+int getsockopt(int fd, int level, int name, void *value, socklen_t *len) {
+  void *h;
+  struct sock *k = sock_of(fd, NULL, &h);
+  int r;
+  if (!k)
+    return -1;
+  r = getsockopt_k(k, level, name, value, len);
+  sock_put(h);
+  return r;
+}
+
+/* Sets a socket option. */
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len) {
+  void *h;
+  struct sock *k = sock_of(fd, NULL, &h);
+  int r;
+  if (!k)
+    return -1;
+  r = setsockopt_k(k, level, name, value, len);
+  sock_put(h);
+  return r;
+}
+
 /* Gives the local or the peer address of a socket, for unix.c. */
 int __mac_sock_name(struct sock *k, int peer, struct sockaddr *a, socklen_t *len) {
   return k->proto->name(k, peer, a, len);
 }
 
-/* Gives the local address of a socket. */
-int getsockname(int fd, struct sockaddr *a, socklen_t *len) {
-  struct sock *k = sock_of(fd, NULL);
+static int name_of(int fd, int peer, struct sockaddr *a, socklen_t *len) {
+  void *h;
+  struct sock *k = sock_of(fd, NULL, &h);
+  int r;
   if (!k)
     return -1;
   if (!a || !len) {
     errno = EINVAL;
-    return -1;
+    r = -1;
+  } else {
+    r = k->proto->name(k, peer, a, len);
   }
-  return k->proto->name(k, 0, a, len);
+  sock_put(h);
+  return r;
 }
 
+/* Gives the local address of a socket. */
+int getsockname(int fd, struct sockaddr *a, socklen_t *len) { return name_of(fd, 0, a, len); }
+
 /* Gives the address of the peer of a connected socket. */
-int getpeername(int fd, struct sockaddr *a, socklen_t *len) {
-  struct sock *k = sock_of(fd, NULL);
-  if (!k)
-    return -1;
-  if (!a || !len) {
-    errno = EINVAL;
-    return -1;
-  }
-  return k->proto->name(k, 1, a, len);
-}
+int getpeername(int fd, struct sockaddr *a, socklen_t *len) { return name_of(fd, 1, a, len); }

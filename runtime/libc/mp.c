@@ -51,6 +51,7 @@
 #include <Multiprocessing.h>
 #include <DriverServices.h>
 #include <Threads.h>
+#include <Processes.h>
 #include <macstack.h>
 #include "macos.h"
 #include "mp.h"
@@ -63,6 +64,12 @@ ssize_t write(int fd, const void *buf, size_t n);
 #pragma clang diagnostic ignored "-Wuser-defined-warnings"
 
 int __mac_mp;
+int __mac_mp_fm;
+int __mac_mp_net;
+/* WakeUpProcess may be called from a task (the same Gestalt test as the
+   File Manager's), and the program's serial number for it. */
+static int can_wake;
+static ProcessSerialNumber our_psn;
 
 /* The status a task's entry function returns: the termination queue says a
    task ended normally with it. */
@@ -378,6 +385,52 @@ static void futex_wake(volatile uint32_t *addr, int n) {
   __mac_ll_unlock(&b->lock);
 }
 
+/* ---- the File Manager gate (mp.h) ----
+   A futex mutex (0 free, 1 held, 2 held with waiters), taken by tasks only:
+   the main thread's calls go through the trap dispatcher as they always
+   did. A task holds it across one File Manager call and nothing else. */
+static volatile uint32_t fm_gate;
+
+void __mac_fm_enter(void) {
+  uint32_t c = 0;
+  if (!__mac_mp || !task_self())
+    return;
+  if (__atomic_compare_exchange_n(&fm_gate, &c, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+    return;
+  if (c != 2)
+    c = __atomic_exchange_n(&fm_gate, 2, __ATOMIC_ACQUIRE);
+  while (c != 0) {
+    futex_wait(&fm_gate, 2, 0);
+    c = __atomic_exchange_n(&fm_gate, 2, __ATOMIC_ACQUIRE);
+  }
+}
+
+short __mac_fm_leave(short err) {
+  if (__mac_mp && task_self() && __atomic_exchange_n(&fm_gate, 0, __ATOMIC_RELEASE) == 2)
+    futex_wake(&fm_gate, 1);
+  return err;
+}
+
+unsigned long __mac_mp_self_sem(void) {
+  struct mp_thread *t = task_self();
+  return t ? (unsigned long)t->sem : 0;
+}
+
+void __mac_mp_block(unsigned long long deadline) {
+  struct mp_thread *t = task_self();
+  Duration d = kDurationForever;
+  if (!t)
+    return;
+  __mac_mp_task_check();
+  if (deadline) {
+    unsigned long long now = now_us();
+    if (now >= deadline)
+      return;
+    d = duration_of(deadline - now);
+  }
+  MPWaitOnSemaphore(t->sem, d);
+}
+
 /* ---- requests to the main thread ---- */
 
 /* A request: a call that a task asks the main thread to make. It lives on
@@ -417,6 +470,10 @@ static void blue_call(void (*fn)(void *), void *arg, int wait) {
   *req_tail = &r;
   req_tail = &r.next;
   __mac_ll_unlock(&req_lock);
+  /* A program that sleeps in WaitNextEvent (a GUI's event loop) runs the
+     request at once rather than when its sleep ends. */
+  if (can_wake)
+    WakeUpProcess(&our_psn);
   while (!__atomic_load_n(&r.done, __ATOMIC_ACQUIRE))
     futex_wait(&r.done, 0, 0);
   t->err = r.err;
@@ -677,6 +734,42 @@ static int present(void *f) {
   return p != NULL;
 }
 
+/* What the tasks may call themselves (mp.h): TN2006 says to test
+   gestaltMPCallableAPIsAttr rather than the system version, and that with a
+   CarbonLib older than 1.2.5 the File Manager, Device Manager, Process
+   Manager and Deferred Task Manager calls crash from a task once a CarbonLib
+   program has run. gestaltMPTrapCalls (bit 2) is not used: nothing says
+   which calls it covers. Deferred tasks are MP-safe from Mac OS 9.0. */
+static void io_init(void) {
+  long mpsc = 0, cbon = 0, sysv = 0;
+  unsigned long bits = __mac_thread_config_bits();
+  int carbon_ok = __mac_gestalt('cbon', &cbon) != noErr || cbon >= 0x125;
+  int fm, dm, dt;
+  WDPBRec pb;
+  if (__mac_gestalt('mpsc', &mpsc) != noErr)
+    mpsc = 0;
+  if (__mac_gestalt(gestaltSystemVersion, &sysv) != noErr)
+    sysv = 0;
+  fm = (mpsc & (1L << 0)) && carbon_ok;
+  dm = (mpsc & (1L << 1)) && carbon_ok;
+  dt = dm && sysv >= 0x900;
+  /* Direct file calls only when the program asks (mp.h: they are not
+     reliable yet). */
+  __mac_mp_fm = fm && (bits & MAC_THREAD_CONFIG_DIRECT_FILES) && !(bits & MAC_THREAD_CONFIG_ROUTED_FILES);
+  __mac_mp_net = dm && dt && !(bits & MAC_THREAD_CONFIG_ROUTED_NET);
+  if (fm && GetCurrentProcess(&our_psn) == noErr)
+    can_wake = 1;
+  /* The current folder, for the tasks' path calls (path.c). */
+  memset(&pb, 0, sizeof pb);
+  if (PBHGetVolSync(&pb) == noErr)
+    __mac_cwd_set(pb.ioWDVRefNum, pb.ioWDDirID);
+}
+
+/* The flags, for tests: bit 0 files, bit 1 sockets, bit 2 WakeUpProcess. */
+int __mac_mp_io_flags(void) {
+  return __mac_mp_fm | __mac_mp_net << 1 | can_wake << 2;
+}
+
 void __mac_mp_init(void) {
   extern const struct __mac_stack *__mac_main_stack(void);
   extern int __mac_mpheap_init(void);
@@ -708,6 +801,7 @@ void __mac_mp_init(void) {
   __mac_time_init_mp();
   __mac_mp = 1;
   __mac_entropy_init_mp();
+  io_init();
 }
 
 /* ---- pthreads in MP mode (thread.c calls these) ---- */

@@ -184,6 +184,9 @@ static void grow_on_main(void *arg) {
     g->got = n;
 }
 
+/* [0] chunks asked for (by any thread), [1] of them by MP tasks, [2] got. */
+volatile long __mac_heap_grows[3];
+
 static void *alloc_block(size_t size) {
   struct block *b;
   struct grow g;
@@ -195,9 +198,13 @@ static void *alloc_block(size_t size) {
   g.n = size + 2 * HDR + 8;
   g.p = NULL;
   g.got = 0;
+  __mac_heap_grows[0]++;
+  if (__mac_mp_on_task())
+    __mac_heap_grows[1]++;
   __mac_blue_call(grow_on_main, &g);
   if (!g.p)
     return NULL;
+  __mac_heap_grows[2]++;
   __mac_ll_lock(&heap_lock);
   add_chunk((void *)(((uintptr_t)g.p + 7) & ~7UL), g.got - (((uintptr_t)g.p + 7) & 7UL));
   b = take(size);
