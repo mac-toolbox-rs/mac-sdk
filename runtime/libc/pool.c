@@ -67,11 +67,14 @@
  *     every wait it makes inside the library (a lock, a condition
  *     variable, join, once, a routed call, sleep, sched_yield, a socket,
  *     reading the console window) and so at each turn of an event loop
- *     that calls sched_yield, as the framework's does. A C event loop
- *     that calls only the Toolbox never serves a waiter (memory2 run
- *     os9-rvW15-1): it must call sched_yield or __mac_pool_service once a
- *     turn. Nor does main serve while it computes or sits in a modal
- *     Toolbox call (ModalDialog, MenuSelect, DragWindow, Standard File).
+ *     that calls sched_yield, as the framework's does, and in every
+ *     GetNextEvent and WaitNextEvent call the program or the Toolbox
+ *     makes (mp.c patches them): an event loop that calls only the
+ *     Toolbox, ModalDialog, alerts and Standard File serve waiters too
+ *     (before the patches they did not: memory2 run os9-rvW15-1, w-heap
+ *     run H3-modal-4). Main does not serve while it computes, nor while
+ *     it tracks the mouse without an event call (MenuSelect, DragWindow,
+ *     TrackControl).
  *     Serving: first it raises the low-water mark for the request, then
  *     for each waiter that was there when the turn began, oldest first,
  *     it takes the block from the arenas, else adds memory for it (a
