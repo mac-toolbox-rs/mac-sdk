@@ -67,11 +67,14 @@
  *     every wait it makes inside the library (a lock, a condition
  *     variable, join, once, a routed call, sleep, sched_yield, a socket,
  *     reading the console window) and so at each turn of an event loop
- *     that calls sched_yield, as the framework's does. A C event loop
- *     that calls only the Toolbox never serves a waiter (memory2 run
- *     os9-rvW15-1): it must call sched_yield or __mac_pool_service once a
- *     turn. Nor does main serve while it computes or sits in a modal
- *     Toolbox call (ModalDialog, MenuSelect, DragWindow, Standard File).
+ *     that calls sched_yield, as the framework's does, and in every
+ *     GetNextEvent and WaitNextEvent call the program or the Toolbox
+ *     makes (mp.c patches them): an event loop that calls only the
+ *     Toolbox, ModalDialog, alerts and Standard File serve waiters too
+ *     (before the patches they did not: memory2 run os9-rvW15-1, w-heap
+ *     run H3-modal-4). Main does not serve while it computes, nor while
+ *     it tracks the mouse without an event call (MenuSelect, DragWindow,
+ *     TrackControl).
  *     Serving: first it raises the low-water mark for the request, then
  *     for each waiter that was there when the turn began, oldest first,
  *     it takes the block from the arenas, else adds memory for it (a
@@ -1569,8 +1572,15 @@ void __mac_mem_plan(void) {
   }
   pool &= ~7UL;
   plan_pool = pool;
-  plan_workers = workers;
-  plan_proxies = proxies;
+  /* The room above counts the plan's threads and proxies, but they are
+     made at start-up only when the program gave their number (the linker
+     sets MEMC_THREADS_SET, MEMC_PROXIES_SET). Otherwise they are made when
+     first needed, and a program that never makes a thread keeps their room
+     for the Toolbox: made at start-up, the default 4 workers and 2 proxies
+     took 372 KB of a 2048 K partition's heap, and a 640x480 32-bit GWorld
+     no longer fit (regressions2 runs C-tbrustt, CB-tbrustt). */
+  plan_workers = (flags & MEMC_THREADS_SET) ? workers : 0;
+  plan_proxies = (flags & MEMC_PROXIES_SET) ? proxies : 0;
   plan_stack = stack;
   toolbox_reserve = toolbox;
   info.toolbox = toolbox;

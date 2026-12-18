@@ -53,6 +53,8 @@
 #include <DriverServices.h>
 #include <Threads.h>
 #include <Processes.h>
+#include <MixedMode.h>
+#include <OSUtils.h>
 #include <macstack.h>
 #include "macos.h"
 #include <macmem.h>
@@ -108,6 +110,7 @@ struct mp_thread {
   volatile uint32_t has_job;     /* a worker: start and arg are set */
   struct mp_thread *idle_next;   /* a worker: the idle or pending list */
   struct mp_thread *volatile adopt; /* a deferred start this worker's task takes over */
+  volatile uint32_t retire;      /* a worker: end the task (make_idle) */
 };
 
 static struct mp_thread main_rec;
@@ -185,6 +188,15 @@ static void retarget_stack(struct mp_thread *from, struct mp_thread *to) {
   __mac_ll_unlock(&slots_lock);
 }
 
+/* The calling task leaves its slot (it ends). */
+static void leave_stack(struct mp_thread *t) {
+  int i;
+  __mac_ll_lock(&slots_lock);
+  for (i = 0; i < NSLOTS; i++)
+    if (slots[i].rec == t)
+      set_slot(&slots[i], NULL, NULL, NULL);
+  __mac_ll_unlock(&slots_lock);
+}
 
 /* The record of the slot whose range holds sp, from a consistent reading,
    or NULL. */
@@ -717,6 +729,8 @@ static void poll_terminations(void) {
 /* ---- the main thread's wait ---- */
 
 static void workers_service(void);
+static int in_poll; /* the main thread's own EventAvail (__mac_mp_blue_poll) */
+static unsigned long poll_tick; /* TickCount at the main thread's last library wait */
 
 /* socket.c: makes spare TCP streams for the tasks when they are short
    (set when the .IPP driver is opened in MP mode). */
@@ -727,7 +741,9 @@ void __mac_mp_blue_poll(void) {
   unsigned long now;
   /* Only the main thread runs the requests and handles dead tasks: an exit
      request then runs on the main thread's stack, not a proxy's. */
+  now = TickCount();
   if (on_main_stack(stack_pointer())) {
+    poll_tick = now;
     service();
     poll_terminations();
     if (__mac_sock_idle)
@@ -735,19 +751,120 @@ void __mac_mp_blue_poll(void) {
     __mac_pool_service();
     workers_service();
   }
-  now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;
     last = now;
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
+      in_poll = 1;
       EventAvail(0, &ev);
+      in_poll = 0;
       errno = saved;
     }
   }
   __mac_blue_yield(); /* the proxies, and the main thread from a proxy */
   MPYield();
+}
+
+/* ---- the main thread's service inside the program's event calls ----
+   The main thread serves the tasks at its waits inside the library. A
+   program that waits only in the Toolbox (an event loop of WaitNextEvent
+   alone, ModalDialog, an alert, Standard File) would leave them waiting
+   until it next called the library: a routed file call made 0.5 s into
+   4 s of WaitNextEvent, ModalDialog or CustomGetFile returned 3.5 s
+   later, after the program's next library wait, and a deferred thread
+   start the same (w-heap runs H0-modal-1, H3-modal-4). So in MP mode the
+   library patches GetNextEvent and WaitNextEvent, the event calls the
+   Toolbox's modal loops make (EventAvail is left alone: a loop that only
+   polls it must not see memory move): the patch serves the tasks
+   (requests, memory waiters, deferred starts, ended tasks, and a turn for
+   the proxies that are busy), then makes the call, then serves again (a
+   task's WakeUpProcess ends the sleep of WaitNextEvent). These calls may
+   move memory, so the Memory Manager may be called there; they are never
+   made at interrupt time. The service runs only on the main thread's own
+   stack (not in a proxy), never inside the library's own service, and not
+   nested. The patches are the application's own: the Process Manager
+   swaps them out with the program and drops them when it quits.
+   Not covered: what tracks the mouse without an event call (MenuSelect,
+   DragWindow, TrackControl, TrackBox), which must not move memory there. */
+static UniversalProcPtr old_gne, old_wne;
+static int in_hook;
+static volatile int hook_off;
+
+/* _exit (exit.c), before the console's last wait: the patches serve no
+   more, as that wait does not (console.c). */
+void __mac_mp_service_off(void) {
+  hook_off = 1;
+}
+/* ProcInfo: pascal, a Boolean result, the parameters' sizes */
+enum {
+  GNE_INFO = kPascalStackBased | (1 << 4) | (2 << 6) | (3 << 8),
+  WNE_INFO = kPascalStackBased | (1 << 4) | (2 << 6) | (3 << 8) | (3 << 10) | (3 << 12)
+};
+
+/* Tells if a proxy has a request (main thread). */
+static int proxy_busy(void) {
+  struct proxy *px;
+  int idle = 0;
+  for (px = idle_proxies; px; px = px->next)
+    idle++;
+  return idle < proxies_made;
+}
+
+static void event_hook(void) {
+  int saved;
+  if (hook_off || in_hook || in_poll || servicing || !on_main_stack(stack_pointer()))
+    return;
+  in_hook = 1;
+  saved = errno;
+  service();
+  poll_terminations();
+  if (__mac_sock_idle)
+    __mac_sock_idle();
+  __mac_pool_service();
+  workers_service();
+  /* The proxies get a turn here only when the main thread has not waited
+     in the library for two ticks (a modal loop, or an event loop that
+     never yields): a framework event loop yields to them at its
+     sched_yield, and a turn at each event call as well cost that loop
+     half its turns: stress_window made 183 idle calls in its run against
+     412 on the library before the patches (w-heap runs T-sw6-1, T-swc-1),
+     and 378 to 386 with this rule (T-sw7-1..4). */
+  if (proxy_busy() && TickCount() - poll_tick >= 2)
+    __mac_blue_yield();
+  errno = saved;
+  in_hook = 0;
+}
+
+static pascal Boolean gne_patch(short mask, EventRecord *ev) {
+  Boolean r;
+  event_hook();
+  r = (Boolean)CallUniversalProc(old_gne, GNE_INFO, mask, ev);
+  event_hook();
+  return r;
+}
+
+static pascal Boolean wne_patch(short mask, EventRecord *ev, long sleep, RgnHandle rgn) {
+  Boolean r;
+  event_hook();
+  r = (Boolean)CallUniversalProc(old_wne, WNE_INFO, mask, ev, sleep, rgn);
+  event_hook();
+  return r;
+}
+
+static void patch(UniversalProcPtr *old, ProcPtr fn, ProcInfoType info, unsigned short trap) {
+  UniversalProcPtr upp = NewRoutineDescriptor(fn, info, GetCurrentArchitecture());
+  if (!upp)
+    return;
+  *old = (UniversalProcPtr)GetToolTrapAddress(trap);
+  SetToolTrapAddress((ProcPtr)upp, trap);
+}
+
+/* MP mode, at start-up (main thread). */
+static void install_event_hooks(void) {
+  patch(&old_gne, (ProcPtr)gne_patch, GNE_INFO, 0xA970 /* _GetNextEvent */);
+  patch(&old_wne, (ProcPtr)wne_patch, WNE_INFO, 0xA860 /* _WaitNextEvent */);
 }
 
 void __mac_mp_wait(void) {
@@ -936,14 +1053,16 @@ static void run_destructors(struct mp_thread *t) {
    its stack. MPLibrary takes task stacks from the application heap and never
    gives them back (measured), and creating a task from a task waits until the
    main thread next waits (3 s while the main thread computed, 6 of 6
-   trials), so workers are made by the main thread: the plan's number at
-   start-up (__mac_workers_init; pool.c's plan left room for their stacks),
-   and more when the main thread creates a thread and none is idle. A thread
+   trials), so workers are made by the main thread: at start-up only the
+   number the program declared (__mac_workers_init; MEMC_THREADS_SET), and
+   otherwise when the main thread creates a thread and none is idle. A thread
    gets the idle worker with the smallest stack that is at least the size it
    asked for.
 
    A task that creates a thread when no idle worker fits gets a record at
-   once (a deferred start), and the caller never waits: the first worker
+   once (a deferred start), and the caller does not wait for the start (the
+   first such caller in a turn of the main thread wakes it, a call that
+   returns when the main thread yields): the first worker
    that goes idle with a stack big enough takes the job over (make_idle), or
    the main thread makes a worker for it at its next wait (workers_service).
    With MEMC_STRICT_THREADS, or when the main thread found no room for
@@ -965,6 +1084,9 @@ static volatile uint32_t workers_made, workers_busy;
 int __mac_can_grow = 1;
 static unsigned long worker_stack_default = 65536;
 static unsigned long can_grow_retry;
+/* Set by the first task that queues a deferred start since the main
+   thread's last workers_service: that task wakes the main thread. */
+static volatile uint32_t start_wake_sent;
 extern unsigned long __mac_pool_workers(void), __mac_pool_proxies(void);
 extern unsigned long __mac_pool_thread_stack(void), __mac_pool_toolbox_reserve(void);
 extern unsigned long __mac_pool_flags(void);
@@ -1011,22 +1133,43 @@ static void hand_over(struct mp_thread *t, struct mp_thread *p) {
 }
 
 /* Worker t's thread was joined or ended detached: t takes a deferred start
-   that fits its stack, or goes on the idle list (any thread). */
+   that fits its stack, or goes on the idle list (any thread). A worker
+   whose stack is bigger than the default ends instead (retire): its task
+   ends and MPLibrary keeps the stack for the next tasks it makes, of any
+   size (measured: after a 512 KB and three 256 KB tasks had ended,
+   085250f made twelve 32 KB tasks and two 512 KB ones without the heap
+   losing a byte, w-heap run H-stk-base-1), whereas an idle worker keeps it
+   for threads as big. Kept idle, the big stacks left no room for the
+   default stacks of later threads (regressions2 capx: three 256 KB and one
+   512 KB worker idle, and 8 threads at once then failed 2 of 8, w-heap run
+   H2-capx-1). Default stacks stay idle, so the common case makes no
+   task. */
 static void make_idle(struct mp_thread *t) {
   struct mp_thread *p;
+  int retire = 0;
   __atomic_store_n(&t->state, IDLE, __ATOMIC_RELEASE);
   __mac_ll_lock(&workers_lock);
   workers_busy--; /* p was counted busy when it was queued */
   p = take_pending_locked(t->size);
   if (!p) {
-    t->idle_next = idle_workers;
-    idle_workers = t;
+    if (t->size > worker_stack_default) {
+      retire = 1;
+    } else {
+      t->idle_next = idle_workers;
+      idle_workers = t;
+    }
   }
   __mac_ll_unlock(&workers_lock);
-  if (p)
+  if (p) {
     hand_over(t, p);
-  else
-    __mac_pool_threads(workers_busy, 0); /* the main thread may give back headroom */
+    return;
+  }
+  if (retire) {
+    t->retire = 1;
+    __atomic_store_n(&t->has_job, 1, __ATOMIC_RELEASE);
+    MPSignalSemaphore(t->sem);
+  }
+  __mac_pool_threads(workers_busy, 0); /* the main thread may give back headroom */
 }
 
 /* An idle worker with a stack of size bytes at least, or NULL. */
@@ -1052,6 +1195,20 @@ static OSStatus worker_entry(void *param) {
   for (;;) {
     while (!__atomic_load_n(&t->has_job, __ATOMIC_ACQUIRE))
       MPWaitOnSemaphore(t->sem, kDurationForever); /* stale signals only cause another turn */
+    if (t->retire) {
+      /* the task ends; its record goes on the free list, which it no
+         longer touches after this */
+      t->retire = 0;
+      __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
+      leave_stack(t);
+      t->lo = t->hi = NULL;
+      __atomic_fetch_sub(&workers_made, 1, __ATOMIC_ACQ_REL);
+      __mac_ll_lock(&workers_lock);
+      t->idle_next = free_records;
+      free_records = t;
+      __mac_ll_unlock(&workers_lock);
+      return TASK_DONE;
+    }
     if (t->adopt) {
       /* a deferred start: this task runs record p from now on */
       struct mp_thread *p = t->adopt;
@@ -1101,6 +1258,7 @@ static struct mp_thread *new_record(unsigned long size) {
   __mac_ll_unlock(&workers_lock);
   if (t) {
     t->has_job = 0;
+    t->retire = 0;
     t->adopt = NULL;
     t->lo = t->hi = NULL;
     t->err = 0;
@@ -1126,19 +1284,60 @@ static void drop_record(struct mp_thread *t) {
   __mac_ll_unlock(&workers_lock);
 }
 
+/* The waker: a small task that wakes the main thread from WaitNextEvent
+   for a task's deferred start (pthread_create), so that the task that
+   creates the thread does not wait: WakeUpProcess from a task does not come
+   back until the main thread yields (held 1.07 to 1.18 s while the main
+   thread computed, see __mac_mp_wake_main). Made by the main thread with its
+   first worker; it costs a 16 KB stack. */
+static MPSemaphoreID waker_sem;
+static int waker_tried;
+
+static OSStatus waker_entry(void *param) {
+  (void)param;
+  for (;;) {
+    MPWaitOnSemaphore(waker_sem, kDurationForever);
+    __mac_mp_wake_main_waiter();
+  }
+  return TASK_DONE;
+}
+
+static void make_waker(void) {
+  MPTaskID id;
+  waker_tried = 1;
+  if (!can_wake || MPCreateSemaphore(1, 0, &waker_sem) != noErr) {
+    waker_sem = 0;
+    return;
+  }
+  if (MPCreateTask(waker_entry, NULL, MIN_STACK, 0, NULL, NULL, 0, &id) != noErr) {
+    MPDeleteSemaphore(waker_sem);
+    waker_sem = 0;
+  }
+}
+
 /* Makes t's task (main thread). */
 static int start_worker(struct mp_thread *t) {
   MPTaskID id;
   if ((__mac_mp_create_status = MPCreateTask(worker_entry, t, t->size, term_queue, t, 0, 0, &id)) != noErr)
     return 0;
   __atomic_fetch_add(&workers_made, 1, __ATOMIC_ACQ_REL);
+  if (!waker_tried)
+    make_waker();
   return 1;
 }
 
-/* Room in the heap for another stack of size bytes, keeping the Toolbox's
-   reserve (main thread). */
+/* Room in the heap for another stack of size bytes (main thread). A
+   program that declared its plan keeps the Toolbox's reserve. One that
+   declared nothing was not given room for threads in its SIZE, so, as
+   before the pool and as thread.c's cooperative threads, its stacks may
+   take the heap until MPCreateTask itself fails: with the reserve kept, a
+   2048 K partition ran 20 threads of 64 KB at once against 22 on 085250f
+   (the reserve's 128 KB are two stacks; w-heap runs H-spawnmany). */
 static int room_for_stack(unsigned long size) {
-  unsigned long mb = (unsigned long)MaxBlock();
+  unsigned long mb;
+  if (!(__mac_pool_flags() & MEMC_DECLARED))
+    return 1;
+  mb = (unsigned long)MaxBlock();
   return mb >= size + STACK_COST && mb - size - STACK_COST >= __mac_pool_toolbox_reserve();
 }
 
@@ -1157,6 +1356,7 @@ static void give_job(struct mp_thread *t, void *(*start)(void *), void *arg, int
    once a second. */
 static void workers_service(void) {
   struct mp_thread *t, *w;
+  __atomic_store_n(&start_wake_sent, 0, __ATOMIC_RELEASE);
   if (!__mac_can_grow && TickCount() - can_grow_retry >= 60) {
     can_grow_retry = TickCount();
     if (room_for_stack(worker_stack_default))
@@ -1214,6 +1414,7 @@ void __mac_workers_init_mp(void) {
     if (!make_proxy())
       break;
   __mac_pool_note_workers(workers_made, 0, 0);
+  install_event_hooks();
 }
 
 int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
@@ -1278,7 +1479,12 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     return 0;
   }
   __mac_pool_note_workers(workers_made, workers_busy, 1);
-  __mac_mp_wake_main();
+  /* Workers are made when first needed (pool.c), so a task's spawn may
+     find none: the main thread makes its task at its next wait. A main
+     thread asleep in WaitNextEvent is woken for it by the waker, once per
+     turn of the main thread however many tasks spawn; this task goes on. */
+  if (waker_sem && !__atomic_exchange_n(&start_wake_sent, 1, __ATOMIC_ACQ_REL))
+    MPSignalSemaphore(waker_sem);
   return 0;
 }
 
