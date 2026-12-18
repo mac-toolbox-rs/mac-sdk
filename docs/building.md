@@ -91,7 +91,10 @@ needs. `codelink.py` lays out `.preinit_array`, `.init_array` and
 the C library walks, so static constructors run on 68k. On PowerPC,
 clang names each object's constructors and destructors as AIX does
 (`__sinit` and `__sterm` functions, with the priority in the name), and
-`peflink.py` puts them in the same tables, in priority order. Not done
+`peflink.py` puts them in the same tables, in priority order. Both put
+any other `.fini_array...` section (picolibc's `.fini_array_onexit`,
+the one word that names its atexit runner) at the end of the destructor
+table, where a GNU linker script puts it. Not done
 yet in them: shared libraries (exports), and pattern-compressed PEF
 data.
 
@@ -185,11 +188,21 @@ links both archives before `libmacrt.a`, and starts the program at
 - `CarbonAccessors.h`: Carbon's accessor functions (`GetPortBounds`,
   `GetWindowFromPort`, `GetMenuID` and others) as inline functions for
   programs that are not Carbon programs, as Apple's CarbonAccessors.o.
-- POSIX threads (`pthread.h`) over the Thread Manager: cooperative
-  threads, mutexes, condition variables, keys and `pthread_once`, and
-  `sched_yield`, `nanosleep`, `usleep` and `clock_gettime`. The C++
-  library uses them for `std::thread` and `std::mutex`. See
-  docs/threads.md.
+- POSIX threads (`pthread.h`): mutexes, condition variables, keys and
+  `pthread_once`, and `sched_yield`, `nanosleep`, `usleep` and
+  `clock_gettime`. On a PowerPC Mac with Multiprocessing Services 2.0
+  or later (Mac OS 8.6 and later) a thread is a preemptive MP task (MP
+  mode, `runtime/libc/mp.c`), unless the program asks for cooperative
+  threads; elsewhere it is a cooperative Thread Manager thread. In MP
+  mode a task makes its own File Manager calls where Gestalt says they
+  are MP-safe, and its own TCP and UDP (`AF_INET`) calls where the
+  Device Manager and deferred tasks are (both on Mac OS 9); only the
+  main thread calls the Toolbox and the Memory
+  Manager, so the other calls of a task (the console, pipes, `chdir`,
+  the resolver, `exit`) are made for it by the main thread at its next
+  wait. picolibc's `FILE` streams have locks on PowerPC, so threads may
+  share a `FILE`. The C++ library uses the threads for `std::thread`
+  and `std::mutex`. See docs/threads.md.
 - `stdout` and `stderr` written to the file "*App* Output" in the
   application's folder, with `\n` turned into `\r`, so SimpleText opens
   it. `stdin` reads the file "*App* Input" there, with `\r` turned into
@@ -225,10 +238,12 @@ links both archives before `libmacrt.a`, and starts the program at
   inside the library (a lock, a condition variable, join, sleep,
   `sched_yield`, a socket, reading the console) and at each turn of the
   framework's event loop, which calls `sched_yield` once a turn. A task
-  that starts to wait wakes the main thread with `WakeUpProcess` (at most
-  one call per turn of the main thread, however many tasks wait), so an
-  event loop asleep in `WaitNextEvent` serves it at once rather than when
-  its sleep ends. In MP mode the library also patches `GetNextEvent`
+  that starts to wait wakes the main thread, so an event loop asleep in
+  `WaitNextEvent` serves it at once rather than when its sleep ends. The
+  same wake serves a task's request and a thread start the main thread
+  must make: one `WakeUpProcess` per turn of the main thread however many
+  tasks ask, made by a small task of the library's own (the waker), so
+  that the asking task is not held in it. In MP mode the library also patches `GetNextEvent`
   and `WaitNextEvent` (patches of the application's own), and serves the
   tasks there: an event loop that calls only the Toolbox, `ModalDialog`,
   alerts and Standard File dialogs serve waiting tasks, routed calls and
@@ -295,7 +310,17 @@ links both archives before `libmacrt.a`, and starts the program at
 - `getentropy`, for `arc4random` and `std::random_device`, from the
   jitter of the fine clock and the state of the Mac, mixed with SHA-256.
   See docs/posix.md.
-- `exit` and `_exit` through `ExitToShell`.
+- `exit` and `_exit` through `ExitToShell`. `exit` runs, on the main
+  thread whichever thread calls it, the functions given to `atexit`,
+  `on_exit` and `__cxa_atexit` (the last registered first; the list,
+  of 64 entries, is the C library's own, so it does not depend on the
+  linker), then the destructor table, last entry first, then closes
+  the sockets and the console. A hook that calls `exit` does not stop
+  the hooks not yet run; each runs once. In MP mode a task's `exit` is
+  made by the main thread at its next wait in the library or in an
+  event call (`WaitNextEvent`, `GetNextEvent`, so also inside a modal
+  dialog); a main thread that computes runs it when it next waits.
+  A second task that calls `exit` blocks until the program is gone.
 - `errno` from File Manager and Memory Manager errors.
 
 picolibc is built without debug information, since clang crashes writing it for XCOFF. The C library is

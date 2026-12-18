@@ -1,7 +1,10 @@
 # Threads
 
-The C library has POSIX threads (`pthread.h`) for 68k and PowerPC. They
-use the Thread Manager. `runtime/libc/thread.c` has the code.
+The C library has POSIX threads (`pthread.h`) for 68k and PowerPC. On
+68k, and on PowerPC without Multiprocessing Services, they are
+cooperative Thread Manager threads (`runtime/libc/thread.c`). On a
+PowerPC Mac with Multiprocessing Services they are preemptive MP tasks
+(MP mode, `runtime/libc/mp.c`): see [Preemptive threads](#preemptive-threads-powerpc).
 
 ## Requirements
 
@@ -15,14 +18,17 @@ use the Thread Manager. `runtime/libc/thread.c` has the code.
   System without ThreadsLib. The library uses the Gestalt bit
   `gestaltThreadsLibraryPresent` on PowerPC.
 
-The POSIX threads do not use Multiprocessing Services (`MPLibrary`,
-preemptive tasks). A program that calls it imports MPLibrary weakly, as
-ThreadsLib. [building.md](building.md) says how it examines that the
-library is there.
+MP mode needs MPLibrary 2.0 or later (Mac OS 8.6 and later), loaded
+and initialised, and DriverServicesLib's clock. The program imports
+MPLibrary weakly, as ThreadsLib; [building.md](building.md) says how it
+examines that the library is there. A program that defines
+`__mac_thread_config` (`runtime/libc/mp.h`) with
+`MAC_THREAD_CONFIG_COOPERATIVE` gets cooperative threads on PowerPC too,
+and with `MAC_THREAD_CONFIG_NONE` no threads.
 
-## How the threads run
+## How the cooperative threads run
 
-The threads are cooperative (`kCooperativeThread`). One thread runs at
+The cooperative threads are `kCooperativeThread` threads. One thread runs at
 a time. The running thread continues until it calls a function that
 waits. Then the Thread Manager runs the next ready thread.
 
@@ -45,6 +51,38 @@ to let the other threads run.
 
 A new thread does not start immediately. It starts when the thread that
 made it waits.
+
+## Preemptive threads (PowerPC)
+
+In MP mode each thread runs as an MP task, preemptively, beside the main
+thread. Multiprocessing Services lets a task call only MP-safe services,
+so the C library divides the work:
+
+- A thread computes, locks, waits and allocates by itself. `malloc`
+  takes from the C library's pool (see building.md); when the pool has
+  no room the thread waits until the main thread adds memory.
+- A thread makes its own file calls where the File Manager is MP-safe
+  (Mac OS 9) and its own `AF_INET` socket calls where the Device Manager
+  is (Mac OS 9). Its file calls run while the main thread computes.
+- The main thread makes the thread's other calls for it (the console,
+  pipes, `chdir`, the resolver, `exit`, and the list in
+  [posix.md](posix.md#calls-from-preemptive-threads)). It makes them at
+  its next wait in the library (a lock, a join, a sleep, `sched_yield`,
+  I/O) and inside `WaitNextEvent` and `GetNextEvent`, which the library
+  patches in MP mode: an event loop of the program's own, `ModalDialog`,
+  an alert or a Standard File dialog serves the threads too. A thread
+  that leaves such work wakes a main thread asleep in `WaitNextEvent`.
+  A main thread that computes, or tracks the mouse (`MenuSelect`,
+  `DragWindow`, `TrackControl`), holds that work until it next waits.
+- Only the main thread may call the Toolbox and the Memory Manager.
+- A thread's MP task is kept when the thread ends and runs the next
+  thread (a worker); a worker whose stack is bigger than the default
+  ends instead. Workers are made when first needed, or at start-up when
+  the program declared its threads in its memory plan.
+- `exit` on a thread runs the exit hooks on the main thread (see
+  building.md). `_exit` and `abort` on a thread end the program.
+- A thread that ends with an exception (an access fault) ends the
+  program with a report in the console.
 
 ## Functions
 
@@ -101,21 +139,28 @@ cannot compile thread-local variables.
 - `pthread_cond_signal` wakes all threads that wait on the condition
   variable, the same as `pthread_cond_broadcast`. POSIX permits this.
   Always examine the condition again after the wait.
-- The default stack of a new thread is 32 KB. Use
-  `pthread_attr_setstacksize` for a larger or smaller stack.
-- `errno` is one variable for all threads. The functions that wait keep
-  its value across a switch to another thread.
+- The default stack of a new thread is 32 KB for a cooperative thread
+  and the memory plan's thread stack (64 KB unless the program gave
+  another) for an MP thread. Use `pthread_attr_setstacksize` for a
+  larger or smaller stack (16 KB at least for an MP thread).
+- With cooperative threads `errno` is one variable for all threads; the
+  functions that wait keep its value across a switch to another thread.
+  An MP thread has its own `errno`.
 - `CLOCK_REALTIME`, `CLOCK_MONOTONIC` and the sleep functions use the
   fine clock, which steps in microseconds (in ticks, 60 each second, on
   System 6). See [Clocks](posix.md#clocks).
-- There are no preemptive threads, no thread priorities and no read-write
-  locks. A thread cannot be cancelled: `pthread_cancel` gives `ENOTSUP`.
+- There are no thread priorities and no read-write locks. A thread
+  cannot be cancelled: `pthread_cancel` gives `ENOTSUP`.
+- picolibc's `FILE` streams have a lock each on PowerPC (`flockfile`
+  works), so threads may share a `FILE`. On 68k the threads are
+  cooperative and need none.
 - The C++ library uses these threads (thread model `posix`). Thus
   every C++ program contains the thread functions; they call the
   Thread Manager only when the program makes a thread.
 - The atomic operations that the CPU cannot do (all of them on the
   68000, 8-byte ones on PowerPC) are functions in the runtime library
-  (`runtime/atomic.c`). They are atomic between threads, but not with
+  (`runtime/atomic.c`). They are atomic between threads (on PowerPC
+  they hold a spin lock, so also between MP tasks), but not with
   respect to interrupt code such as completion routines.
 
 ## Tests
