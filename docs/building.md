@@ -228,12 +228,13 @@ links both archives before `libmacrt.a`, and starts the program at
   that starts to wait wakes the main thread with `WakeUpProcess` (at most
   one call per turn of the main thread, however many tasks wait), so an
   event loop asleep in `WaitNextEvent` serves it at once rather than when
-  its sleep ends. A C program with its own event loop must also call
-  `sched_yield` (or `__mac_pool_service`) once a turn: a loop that calls
-  only the Toolbox never serves a waiting task. A main thread that
-  computes, or sits in a modal Toolbox call (`ModalDialog`, `MenuSelect`,
-  `DragWindow`, a Standard File dialog), holds the waiting tasks until it
-  next waits. A `free` on another thread while a task waits hands the
+  its sleep ends. In MP mode the library also patches `GetNextEvent`
+  and `WaitNextEvent` (patches of the application's own), and serves the
+  tasks there: an event loop that calls only the Toolbox, `ModalDialog`,
+  alerts and Standard File dialogs serve waiting tasks, routed calls and
+  thread starts within milliseconds. A main thread that computes, or
+  tracks the mouse in `MenuSelect`, `DragWindow` or `TrackControl` (which
+  make no event call), holds the waiting tasks until it next waits. A `free` on another thread while a task waits hands the
   memory to the waiter at once. The task gets `ENOMEM` (Rust: an
   allocation failure) only when no memory can be had: at once with
   `MEMC_NO_OVERFLOW` or a request larger than `overflow_max`; after the
@@ -253,9 +254,13 @@ links both archives before `libmacrt.a`, and starts the program at
   while the threads run. `__mac_pool_wait_info` counts the waits.
 
   The plan (`<macmem.h>`, `struct __mac_memory_config`): the pool, the
-  least pool, the heap kept for the Toolbox, the threads made at
-  start-up and their stacks, the Thread Manager proxies (PowerPC MP)
-  and `overflow_max`. A program may define the structure (Rust:
+  least pool, the heap kept for the Toolbox, the threads and their
+  stacks, the Thread Manager proxies (PowerPC MP) and `overflow_max`.
+  Threads and proxies whose number the program gave (the linker sets
+  `MEMC_THREADS_SET`, `MEMC_PROXIES_SET`) are made at start-up; the
+  others when first needed, so a program that makes no thread keeps
+  their room for the Toolbox. An MP worker whose stack is bigger than
+  the default ends with its thread (MPLibrary reuses the stack). A program may define the structure (Rust:
   `mac_toolbox_core::mac_memory!`); the SDK linkers resolve it with
   `--pool`, `--pool-min`, `--toolbox`, `--threads`, `--thread-stack`,
   `--proxies`, `--overflow-max` and `--mem-flags` (or `MAC_POOL`, ...),
@@ -267,10 +272,10 @@ links both archives before `libmacrt.a`, and starts the program at
   declared its plan gives half of the extra to the pool; an undeclared
   one leaves it in the heap, for thread stacks and the Toolbox (on 68k
   its pool is 16 KB when there is temporary memory and at most an eighth
-  of the heap when there is not). A new cooperative thread's stack
-  leaves the Toolbox reserve in the heap when the program declared its
-  plan; otherwise stacks take the heap until the Thread Manager has no
-  room, as before. A
+  of the heap when there is not). A new thread's stack (cooperative or
+  MP) leaves the Toolbox reserve in the heap when the program declared
+  its plan; otherwise stacks take the heap until the Thread Manager or
+  MPLibrary has no room, as before. A
   program that declared its plan and got less than the least it needs
   shows an alert that says how much memory to give it in the Finder's
   Get Info window, and quits (`MEMC_NO_ALERT`: it shrinks the pool
