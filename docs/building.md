@@ -211,24 +211,46 @@ links both archives before `libmacrt.a`, and starts the program at
   one block of the application heap, the heap's first, taken at
   start-up and kept to the end. Blocks are 8-byte aligned. Past the
   pool, `malloc` takes temporary memory (`TempNewHandle`, System 7 and
-  later; at most `overflow_max`, and only while enough is left for other
+  later; at most `overflow_max`, by default half of what was free at
+  launch, and only while an eighth (at least 1 MB) is left for other
   programs). Only without temporary memory (the Plus, System 6) does it
   take chunks of the application heap: locked handles moved to the
   heap's top, and only while the heap keeps the Toolbox's reserve.
   Chunks go back when they are empty. A block of 64 KB or more that
   would take the pool below its low-water mark gets a block of its own
   outside the pool. An MP task cannot call the Memory Manager: when
-  neither the pool nor a chunk has room it gets `ENOMEM` at once (Rust:
-  an allocation failure), and the main thread adds a chunk at its next
-  wait or event-loop turn. To make that rare, the main thread keeps free
+  neither the pool nor a chunk has room it waits, blocked on its MP
+  semaphore, until the main thread has added memory, and then gets its
+  block. The main thread serves the waiting tasks at each wait it makes
+  inside the library (a lock, a condition variable, join, sleep,
+  `sched_yield`, a socket, reading the console) and at each turn of the
+  framework's event loop, which calls `sched_yield` once a turn. A task
+  that starts to wait wakes the main thread with `WakeUpProcess` (at most
+  one call per turn of the main thread, however many tasks wait), so an
+  event loop asleep in `WaitNextEvent` serves it at once rather than when
+  its sleep ends. A C program with its own event loop must also call
+  `sched_yield` (or `__mac_pool_service`) once a turn: a loop that calls
+  only the Toolbox never serves a waiting task. A main thread that
+  computes, or sits in a modal Toolbox call (`ModalDialog`, `MenuSelect`,
+  `DragWindow`, a Standard File dialog), holds the waiting tasks until it
+  next waits. A `free` on another thread while a task waits hands the
+  memory to the waiter at once. The task gets `ENOMEM` (Rust: an
+  allocation failure) only when no memory can be had: at once with
+  `MEMC_NO_OVERFLOW` or a request larger than `overflow_max`; after the
+  wait when the main thread found none (temporary memory used up,
+  `overflow_max` reached). Measured on Mac OS 9 in QEMU (`pool.c` has the
+  runs): a waiting call returns after a median of about 0.2 ms when the
+  main thread sleeps in `WaitNextEvent` (15 or 120 ticks) with no other
+  thread busy, and of about 45 ms beside one compute-bound thread and 40
+  to 95 ms beside four, which take most of the processor. To make waits
+  rare, the main thread keeps free
   memory ahead of the tasks, in `pthread_create` before a thread starts
   and at each wait: the low-water mark (an eighth of the pool, at least
   64 KB), raised to 512 KB for each running MP thread plus 64 KB, or to
   twice the largest block a task asked for in the last 3 seconds (at
   most half of `overflow_max`), and one free block holds 256 KB or that
   request. This headroom is temporary memory, held
-  while the threads run. A task whose allocations outrun a main thread
-  that does not wait still gets `ENOMEM`.
+  while the threads run. `__mac_pool_wait_info` counts the waits.
 
   The plan (`<macmem.h>`, `struct __mac_memory_config`): the pool, the
   least pool, the heap kept for the Toolbox, the threads made at

@@ -6,8 +6,10 @@
  * PowerPC with Multiprocessing Services, the MP tasks, which may never call
  * the Memory Manager themselves. What the pool cannot hold comes from
  * temporary memory (outside the partition, System 7 and later), taken by the
- * main thread only: a task whose request the pool cannot meet gets NULL with
- * ENOMEM at once, and the main thread adds memory at its next wait.
+ * main thread only: a task whose request the pool cannot meet waits until
+ * the main thread has added memory at its next wait or event-loop turn, and
+ * gets NULL with ENOMEM only when no memory can be had (MEMC_NO_OVERFLOW,
+ * overflow_max reached, temporary memory used up).
  *
  * The rest of the partition stays with the Memory Manager: the Toolbox's
  * windows, menus, resources and handles, thread stacks, and on 68k the code.
@@ -57,8 +59,10 @@ struct __mac_memory_config {
   uint16_t threads;      /* pre-made threads; MEMC_AUTO: the linker decides */
   uint16_t proxies;      /* pre-made proxies (MP mode); MEMC_AUTO: the linker decides */
   uint32_t thread_stack; /* bytes per pre-made thread; 0: 65536 */
-  uint32_t overflow_max; /* temporary memory held at most; 0: the default;
-                            0xFFFFFFFF: only the keep-free rule */
+  uint32_t overflow_max; /* temporary memory held at most; 0: the default
+                            (half of what is free at launch; without
+                            temporary memory the larger of 4 x the pool
+                            and 8 MiB); 0xFFFFFFFF: only the keep-free rule */
   uint32_t size_kb;      /* written by the linker: the SIZE's preferred size */
   uint32_t min_kb;       /* written by the linker: the SIZE's minimum size */
   uint32_t reserved[2];
@@ -83,7 +87,8 @@ struct __mac_memory_info {
   uint32_t overflow_peak;      /* the most ever held */
   uint32_t chunks;             /* chunks held now */
   uint32_t oldest_chunk_ticks; /* ticks since the oldest chunk was taken */
-  uint32_t task_fails;         /* allocations an MP task could not have at once */
+  uint32_t task_fails;         /* allocations an MP task could not have at once
+                                  (it waited for the main thread, or failed) */
   uint32_t low_water_hits;     /* times the pool fell below its low-water mark */
   uint32_t workers;            /* threads made at start-up */
   uint32_t workers_busy_peak;  /* most pre-made threads busy at once */
@@ -102,12 +107,20 @@ struct __mac_memory_info {
 /* Fills *out. Any thread may call it. */
 void __mac_memory_info(struct __mac_memory_info *out);
 
-/* The main thread's memory step: adds a chunk when the pool runs low or a
-   task missed, and gives back chunks that are wholly free. The C library
+/* The main thread's memory step: serves the tasks that wait for memory,
+   adds a chunk when the pool runs low, and gives back chunks that are wholly
+   free. The C library
    calls it whenever the main thread waits; an event loop may call it once a
    turn (it costs one comparison when there is nothing to do). Does nothing on
    an MP task. */
 void __mac_pool_service(void);
+
+/* The waits of MP tasks for memory: [0] waits, [1] served by the main
+   thread, [2] served by a free on another thread, [3] failed after waiting
+   (no memory anywhere), [4] misses that failed at once (MEMC_NO_OVERFLOW,
+   larger than overflow_max), [5] the longest wait in microseconds, [6] all
+   waits in milliseconds, [7] the most tasks waiting at once. Any thread. */
+void __mac_pool_wait_info(unsigned long out[8]);
 
 /* A block of n bytes in temporary memory (System 7 and later) or, failing
    that, the application heap, locked, for large data that the program hands

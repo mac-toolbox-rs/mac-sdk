@@ -45,24 +45,87 @@
  *     no temporary memory at all (the Plus, System 6), a chunk of the heap (a
  *     handle moved to the heap's top and locked), only while the heap keeps
  *     the Toolbox's reserve;
- *   - on an MP task gets NULL with ENOMEM at once. The task notes what it
- *     wanted, and the main thread adds a chunk at its next wait or event-loop
- *     turn (__mac_pool_service; a task does not call WakeUpProcess, which
- *     holds it until the main thread yields). A task never waits for
- *     memory.
+ *   - on an MP task waits until the main thread has added memory, and then
+ *     gets its block. The task puts a waiter record (on its stack) on a
+ *     list, under the lock and after one more look at both arenas, calls
+ *     WakeUpProcess once, unless another waiter has called it since the
+ *     main thread's last service (so that a main thread asleep in WaitNextEvent
+ *     serves it at once rather than when its sleep ends: without it a
+ *     waiting call took a median of 247 ms beside a 15-tick event loop and
+ *     the task was held up to 8.7 s by a 120-tick one, memory2 runs
+ *     os9-rvI0m2b-2, os9-rvI0m2s120-1), and blocks on its MP semaphore
+ *     (mp.c's futex). It does not spin and does not call WakeUpProcess
+ *     again: that call from a task does not come back until the main
+ *     thread yields, and the first review's wake storm came from calling
+ *     it at every miss of a task that went on running. Here there is at
+ *     most one call per turn of the main thread, however many tasks wait
+ *     (with a call per wait, 8 tasks failing in a loop at overflow_max
+ *     slowed main's 1.4 s of fixed work to 133% in 2 of 9 runs, fix2 runs
+ *     os9-rvX8-Q1, os9-rvX8-C3; without any call 0 of 8; with one call
+ *     per turn 0 of 13, os9-rvX8-G1..10, -Z1..3). The
+ *     main thread serves the list in __mac_pool_service, which runs at
+ *     every wait it makes inside the library (a lock, a condition
+ *     variable, join, once, a routed call, sleep, sched_yield, a socket,
+ *     reading the console window) and so at each turn of an event loop
+ *     that calls sched_yield, as the framework's does. A C event loop
+ *     that calls only the Toolbox never serves a waiter (memory2 run
+ *     os9-rvW15-1): it must call sched_yield or __mac_pool_service once a
+ *     turn. Nor does main serve while it computes or sits in a modal
+ *     Toolbox call (ModalDialog, MenuSelect, DragWindow, Standard File).
+ *     Serving: first it raises the low-water mark for the request, then
+ *     for each waiter that was there when the turn began, oldest first,
+ *     it takes the block from the arenas, else adds memory for it (a
+ *     chunk of the headroom's size, so that the task's next requests fit
+ *     too, or a dedicated block for a request larger than the headroom;
+ *     after a failure it gives back the chunks that are wholly free and
+ *     tries once more, and a chunk's request may still get a dedicated
+ *     block) and takes the block itself, so no other thread can take the
+ *     new memory first; the waiter gets the finished block and is
+ *     signalled. A task that waits again at once is served at the next
+ *     turn, after the headroom has been added. A waiter fails, NULL with
+ *     ENOMEM, only when the main thread found no memory for it anywhere
+ *     (temporary memory short of keep_free, overflow_max reached, no
+ *     chunk slot and no dedicated block); each waiter is tried on its
+ *     own, so one that cannot be met does not make the others fail. A
+ *     free (on any thread) while tasks wait gives the freed memory to the
+ *     oldest waiter it fits, at once, without the main thread. A task's
+ *     miss fails at once, without waiting, only when no memory can come:
+ *     MEMC_NO_OVERFLOW, or a request larger than overflow_max. It is
+ *     never a deadlock, because every wait of the main thread inside the
+ *     library serves the waiters. Measured on Mac OS 9 in QEMU (fix2 runs
+ *     os9-rvI*-Z1..5, rv.c of memory2: one task making bursts of 40 x 200
+ *     KB): with main in a sched_yield + WaitNextEvent(15 ticks) loop and no
+ *     other thread busy, a waiting call returns after a median of
+ *     0.19-0.21 ms (max 6 ms) and an 8 MB burst takes 15-29 ms (120 ticks:
+ *     0.23-0.26 ms, 28-39 ms); beside one compute-bound task the median is
+ *     43-48 ms, beside four 69-80 ms (max 106-114 ms), the busy tasks
+ *     leaving main 5-8 turns a second. Beside one task the longest wait
+ *     was 60-77 ms in 3 of 5 runs and 319 and 735 ms in the other two,
+ *     which the runner's stalls below explain: with a 60 s poll it was
+ *     62-72 ms in 3 of 3 (os9-rvI1m2b-P1..3). With main computing 3 s
+ *     without a wait, the waiters return 4-7 ms after its first wait
+ *     (os9-rvS*).
+ *     (The 1-2 s outliers of earlier runs were the test runner: it saves
+ *     the guest's RAM every 4 s, which stalls the emulated machine's I/O
+ *     for 0.3-1.8 s; with a 60 s poll main's longest turn was 15 ms, on
+ *     this library and on 085250f alike, fix2 runs os9-gapc0-P60,
+ *     os9-gapc0base-P60, os9-rvC0-P60.)
+ *     (MEMC_POOL_FIXED only keeps the pool's size: overflow still comes,
+ *     so a task waits for it.)
  * In MP mode the main thread also keeps memory ahead of the tasks: at each
  * wait, and in pthread_create before a new thread starts, it adds chunks
  * while the free memory is below the low-water mark (an eighth of the pool,
  * at least 64 KiB; raised to 512 KiB for each running MP thread and 64 KiB
  * more, or to twice the largest block a task asked for in the last 3
  * seconds, at most half of overflow_max), or no free block holds 256 KiB
- * (while MP threads run) or such a large request. A chunk that is wholly
- * free goes back: outside MP mode at once; in MP mode once it has been free
- * and unused for a second (so a task that missed finds the chunk the main
- * thread added for it) and the headroom no longer needs it. Temporary memory
+ * (while MP threads run) or such a large request, so that waits are rare. A
+ * chunk that is wholly free goes back: outside MP mode at once; in MP mode
+ * once it has been free and unused for a second, the headroom no longer
+ * needs it and no task waits. Temporary memory
  * is shared with the other programs: the library never holds more than
- * overflow_max of it and never takes it when that would leave less than
- * keep_free.
+ * overflow_max of it (by default half of what was free at launch) and never
+ * takes it when that would leave less than keep_free (an eighth, at least
+ * 1 MiB).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -209,8 +272,6 @@ static uint16_t flags;
 static int mp_ok;
 /* Set when the main thread has something to do (__mac_pool_service). */
 static volatile long attention;
-/* The largest block size an MP task could not have, for the main thread. */
-static volatile unsigned long want __attribute__((unused));
 static volatile unsigned long live_bytes;
 /* Set when the pool gave NULL; the exit report says so (exit.c). */
 int __mac_pool_failed;
@@ -218,6 +279,36 @@ static struct __mac_memory_info info;
 /* Kept for tests written before the pool: [0] chunks asked for, [1] of them
    by MP tasks (always 0: a task never asks), [2] got. */
 volatile long __mac_heap_grows[3];
+
+/* An MP task that waits for memory: a record on its stack, on the list
+   "waiters" (oldest first) until it is served or fails. Only the thread
+   that takes it off the list (under the lock) touches it after that, and
+   only to set payload and state and to signal; the task then returns and
+   the record is gone. id tells a record from a later one at the same
+   address (the main thread drops the lock while it adds memory). */
+enum { W_WAITING = 0, W_SERVED = 1, W_FAILED = 2 };
+struct waiter {
+  struct waiter *next;
+  size_t n, align, size, need;   /* malloc's arguments, the block size, the block to take */
+  void *payload;                 /* the finished block (W_SERVED) */
+  unsigned long id;
+  unsigned long pass;            /* the main thread's last pass that tried to add memory for it */
+  volatile uint32_t state;
+};
+#if defined(__powerpc__)
+static struct waiter *waiters;
+static unsigned long waiter_ids, pass_no;
+#endif
+static volatile unsigned long nwaiters;
+/* 1 from a waiter's WakeUpProcess to the main thread's next service (under
+   the lock): one wake per turn of the main thread, however many tasks
+   wait, so tasks that wait and fail in a loop at overflow_max cannot keep
+   several WakeUpProcess calls going at once (fix2 runs os9-rvX8-Q*). */
+#if defined(__powerpc__)
+static int wake_sent;
+#endif
+/* Wait counts (__mac_pool_wait_info): see there. */
+static volatile unsigned long w_stats[8];
 
 #if defined(__powerpc__)
 /* The low-level lock, and a count of the threads waiting for it: a
@@ -537,6 +628,15 @@ static int grow_chunk(size_t size) {
     n = size + 64;
   n = (n + 0xFFFFUL) & ~0xFFFFUL;
   h = temp_take(n);
+  if (!h && have_temp) {
+    /* the headroom's size did not fit (the cap, or keep_free): a chunk no
+       bigger than the request */
+    unsigned long least = (size + 64 + 0xFFFFUL) & ~0xFFFFUL;
+    if (least < n) {
+      n = least;
+      h = temp_take(n);
+    }
+  }
   if (!h) {
     /* a chunk of the heap (no temporary memory): no bigger than needed */
     n = size + 64 > HEAP_CHUNK_MIN ? size + 64 : HEAP_CHUNK_MIN;
@@ -664,8 +764,8 @@ static __attribute__((unused)) void set_low_water(unsigned long now) {
    the main thread added for a task's miss is still there when the task
    tries again, and only when the tasks' headroom does not need it (it drops
    as their threads end and BIG_TICKS after their last large request). */
-static void return_chunks(unsigned long now) {
-  int i;
+static int return_chunks(unsigned long now, int force) {
+  int i, n = 0;
   for (i = 0; i < NCHUNKS; i++) {
     struct chunk *c = &chunks[i];
     int give_back = 0;
@@ -681,7 +781,15 @@ static void return_chunks(unsigned long now) {
       if (!c->free_since)
         c->free_since = now ? now : 1;
       idle = now - c->free_since;
-      if (__mac_mp && idle < IDLE_TICKS) {
+      if (force) {
+        /* a waiter's memory could not be added: give it all back first */
+        unlink_free(&arenas[1], (struct block *)c->lo);
+        c->kind = C_NONE;
+        info.chunks--;
+        give_back = 1;
+      } else if (__mac_mp && nwaiters) {
+        /* a task waits: the chunk may be what it needs */
+      } else if (__mac_mp && idle < IDLE_TICKS) {
         /* not yet: a request may come back for it */
       } else if (__mac_mp && arenas[0].free + arenas[1].free - payload < low_water) {
         /* the tasks' headroom */
@@ -700,9 +808,179 @@ static void return_chunks(unsigned long now) {
       c->h = NULL;
       note_held(-(long)c->bytes);
       info.returns++;
+      n++;
+    }
+  }
+  return n;
+}
+
+void __mac_pool_free(void *p);
+
+/* ---- blocks for callers and for waiters ---- */
+
+/* A block of size bytes from either arena, or NULL (under the lock). */
+static struct block *take_locked(size_t size) {
+  struct block *b = take(&arenas[0], size);
+  if (!b && info.chunks) {
+    b = take(&arenas[1], size);
+    if (b) {
+      struct chunk *c = chunk_of(b);
+      if (c)
+        c->uses++;
+    }
+  }
+  if (b)
+    count_live((long)SIZE(b));
+  return b;
+}
+
+/* The payload of block b, taken for a request of size bytes (block_size)
+   at a multiple of align: the aligned payload, with a free block of
+   MINBLOCK at least in front (under the lock). */
+static void *finish_locked(struct block *b, size_t size, size_t align) {
+  if (align > 8) {
+    uintptr_t at = ((uintptr_t)PAYLOAD(b) + MINBLOCK + align - 1) & ~(uintptr_t)(align - 1);
+    struct block *a = BLOCK((void *)at);
+    struct arena *ar = arena_of(b);
+    size_t front = (size_t)((char *)a - (char *)b), all = SIZE(b);
+    count_live(-(long)all);
+    a->head = (all - front) | INUSE;
+    b->head = front | INUSE | (b->head & PINUSE);
+    give(ar, b);
+    if (SIZE(a) - size >= MINBLOCK) {
+      struct block *rest = (struct block *)((char *)a + size);
+      rest->head = (SIZE(a) - size) | INUSE | PINUSE;
+      a->head = size | INUSE | (a->head & PINUSE);
+      give(ar, rest);
+    }
+    count_live((long)SIZE(a));
+    b = a;
+  }
+  return PAYLOAD(b);
+}
+
+#if defined(__powerpc__)
+void __mac_mp_wait_word(volatile uint32_t *addr, uint32_t expected); /* mp.c */
+void __mac_mp_wake_word(volatile uint32_t *addr);
+void __mac_mp_wake_main_waiter(void);
+
+/* Takes waiter w off the list (under the lock), sets its result and
+   signals it. w is gone once its state is set. */
+static void waiter_done_locked(struct waiter *w, void *payload, uint32_t state) {
+  struct waiter **l;
+  for (l = &waiters; *l; l = &(*l)->next)
+    if (*l == w) {
+      *l = w->next;
+      break;
+    }
+  nwaiters--;
+  w->payload = payload;
+  __atomic_store_n(&w->state, state, __ATOMIC_RELEASE);
+  __mac_mp_wake_word(&w->state); /* only the address is used: w may be gone */
+}
+
+/* Gives the waiters, oldest first, the blocks the arenas have for them
+   (under the lock; any thread). by: the w_stats counter to count in. */
+static void serve_locked(int by) {
+  struct waiter *w, *next;
+  for (w = waiters; w; w = next) {
+    struct block *b;
+    next = w->next;
+    b = take_locked(w->need);
+    if (b) {
+      w_stats[by]++;
+      waiter_done_locked(w, finish_locked(b, w->size, w->align), W_SERVED);
     }
   }
 }
+
+/* The waiter of this id at address w, if it is still on the list (under
+   the lock). */
+static int waiting_locked(struct waiter *w, unsigned long id) {
+  struct waiter *x;
+  for (x = waiters; x; x = x->next)
+    if (x == w && x->id == id)
+      return 1;
+  return 0;
+}
+
+/* The main thread's part (from __mac_pool_service): each waiter is served
+   from the arenas, or memory is added for it, or it fails. Each waiter is
+   tried once a pass; the main thread holds no lock while it calls the
+   Memory Manager. */
+static void serve_waiters_main(unsigned long now) {
+  unsigned long pass = ++pass_no;
+  /* only the waiters there now: a task that was just served runs at once
+     (its semaphore) and may wait again before the main thread goes on; the
+     main thread serves that one at its next turn, after it has added the
+     headroom, instead of serving one waiter after another for as long as
+     the task allocates (measured: 109 of 128 64 KiB blocks waited, each a
+     block of its own, run os9-pwA64-dbg4) */
+  unsigned long last = waiter_ids;
+  for (;;) {
+    struct waiter *w;
+    unsigned long id = 0;
+    size_t n = 0, align = 0, need = 0;
+    void *p = NULL;
+    int ok;
+    LOCK();
+    serve_locked(1);
+    for (w = waiters; w && (w->pass == pass || w->id > last); w = w->next)
+      ;
+    if (w) {
+      w->pass = pass;
+      id = w->id;
+      n = w->n;
+      align = w->align;
+      need = w->need;
+    }
+    UNLOCK();
+    if (!w)
+      break;
+    /* memory for it: a chunk (of the headroom's size, so that the next
+       requests fit too), or a block of its own for one larger than the
+       headroom; when neither can be had, the chunks that are wholly free go
+       back first, and a chunk's request may still get a block of its own
+       (no chunk slot left) */
+    ok = 0;
+    if (need >= HIGH_CUT && need > low_water)
+      p = ded_alloc(n, align);
+    if (!p) {
+      ok = grow_chunk(need);
+      if (!ok && info.chunks && return_chunks(now, 1))
+        ok = grow_chunk(need);
+      if (!ok)
+        p = ded_alloc(n, align);
+    }
+    LOCK();
+    if (!waiting_locked(w, id)) {
+      /* a free served it meanwhile */
+      UNLOCK();
+      if (p)
+        __mac_pool_free(p);
+      continue;
+    }
+    if (p) {
+      w_stats[1]++;
+      waiter_done_locked(w, p, W_SERVED);
+    } else if (ok) {
+      struct block *b = take_locked(need);
+      if (b) {
+        w_stats[1]++;
+        waiter_done_locked(w, finish_locked(b, w->size, w->align), W_SERVED);
+      }
+      /* else another waiter took it: the next pass adds more */
+    } else {
+      w_stats[3]++;
+      __mac_pool_failed = 1;
+      waiter_done_locked(w, NULL, W_FAILED);
+    }
+    UNLOCK();
+  }
+  if (nwaiters)
+    attention = 1;
+}
+#endif
 
 void __mac_pool_service(void) {
   static int busy;
@@ -728,13 +1006,24 @@ void __mac_pool_service(void) {
     ded_dispose(d);
   }
 #if defined(__powerpc__)
+  if (__mac_mp && !(flags & MEMC_NO_OVERFLOW))
+    set_low_water(now);
+  /* the tasks that wait for memory first; a task that starts to wait from
+     now on wakes the main thread again */
+  if (__mac_mp) {
+    int any;
+    LOCK();
+    wake_sent = 0;
+    any = nwaiters != 0;
+    UNLOCK();
+    if (any)
+      serve_waiters_main(now);
+  }
   if (__mac_mp && !(flags & MEMC_NO_OVERFLOW)) {
-    unsigned long w = __atomic_exchange_n(&want, 0, __ATOMIC_ACQ_REL);
     static unsigned long failed_at;
     int k;
-    set_low_water(now);
-    /* Chunks until the tasks have their headroom: low_water free, a block
-       as big as their recent large requests, and what one of them missed. */
+    /* Chunks until the tasks have their headroom: low_water free, and a
+       block as big as their recent large requests. */
     for (k = 0; k < 4; k++) {
       /* one free block that holds the larger of the tasks' recent large
          requests and, while MP threads run, THREAD_BLOCK */
@@ -744,26 +1033,24 @@ void __mac_pool_service(void) {
       int short_of;
       LOCK();
       short_of = arenas[0].free + arenas[1].free < low_water ||
-                 (w && !fits(&arenas[0], w) && !fits(&arenas[1], w)) ||
                  (big && !fits(&arenas[0], big) && !fits(&arenas[1], big));
       UNLOCK();
       if (!short_of)
         break;
       if (failed_at && now - failed_at < 60)
         break;
-      ask = w > big ? w : big;
+      ask = big;
       if (!grow_chunk(ask)) {
         failed_at = now | 1;
         break;
       }
       failed_at = 0;
-      w = 0;
     }
   }
 #endif
   if (info.chunks && (now != returned_at || !__mac_mp)) {
     returned_at = now;
-    return_chunks(now);
+    return_chunks(now, 0);
   }
   if (now - sampled >= 60) {
     sampled = now;
@@ -803,17 +1090,7 @@ static struct block *take_any(size_t size, int task) {
     }
     big_count++;
   }
-  b = take(&arenas[0], size);
-  if (!b && info.chunks) {
-    b = take(&arenas[1], size);
-    if (b) {
-      struct chunk *c = chunk_of(b);
-      if (c)
-        c->uses++;
-    }
-  }
-  if (b)
-    count_live((long)SIZE(b));
+  b = take_locked(size);
   low = b && pool_lo && arenas[0].free + arenas[1].free < low_water;
   UNLOCK();
   if (low)
@@ -821,6 +1098,91 @@ static struct block *take_any(size_t size, int task) {
   if (low || (bigger && __mac_mp))
     attention = 1; /* the main thread adds memory at its next wait */
   return b;
+}
+
+#if defined(__powerpc__)
+/* An MP task's request that neither arena could meet: waits for the main
+   thread (see the top of this file); the payload, or NULL with ENOMEM. */
+static void *task_wait(size_t n, size_t align, size_t size, size_t need) {
+  struct waiter w;
+  struct block *b;
+  unsigned long long t0, us;
+  void *p;
+  int wake;
+  if ((flags & MEMC_NO_OVERFLOW) ||
+      (overflow_max != 0xFFFFFFFFUL && need + align + 64 > overflow_max)) {
+    /* no memory can come for it: at once */
+    LOCK();
+    info.task_fails++;
+    w_stats[4]++;
+    UNLOCK();
+    fail();
+    return NULL;
+  }
+  w.n = n;
+  w.align = align;
+  w.size = size;
+  w.need = need;
+  w.payload = NULL;
+  w.pass = 0;
+  w.state = W_WAITING;
+  LOCK();
+  info.task_fails++;
+  /* memory freed since the first look */
+  b = take_locked(need);
+  if (b) {
+    p = finish_locked(b, size, align);
+    UNLOCK();
+    return p;
+  }
+  w.id = ++waiter_ids;
+  {
+    struct waiter **l;
+    for (l = &waiters; *l; l = &(*l)->next)
+      ;
+    w.next = NULL;
+    *l = &w;
+  }
+  nwaiters++;
+  w_stats[0]++;
+  w_stats[7] = nwaiters > w_stats[7] ? nwaiters : w_stats[7];
+  wake = !wake_sent;
+  wake_sent = 1;
+  UNLOCK();
+  attention = 1;
+  t0 = __mac_microseconds();
+  /* once, now that the waiter is on the list, unless another waiter has
+     woken the main thread since its last service: a main thread asleep in
+     WaitNextEvent wakes and serves it (memory2 runs os9-rvI*m2*) */
+  if (wake)
+    __mac_mp_wake_main_waiter();
+  while (__atomic_load_n(&w.state, __ATOMIC_ACQUIRE) == W_WAITING)
+    __mac_mp_wait_word(&w.state, W_WAITING);
+  us = __mac_microseconds() - t0;
+  LOCK();
+  if (us > w_stats[5])
+    w_stats[5] = (unsigned long)us;
+  w_stats[6] += (unsigned long)(us / 1000);
+  UNLOCK();
+  if (w.state != W_SERVED) {
+    fail();
+    return NULL;
+  }
+  return w.payload;
+}
+#endif
+
+/* The wait counts, for tests and reports: [0] waits, [1] waiters the main
+   thread served, [2] waiters a free served, [3] waiters that failed after
+   waiting, [4] task misses that failed at once (MEMC_NO_OVERFLOW, larger
+   than overflow_max), [5] the longest wait (microseconds), [6] all waits
+   (milliseconds), [7] the most tasks waiting at once. Any thread. */
+void __mac_pool_wait_info(unsigned long out[8]) {
+  int i;
+  LOCK();
+  for (i = 0; i < 8; i++)
+    out[i] = w_stats[i];
+  UNLOCK();
 }
 
 void *__mac_pool_alloc(size_t n, size_t align, int clear) {
@@ -851,14 +1213,10 @@ void *__mac_pool_alloc(size_t n, size_t align, int clear) {
   if (!b) {
 #if defined(__powerpc__)
     if (task) {
-      unsigned long w = want;
-      while (need > w && !__atomic_compare_exchange_n(&want, &w, need, 0, __ATOMIC_ACQ_REL,
-                                                     __ATOMIC_RELAXED))
-        ;
-      info.task_fails++;
-      attention = 1;
-      fail();
-      return NULL;
+      void *p = task_wait(n, align, size, need);
+      if (p && clear)
+        memset(p, 0, n);
+      return p;
     }
 #endif
     if (need >= HIGH_CUT) {
@@ -875,27 +1233,9 @@ void *__mac_pool_alloc(size_t n, size_t align, int clear) {
     }
   }
   if (align > 8) {
-    /* the aligned payload, with a free block of MINBLOCK at least in front */
-    uintptr_t at = ((uintptr_t)PAYLOAD(b) + MINBLOCK + align - 1) & ~(uintptr_t)(align - 1);
-    struct block *a = BLOCK((void *)at);
-    struct arena *ar = arena_of(b);
     LOCK();
-    {
-      size_t front = (size_t)((char *)a - (char *)b), all = SIZE(b);
-      count_live(-(long)all);
-      a->head = (all - front) | INUSE;
-      b->head = front | INUSE | (b->head & PINUSE);
-      give(ar, b);
-      if (SIZE(a) - size >= MINBLOCK) {
-        struct block *rest = (struct block *)((char *)a + size);
-        rest->head = (SIZE(a) - size) | INUSE | PINUSE;
-        a->head = size | INUSE | (a->head & PINUSE);
-        give(ar, rest);
-      }
-      count_live((long)SIZE(a));
-    }
+    b = BLOCK(finish_locked(b, size, align));
     UNLOCK();
-    b = a;
   }
   if (clear)
     memset(PAYLOAD(b), 0, SIZE(b) - HDR);
@@ -915,6 +1255,11 @@ void __mac_pool_free(void *p) {
     count_live(-(long)SIZE(b));
     give(a, b);
     check = a == &arenas[1];
+#if defined(__powerpc__)
+    /* tasks that wait for memory get it now, without the main thread */
+    if (nwaiters)
+      serve_locked(2);
+#endif
     UNLOCK();
     if (check) {
       attention = 1;
@@ -1260,13 +1605,17 @@ void __mac_pool_init(void) {
   info.temp_free_start = tf;
   keep_free = tf / 8 > 1024 * 1024UL ? tf / 8 : 1024 * 1024UL;
   if (!overflow_max) {
-    /* the larger of 4 x the pool and 8 MiB, at most a quarter of what was
-       free at launch */
+    /* With temporary memory, half of what was free at launch (keep_free
+       still leaves an eighth to the other programs): the earlier default,
+       the larger of 4 x the pool and 8 MiB, made a program whose threads
+       held 12 MB abort where 085250f, which had no limit, ran (regressions2
+       runs C-ordbig12, C-bigmemw). Without it (heap chunks, which the
+       Toolbox's reserve limits) the larger of 4 x the pool and 8 MiB. */
     unsigned long m = 4 * (unsigned long)info.pool;
     if (m < 8 * 1024 * 1024UL)
       m = 8 * 1024 * 1024UL;
-    if (have_temp && tf / 4 < m)
-      m = tf / 4;
+    if (have_temp)
+      m = tf / 2;
     overflow_max = m;
   }
   info.overflow_max = overflow_max;
