@@ -16,9 +16,10 @@
  * there is no cycle through the main thread. Three things are still the main
  * thread's, at its waits in the library: the first opening of the .IPP
  * driver; making the spare TCP streams that tasks take (spare_take; see
- * "Stalls"); and a TCPCreate or udpCreate that a task has tried for about
- * 200 ms (create_code), which happens only when the spares have run out and
- * Open Transport has no memory for the task's own call.
+ * "Stalls"); and a TCPCreate that a task has tried for about 50 ms
+ * (new_stream) or a udpCreate it has tried for about 200 ms (create_code),
+ * which happens only when the spares have run out and Open Transport has no
+ * memory for the task's own call.
  *  - Short calls (TCPCreate, TCPRelease, TCPAbort, TCPStatus, TCPSend,
  *    udpCreate, udpWrite, ...) are synchronous control calls, which a task
  *    may make itself (gestaltMPDeviceManager); the main thread makes them
@@ -193,7 +194,30 @@ static unsigned long long now_us(void) { return __mac_microseconds(); }
 #if defined(__powerpc__)
 static volatile long net_exiting;
 static volatile long net_busy;
+/* Back-off: a task that starts a driver call while another task's request
+   has waited for the main thread more than OWED_US first sleeps BACKOFF_MS,
+   up to BACKOFF_N times while that lasts, so that the main thread, starved
+   by the driver's completions (mp.c, "owed"), gets time to run it. gxexit
+   hung before its exit in 4 of 10 runs without it (with the asynchronous
+   spares; 2 of 2 on the library before them), 0 of 6 with an unbounded
+   back-off (runs T-1..6) and 0 of 11 with this one (G4-1..10, G4-x). Bounded,
+   so that a main thread that computes (and owes a request meanwhile) slows
+   the tasks' network calls by at most BACKOFF_N * BACKOFF_MS each, and does
+   not stop them. */
+#define OWED_US 20000
+#define BACKOFF_MS 5
+#define BACKOFF_N 4
+unsigned long __mac_sock_backoffs;
 static int net_enter(void) {
+  if (__mac_mp_on_task()) {
+    int n;
+    for (n = 0; n < BACKOFF_N && __mac_mp_main_owed_us() > OWED_US &&
+                !__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST); n++) {
+      AbsoluteTime when = AddDurationToAbsolute(BACKOFF_MS, UpTime());
+      __mac_sock_backoffs++;
+      MPDelayUntil(&when);
+    }
+  }
   __atomic_fetch_add(&net_busy, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST)) {
     __atomic_fetch_sub(&net_busy, 1, __ATOMIC_SEQ_CST);
@@ -221,23 +245,37 @@ static short ipp;  /* its reference number, 0 before it is opened */
    that needs a TCP stream (connect, accept, listen) takes a spare, which
    the main thread has made: SPARE of them when it opens the driver, after
    it has made and released PREWARM streams (that grows Open Transport's
-   memory, at a time when it can grow), and again at its next wait in the
-   library (sock_idle, from __mac_mp_blue_poll) once a task has found fewer
-   than SPARE. A task makes a stream itself (create_code, at interrupt
-   time) only when the spares have run out. A stream that has had a
-   connection is released, not kept: under Open Transport a TCPActiveOpen
-   on a stream whose connection was aborted fails at once with openFailed
-   (probe reuse, 11 of 11). */
+   memory, at a time when it can grow), and again at its waits in the
+   library (sock_idle, from __mac_mp_blue_poll) once a task has taken one.
+   A task makes a stream itself (create_code, at interrupt time) only when
+   the spares have run out. A stream that has had a connection is
+   released, not kept: under Open Transport a TCPActiveOpen on a stream
+   whose connection was aborted fails at once with openFailed (probe reuse,
+   11 of 11).
+
+   The main thread makes the spares asynchronously: each slot has its own
+   parameter block; sock_idle starts a TCPCreate in every empty slot and, at
+   a later wait, takes the ones that have ended. It never waits for one: a
+   synchronous TCPCreate could keep the main thread for a minute or more
+   while tasks made and released streams without a pause (gxexit: inside
+   PBControlSync(TCPCreate) from its first refill to the end of the run, 75
+   s; dbg copy, runs G-dbg-1, G-dbg-2). The cause was not the call but the
+   main task starved by the driver's completions (mp.c, "owed"): it stopped
+   just as well in EventAvail or in a proxy's File Manager call once the
+   create was asynchronous (runs K-1, Q-1, R-1), until the tasks backed off
+   (net_enter). */
 #define SPARE 4              /* spares the main thread keeps ready */
 #define PREWARM 16           /* streams made and released at the opening */
 #define PREWARM_BUFFER 4096
+enum { SP_EMPTY, SP_MAKING, SP_READY };
 static struct {
-  StreamPtr s;
+  int state;                 /* SP_: changed under spare_lk */
+  StreamPtr s;               /* SP_READY */
   char *buf;                 /* its receive buffer, TCP_BUFFER bytes */
+  TCPiopb pb;                /* SP_MAKING: the TCPCreate in progress */
 } spare[SPARE];
-static int nspare;
 static volatile long spare_lk;
-static volatile long spare_short; /* a task found fewer than SPARE */
+static volatile long spare_short; /* a task took a spare, or one is being made */
 /* For tests: [0] spares taken by tasks, [1] refills at the main thread's
    waits, [2] spares the main thread made, [3] streams tasks made themselves
    (no spare left). */
@@ -255,95 +293,97 @@ static void engine_on(void) {
 /* Takes a spare stream, or gives 0. */
 static StreamPtr spare_take(char **buf) {
   StreamPtr s = 0;
+  int i;
   __mac_ll_lock(&spare_lk);
-  if (nspare > 0) {
-    nspare--;
-    s = spare[nspare].s;
-    *buf = spare[nspare].buf;
-  }
-  if (nspare < SPARE)
-    spare_short = 1;
+  for (i = 0; i < SPARE; i++)
+    if (spare[i].state == SP_READY) {
+      s = spare[i].s;
+      *buf = spare[i].buf;
+      spare[i].s = 0;
+      spare[i].buf = 0;
+      spare[i].state = SP_EMPTY;
+      break;
+    }
+  spare_short = 1;
   __mac_ll_unlock(&spare_lk);
   return s;
 }
 
-/* Keeps a new stream as a spare. Gives 0 when there are enough. */
-static int spare_put(StreamPtr s, char *buf) {
-  int ok = 0;
-  __mac_ll_lock(&spare_lk);
-  if (nspare < SPARE) {
-    spare[nspare].s = s;
-    spare[nspare].buf = buf;
-    nspare++;
-    ok = 1;
-  }
-  __mac_ll_unlock(&spare_lk);
-  return ok;
-}
-
-/* The main thread makes a stream (synchronously: TCPCreate does not wait
-   for the network) with a buffer of len bytes. Gives it, or 0. */
-static StreamPtr make_on_main(char *buf, long len) {
-  TCPiopb pb;
-  memset(&pb, 0, sizeof pb);
-  pb.ioCRefNum = ipp;
-  pb.csCode = TCPCreate;
-  pb.csParam.create.rcvBuff = buf;
-  pb.csParam.create.rcvBuffLen = len;
-  if (PBControlSync((ParmBlkPtr)&pb) != noErr)
-    return 0;
-  return pb.tcpStream;
-}
-
-static void release_on_main(StreamPtr s) {
-  TCPiopb pb;
-  memset(&pb, 0, sizeof pb);
-  pb.ioCRefNum = ipp;
-  pb.csCode = TCPRelease;
-  pb.tcpStream = s;
-  PBControlSync((ParmBlkPtr)&pb);
-}
-
-/* The main thread makes spares up to SPARE. */
-static void spare_fill(void) {
-  while (__atomic_load_n(&nspare, __ATOMIC_RELAXED) < SPARE) {
-    char *b = malloc(TCP_BUFFER);
-    StreamPtr s;
-    if (!b)
-      return;
-    if (!(s = make_on_main(b, TCP_BUFFER))) {
-      free(b);
-      return;
+/* The main thread: takes the spares whose TCPCreate has ended, and starts
+   one in each empty slot. Gives the number still being made. */
+static int spare_fill(void) {
+  int i, making = 0;
+  for (i = 0; i < SPARE; i++) {
+    if (spare[i].state == SP_MAKING && spare[i].pb.ioResult <= 0) {
+      __mac_ll_lock(&spare_lk);
+      if (spare[i].pb.ioResult == noErr) {
+        spare[i].s = spare[i].pb.tcpStream;
+        spare[i].state = SP_READY;
+        __mac_sock_spares[2]++;
+      } else {
+        spare[i].state = SP_EMPTY;
+      }
+      __mac_ll_unlock(&spare_lk);
+      if (spare[i].state == SP_EMPTY) {
+        free(spare[i].buf);
+        spare[i].buf = 0;
+        continue;            /* not again at once: at the next wait */
+      }
     }
-    if (!spare_put(s, b)) {
-      release_on_main(s);
-      free(b);
-      return;
+    if (spare[i].state == SP_EMPTY && !__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST)) {
+      char *b = malloc(TCP_BUFFER);
+      if (!b)
+        break;
+      spare[i].buf = b;
+      memset(&spare[i].pb, 0, sizeof spare[i].pb);
+      spare[i].pb.ioCRefNum = ipp;
+      spare[i].pb.csCode = TCPCreate;
+      spare[i].pb.ioResult = inProgress;
+      spare[i].pb.csParam.create.rcvBuff = b;
+      spare[i].pb.csParam.create.rcvBuffLen = TCP_BUFFER;
+      spare[i].state = SP_MAKING; /* only the main thread reads a MAKING slot */
+      PBControlAsync((ParmBlkPtr)&spare[i].pb);
     }
-    __mac_sock_spares[2]++;
+    if (spare[i].state == SP_MAKING)
+      making++;
   }
+  return making;
 }
 
-/* The opening of the driver in MP mode (main thread). */
+/* The opening of the driver in MP mode (main thread): the calls are
+   asynchronous (call: the main thread polls, and serves the tasks). */
+static OSErr call(void *pb, short code);
 static void prewarm(void) {
   StreamPtr s[PREWARM];
   char *b[PREWARM];
   int i, n = 0;
+  unsigned long long end;
   for (i = 0; i < PREWARM; i++) {
+    TCPiopb pb;
     if (!(b[n] = malloc(PREWARM_BUFFER)))
       break;
-    if (!(s[n] = make_on_main(b[n], PREWARM_BUFFER))) {
+    memset(&pb, 0, sizeof pb);
+    pb.csParam.create.rcvBuff = b[n];
+    pb.csParam.create.rcvBuffLen = PREWARM_BUFFER;
+    if (call(&pb, TCPCreate) != noErr) {
       free(b[n]);
       break;
     }
-    n++;
+    s[n++] = pb.tcpStream;
   }
   for (i = 0; i < n; i++) {
-    release_on_main(s[i]);
+    TCPiopb pb;
+    memset(&pb, 0, sizeof pb);
+    pb.tcpStream = s[i];
+    call(&pb, TCPRelease);
     free(b[i]);
   }
   engine_on(); /* exit releases the spares */
-  spare_fill();
+  /* The first spares, waited for (up to 2 s), so that the first sockets
+     find them. */
+  end = __mac_microseconds() + 2000000ULL;
+  while (spare_fill() && __mac_microseconds() < end)
+    __mac_wait();
 }
 
 /* The main thread at its waits in the library (__mac_mp_blue_poll). */
@@ -355,7 +395,8 @@ static void sock_idle(void) {
   in = 1;
   __atomic_store_n(&spare_short, 0, __ATOMIC_RELEASE);
   __mac_sock_spares[1]++;
-  spare_fill();
+  if (spare_fill())
+    __atomic_store_n(&spare_short, 1, __ATOMIC_RELEASE); /* look again at the next wait */
   in = 0;
 }
 #endif
@@ -749,7 +790,45 @@ static int new_stream(struct stream *t, struct sock *k) {
   pb.csParam.create.rcvBuff = t->buf;
   pb.csParam.create.rcvBuffLen = TCP_BUFFER;
   pb.csParam.create.notifyProc = 0;
-  err = create(&pb);
+#if defined(__powerpc__)
+  if (ENGINE() && __mac_mp_on_task()) {
+    /* No spare: the task makes the stream itself, at interrupt time, where
+       Open Transport cannot grow its memory. When it has none
+       (insufficientResources), the task looks for a spare that the main
+       thread has made meanwhile and tries again, 5 times 10 ms apart; then
+       it has the main thread make the stream (a request: WakeUpProcess
+       wakes a main thread asleep in WaitNextEvent). A main thread in an
+       event loop makes it within its next pass; one that computes makes it
+       at its next wait in the library, so the wait has no other bound
+       (sockstorm 16c: 15 s, the length of the compute, on the library before
+       this change too). */
+    int i;
+    err = call(&pb, TCPCreate);
+    for (i = 0; i < 5 && err == insufficientResources && !EXITING(); i++) {
+      AbsoluteTime when = AddDurationToAbsolute(10, UpTime());
+      char *b;
+      StreamPtr sp;
+      __mac_sock_streams[1]++;
+      MPDelayUntil(&when);
+      if ((sp = spare_take(&b)) != 0) {
+        free(t->buf);
+        t->buf = b;
+        t->s = sp;
+        __mac_sock_spares[0]++;
+        __mac_sock_streams[0]++;
+        net_leave();
+        return 0;
+      }
+      err = call(&pb, TCPCreate);
+    }
+    if (err == insufficientResources && !EXITING()) {
+      pb.csCode = TCPCreate;
+      __mac_blue_call(create_on_main, &pb);
+      err = pb.ioResult;
+    }
+  } else
+#endif
+    err = create(&pb);
   if (err != noErr) {
     __mac_sock_streams[2] = err;
     free(t->buf);
@@ -1797,15 +1876,26 @@ void __mac_sock_exit(void) {
         n->pend[i].s = 0;
       }
   }
-  /* 4. The spares (no call is in progress on them; no thread takes one
-     any more: new_stream fails once exit has begun). */
-  while (nspare > 0) {
+  /* 4. The spares (no thread takes one any more: new_stream fails once
+     exit has begun). One still being made gets up to 2 seconds; if its
+     TCPCreate has not ended then, the stream is left (its block and buffer
+     are never freed). */
+  end = now_us() + 2000000ULL;
+  for (i = 0; i < SPARE; i++) {
     TCPiopb pb;
-    nspare--;
+    while (spare[i].state == SP_MAKING && spare[i].pb.ioResult > 0 && now_us() < end)
+      __mac_wait();
+    if (spare[i].state == SP_MAKING && spare[i].pb.ioResult == noErr) {
+      spare[i].s = spare[i].pb.tcpStream;
+      spare[i].state = SP_READY;
+    }
+    if (spare[i].state != SP_READY)
+      continue;
     memset(&pb, 0, sizeof pb);
-    pb.tcpStream = spare[nspare].s;
+    pb.tcpStream = spare[i].s;
     call(&pb, TCPRelease);
-    spare[nspare].s = 0;
+    spare[i].s = 0;
+    spare[i].state = SP_EMPTY;
   }
 #endif
 }

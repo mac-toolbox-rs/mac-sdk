@@ -154,7 +154,10 @@ class ElfObject:
                 kind = "text"
             elif stype == SHT_NOBITS:
                 kind = "bss"
-            elif flags & 1:
+            elif flags & 1 or name.startswith((".preinit_array",
+                                               ".init_array", ".fini_array")):
+                # (a table section is data even when it is read-only, as
+                # picolibc's .fini_array_onexit, a const pointer, is)
                 kind = "data"
             else:
                 kind = "rodata"
@@ -383,13 +386,21 @@ def link(objs, gc=True):
         """Give the constructor or destructor table that section s is part of,
         or None."""
         for t in ("preinit_array", "init_array", "fini_array"):
-            if s.name == "." + t or s.name.startswith("." + t + "."):
+            if s.name.startswith("." + t):
                 return t
         return None
 
     def priority(s):
-        """Give the priority of a constructor or destructor table section
-        (65536 when it has none)."""
+        """Give the priority of a constructor or destructor table section:
+        65536 when it has none, and after that (65537) a section whose
+        name only begins with the table's, such as picolibc's
+        .fini_array_onexit (the function that runs the atexit list). GNU
+        linker scripts put those last (KEEP (*(.fini_array*)) after the
+        sorted ones), so that __libc_fini_array, which walks the table
+        backwards, runs the atexit functions before the destructors."""
+        t = table_of(s)
+        if s.name != "." + t and not s.name.startswith("." + t + "."):
+            return 65537
         tail = s.name.rsplit(".", 1)[-1]
         return int(tail) if tail.isdigit() else 65536
 
