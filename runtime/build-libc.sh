@@ -33,12 +33,14 @@ for cpu in m68k ppc; do
     # picolibc's exit is renamed __picolibc_exit on both CPUs: the Mac layer's
     # exit (exit.c) runs it on the main thread whichever thread calls exit.
     m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', '-Dexit=__picolibc_exit', "
-      mflags="-mcmodel=large"; errno="-Dnewlib-global-errno=true"; route="" ;;
+      mflags="-mcmodel=large"; errno="-Dnewlib-global-errno=true"; route=""; single=true ;;
     # PowerPC: errno is a function (mp.c), one errno per MP task, and the Mac
     # layer's POSIX entry points are routed to the main thread (route.h, route.c).
+    # picolibc has its locks there (stdio FILEs, its global lock: libc/lock.c),
+    # since the threads may be preemptive; on 68k it is single-threaded.
     ppc) target=powerpc-apple-macos9; family=powerpc; cpuname=ppc; flags="'-Dexit=__picolibc_exit', "; mflags=""
       errno="-Dnewlib-global-errno=false -Derrno-function=__mac_errno_location"
-      route="-include $here/libc/route.h" ;;
+      route="-include $here/libc/route.h"; single="false -Dstdio-locking=true" ;;
   esac
   cat > "$work/cross-$cpu.txt" <<EOF
 [binaries]
@@ -60,7 +62,7 @@ EOF
   meson setup "$work/build-$cpu" "$PICOLIBC_SRC" \
     --cross-file "$work/cross-$cpu.txt" --prefix="$work/install-$cpu" \
     -Ddebug=false -Doptimization=s -Dmultilib=false -Dpicocrt=false \
-    -Dsemihost=false -Dtests=false -Dsingle-thread=true \
+    -Dsemihost=false -Dtests=false -Dsingle-thread=$single \
     -Dthread-local-storage=false -Dspecsdir=none -Dposix-console=true \
     -Denable-malloc=false $errno \
     >"$work/setup-$cpu.log" 2>&1 || { tail -20 "$work/setup-$cpu.log"; exit 1; }
@@ -91,6 +93,14 @@ EOF
    with -Derrno-function=__mac_errno_location. */
 #if defined(__powerpc__) && !defined(__PICOLIBC_ERRNO_FUNCTION)
 #define __PICOLIBC_ERRNO_FUNCTION __mac_errno_location
+#endif
+
+/* clang-retro: picolibc's PowerPC build has its locks (preemptive MP tasks):
+   -Dsingle-thread=false -Dstdio-locking=true; a FILE has a lock (libc/lock.c). */
+#if defined(__powerpc__)
+#undef __SINGLE_THREAD
+#undef __STDIO_LOCKING
+#define __STDIO_LOCKING 1
 #endif
 EOT
   fi
