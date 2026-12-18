@@ -29,6 +29,7 @@ void __mac_pool_init(void);
 void __mac_workers_init(void);
 void __mac_pool_oom_note(void);
 void __mac_pool_report(void);
+void __mac_mp_service_off(void);
 unsigned long __mac_pool_flags(void);
 extern int __mac_pool_failed;
 
@@ -174,6 +175,11 @@ void _exit(int status) {
       __mac_pool_report();
     }
   }
+#if defined(__powerpc__)
+  /* the event-call patches (mp.c) serve the tasks no more: the console's
+     last wait ("[Finished...]") leaves them stopped */
+  __mac_mp_service_off();
+#endif
   *EXIT_STATUS_AT = status;
   __mac_console_close();
   ExitToShell();
