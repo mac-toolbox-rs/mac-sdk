@@ -25,6 +25,9 @@
 #include <TextEdit.h>
 #include <Windows.h>
 #include "../macos.h"
+#if defined(__powerpc__)
+#include "../mp.h"
+#endif
 
 #define MAXCOLS 80
 #define MAXROWS 24
@@ -186,6 +189,18 @@ static int next_key(void) {
   EventRecord ev;
   WindowPtr w;
   for (;;) {
+#if defined(__powerpc__)
+    /* MP mode, while the program runs (a read): a wait of the library like
+       any other. On the main thread it serves the tasks (their requests,
+       and pool.c's waiters for memory); on a proxy (a task's read) it lets
+       the main thread run. Not at the end ("[Finished...]", state -1): the
+       tasks stay stopped there, as before (served, a task that then failed
+       to allocate ended the program before a key was pressed, fix2 runs
+       os9-rvstd-exit-F1, os9-rvstd-panic-F3). Cooperative threads are left
+       as they were. */
+    if (__mac_mp && state > 0)
+      __mac_mp_wait();
+#endif
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;

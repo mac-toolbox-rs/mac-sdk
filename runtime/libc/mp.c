@@ -394,6 +394,29 @@ static void futex_wake(volatile uint32_t *addr, int n) {
   __mac_ll_unlock(&b->lock);
 }
 
+/* For pool.c's waiters: waits while *addr is expected (a task blocks on
+   its semaphore; the main thread polls, serving the tasks), and wakes
+   every waiter on addr. Callers check again after the wait. */
+void __mac_mp_wait_word(volatile uint32_t *addr, uint32_t expected) {
+  futex_wait(addr, expected, 0);
+}
+
+void __mac_mp_wake_word(volatile uint32_t *addr) {
+  futex_wake(addr, INT_MAX);
+}
+
+/* For pool.c: a task that is about to block for memory wakes the main
+   thread from WaitNextEvent once, as blue_call does for a request, so that
+   an event loop that sleeps (the framework's sleeps up to 15 ticks) serves
+   it at once rather than when its sleep ends. One call per wait, made
+   after the waiter is on the list and only by a task that then blocks
+   until it is served: it cannot become the first review's wake storm,
+   which called it at every miss of a task that went on running. */
+void __mac_mp_wake_main_waiter(void) {
+  if (can_wake)
+    WakeUpProcess(&our_psn);
+}
+
 /* ---- the File Manager gate (mp.h) ----
    A futex mutex (0 free, 1 held, 2 held with waiters), taken by tasks only:
    the main thread's calls go through the trap dispatcher as they always
@@ -832,14 +855,15 @@ int __mac_mp_io_flags(void) {
 }
 
 /* What a task does to wake the main thread from WaitNextEvent when it
-   missed memory or queued a deferred thread start: nothing. WakeUpProcess
+   queued a deferred thread start: nothing. WakeUpProcess
    from a task does not come back until the main thread yields (one call
    held a task 1.07 to 1.18 s while the main thread computed, fixer runs
    os9-atk1-1, os9-atk1e-1), and calling it from a task of its own made
    the allocating task's longest call 1.26 to 1.36 s against 0.07 to 0.63 s
    without (os9-atk1one-F1/F2, os9-atk1oneNW-1..3). The main thread serves
-   the tasks at its next wait, or at its next event-loop turn (the
-   framework's loop sleeps one tick). */
+   the tasks at its next wait, or at its next event-loop turn. (A task that
+   waits for memory does call it, once, just before it blocks:
+   __mac_mp_wake_main_waiter above; it waits for main anyway.) */
 void __mac_mp_wake_main(void) {
 }
 
