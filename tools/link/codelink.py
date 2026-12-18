@@ -154,7 +154,10 @@ class ElfObject:
                 kind = "text"
             elif stype == SHT_NOBITS:
                 kind = "bss"
-            elif flags & 1:
+            elif flags & 1 or name.startswith((".preinit_array",
+                                               ".init_array", ".fini_array")):
+                # (a table section is data even when it is read-only, as
+                # picolibc's .fini_array_onexit, a const pointer, is)
                 kind = "data"
             else:
                 kind = "rodata"
