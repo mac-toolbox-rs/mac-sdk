@@ -140,6 +140,7 @@ short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2);
 #define FMPB(fn, pb) __mac_fm_pb((short (*)(void *))(fn), (pb), sizeof *(pb), 0)
 #define FMPB2(fn, pb) __mac_fm_pb((short (*)(void *))(fn), (pb), sizeof *(pb), 1)
 extern unsigned long __mac_fm_flags;
+extern unsigned long __mac_fm_retries; /* calls made again after kMPInsufficientResourcesErr */
 enum {
   MAC_FM_BARRIER = 0x1,     /* a barrier call (PBHGetVolSync on a block of the task's) after each call */
   MAC_FM_NO_SLOTS = 0x2,    /* the caller's block (implies MAC_FM_BARRIER unless MAC_FM_BARE) */
