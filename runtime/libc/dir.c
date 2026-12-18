@@ -105,7 +105,7 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     pb.dirInfo.ioVRefNum = (short)d->fd;
     pb.dirInfo.ioFDirIndex = index;
     pb.dirInfo.ioDrDirID = (long)d->count;
-    err = FMSYNC(PBGetCatInfoSync(&pb));
+    err = FMPB(PBGetCatInfoSync, &pb);
     if (err == fnfErr)
       break;
     if (err != noErr) {
@@ -233,7 +233,7 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
     pb.dirInfo.ioVRefNum = vol;
     pb.dirInfo.ioFDirIndex = -1;
     pb.dirInfo.ioDrDirID = dir;
-    err = FMSYNC(PBGetCatInfoSync(&pb));
+    err = FMPB(PBGetCatInfoSync, &pb);
     if (err != noErr) {
       errno = __mac_errno(err);
       return NULL;

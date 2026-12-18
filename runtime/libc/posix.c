@@ -560,7 +560,7 @@ int fchmod(int fd, mode_t mode) {
   hp.fileParam.ioNamePtr = name;
   hp.fileParam.ioVRefNum = fcb.ioFCBVRefNum;
   hp.fileParam.ioDirID = fcb.ioFCBParID;
-  err = (mode & 0222) ? PBHRstFLockSync(&hp) : PBHSetFLockSync(&hp);
+  err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
   return err == noErr ? 0 : fail(err);
 }
 

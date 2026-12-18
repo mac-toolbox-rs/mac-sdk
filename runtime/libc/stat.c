@@ -62,7 +62,7 @@ static short volume_of(const Str255 name) {
   memset(&vp, 0, sizeof vp);
   vp.volumeParam.ioNamePtr = vol;
   vp.volumeParam.ioVolIndex = -1;     /* find the volume by its name */
-  if (FMSYNC(PBHGetVInfoSync(&vp)) != noErr)
+  if (FMPB(PBHGetVInfoSync, &vp) != noErr)
     return 0;
   return vp.volumeParam.ioVRefNum;
 }
@@ -99,7 +99,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   __mac_cwd(&vref, &dir);
   pb->hFileInfo.ioVRefNum = vref;
   pb->dirInfo.ioDrDirID = dir;
-  err = FMSYNC(PBGetCatInfoSync(pb));
+  err = FMPB(PBGetCatInfoSync, pb);
   if (err == noErr) {
     short vol = volume_of(name);
     if (vol)
@@ -119,7 +119,7 @@ OSErr __mac_fcb_info(short ref, FCBPBRec *fcb, Str255 name) {
   name[0] = 0;
   fcb->ioNamePtr = name;
   fcb->ioRefNum = ref;
-  err = FMSYNC(PBGetFCBInfoSync(fcb));
+  err = FMPB(PBGetFCBInfoSync, fcb);
   if (err != noErr || name[0] != 0)
     return err;
   /* An MFS volume gives no name. Its folder is the volume, so look at the
@@ -129,7 +129,7 @@ OSErr __mac_fcb_info(short ref, FCBPBRec *fcb, Str255 name) {
     pb.hFileInfo.ioNamePtr = name;
     pb.hFileInfo.ioVRefNum = fcb->ioFCBVRefNum;
     pb.hFileInfo.ioFDirIndex = i;
-    if (FMSYNC(PBGetCatInfoSync(&pb)) != noErr) {
+    if (FMPB(PBGetCatInfoSync, &pb) != noErr) {
       name[0] = 0;
       return fnfErr;
     }
@@ -217,7 +217,7 @@ int fstat(int fd, struct stat *st) {
   pb.hFileInfo.ioNamePtr = name;
   pb.hFileInfo.ioVRefNum = fcb.ioFCBVRefNum;
   pb.hFileInfo.ioDirID = fcb.ioFCBParID;
-  err = FMSYNC(PBGetCatInfoSync(&pb));
+  err = FMPB(PBGetCatInfoSync, &pb);
   if (err != noErr)
     return fail(err);
   fill_stat(&pb, st);
@@ -243,7 +243,7 @@ int ftruncate(int fd, off_t length) {
     memset(&eb, 0, sizeof eb);
     eb.ioParam.ioRefNum = ref;
     eb.ioParam.ioMisc = (Ptr)(long)length;
-    err = FMSYNC(PBSetEOFSync(&eb));
+    err = FMPB(PBSetEOFSync, &eb);
   }
   return err == noErr ? 0 : fail(err);
 }
@@ -259,7 +259,7 @@ int mkdir(const char *path, mode_t mode) {
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
-  err = __mac_has_hfs() ? FMSYNC(PBDirCreateSync(&pb)) : wrgVolTypeErr;   /* the 64K ROM has no folders */
+  err = __mac_has_hfs() ? FMPB(PBDirCreateSync, &pb) : wrgVolTypeErr;   /* the 64K ROM has no folders */
   if (err == dupFNErr) {
     errno = EEXIST;
     return -1;
@@ -285,7 +285,7 @@ int rmdir(const char *path) {
     memset(&hp, 0, sizeof hp);
     hp.fileParam.ioNamePtr = name;
     __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
-    err = FMSYNC(PBHDeleteSync(&hp));
+    err = FMPB(PBHDeleteSync, &hp);
   }
   if (err == fBsyErr) {
     errno = ENOTEMPTY;
@@ -325,7 +325,7 @@ int utime(const char *path, const struct utimbuf *times) {
     pb.hFileInfo.ioDirID = dir;
   }
   pb.hFileInfo.ioFDirIndex = 0;
-  err = __mac_has_hfs() ? FMSYNC(PBSetCatInfoSync(&pb)) : __mac_unimpErr;   /* not in the 64K ROM */
+  err = __mac_has_hfs() ? FMPB(PBSetCatInfoSync, &pb) : __mac_unimpErr;   /* not in the 64K ROM */
   return err == noErr ? 0 : fail(err);
 }
 
@@ -361,7 +361,7 @@ int chmod(const char *path, mode_t mode) {
     memset(&hp, 0, sizeof hp);
     hp.fileParam.ioNamePtr = name;
     __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
-    err = (mode & 0222) ? FMSYNC(PBHRstFLockSync(&hp)) : FMSYNC(PBHSetFLockSync(&hp));
+    err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
   }
   return err == noErr ? 0 : fail(err);
 }
@@ -389,7 +389,7 @@ int futimens(int fd, const struct timespec times[2]) {
   pb.hFileInfo.ioNamePtr = name;
   pb.hFileInfo.ioVRefNum = fcb.ioFCBVRefNum;
   pb.hFileInfo.ioDirID = fcb.ioFCBParID;
-  err = FMSYNC(PBGetCatInfoSync(&pb));
+  err = FMPB(PBGetCatInfoSync, &pb);
   if (err != noErr)
     return fail(err);
   if (times && times[1].tv_nsec != UTIME_NOW)
@@ -399,6 +399,6 @@ int futimens(int fd, const struct timespec times[2]) {
   pb.hFileInfo.ioFlMdDat = date;
   pb.hFileInfo.ioDirID = fcb.ioFCBParID;
   pb.hFileInfo.ioFDirIndex = 0;
-  err = FMSYNC(PBSetCatInfoSync(&pb));
+  err = FMPB(PBSetCatInfoSync, &pb);
   return err == noErr ? 0 : fail(err);
 }
