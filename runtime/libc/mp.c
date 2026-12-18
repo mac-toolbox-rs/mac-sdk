@@ -788,6 +788,13 @@ void __mac_mp_blue_poll(void) {
    DragWindow, TrackControl, TrackBox), which must not move memory there. */
 static UniversalProcPtr old_gne, old_wne;
 static int in_hook;
+static volatile int hook_off;
+
+/* _exit (exit.c), before the console's last wait: the patches serve no
+   more, as that wait does not (console.c). */
+void __mac_mp_service_off(void) {
+  hook_off = 1;
+}
 /* ProcInfo: pascal, a Boolean result, the parameters' sizes */
 enum {
   GNE_INFO = kPascalStackBased | (1 << 4) | (2 << 6) | (3 << 8),
@@ -805,7 +812,7 @@ static int proxy_busy(void) {
 
 static void event_hook(void) {
   int saved;
-  if (in_hook || in_poll || servicing || !on_main_stack(stack_pointer()))
+  if (hook_off || in_hook || in_poll || servicing || !on_main_stack(stack_pointer()))
     return;
   in_hook = 1;
   saved = errno;
