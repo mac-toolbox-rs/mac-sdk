@@ -101,7 +101,7 @@ static int final(struct ofd *o) {
     OSErr err;
     memset(&pb, 0, sizeof pb);
     pb.ioParam.ioRefNum = o->ref;
-    err = FMSYNC(PBCloseSync(&pb));
+    err = FMPB(PBCloseSync, &pb);
     if (err != noErr)
       r = fail(err);
   }
@@ -264,18 +264,18 @@ static OSErr new_file(StringPtr name) {
   pb.fileParam.ioNamePtr = name;
   pb.fileParam.ioVRefNum = vref;
   pb.fileParam.ioDirID = dir;
-  err = FMSYNC(PBHCreateSync(&pb));
+  err = FMPB(PBHCreateSync, &pb);
   if (err != noErr)
     return err;
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   pb.fileParam.ioVRefNum = vref;
   pb.fileParam.ioDirID = dir;
-  if (FMSYNC(PBHGetFInfoSync(&pb)) == noErr) {
+  if (FMPB(PBHGetFInfoSync, &pb) == noErr) {
     pb.fileParam.ioFlFndrInfo.fdType = _ftype;
     pb.fileParam.ioFlFndrInfo.fdCreator = _fcreator;
     pb.fileParam.ioDirID = dir;
-    FMSYNC(PBHSetFInfoSync(&pb));
+    FMPB(PBHSetFInfoSync, &pb);
   }
   return noErr;
 }
@@ -334,13 +334,13 @@ int open(const char *path, int flags, ...) {
     pb.ioParam.ioVRefNum = vref;
     pb.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
     pb.fileParam.ioDirID = dir;
-    err = rsrc ? FMSYNC(PBHOpenRFSync(&pb)) : FMSYNC(PBHOpenSync(&pb));
+    err = rsrc ? FMPB(PBHOpenRFSync, &pb) : FMPB(PBHOpenSync, &pb);
   } else {
     ParamBlockRec ob;
     memset(&ob, 0, sizeof ob);
     ob.ioParam.ioNamePtr = name;
     ob.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
-    err = rsrc ? FMSYNC(PBOpenRFSync(&ob)) : FMSYNC(PBOpenSync(&ob));
+    err = rsrc ? FMPB(PBOpenRFSync, &ob) : FMPB(PBOpenSync, &ob);
     pb.ioParam.ioRefNum = ob.ioParam.ioRefNum;
   }
   if (err != noErr)
@@ -350,11 +350,11 @@ int open(const char *path, int flags, ...) {
     memset(&eb, 0, sizeof eb);
     eb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
     eb.ioParam.ioMisc = 0;
-    err = FMSYNC(PBSetEOFSync(&eb));
+    err = FMPB(PBSetEOFSync, &eb);
     if (err != noErr) {
       memset(&eb, 0, sizeof eb);
       eb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
-      FMSYNC(PBCloseSync(&eb));
+      FMPB(PBCloseSync, &eb);
       return fail(err);
     }
   }
@@ -363,7 +363,7 @@ int open(const char *path, int flags, ...) {
     ParamBlockRec cb;
     memset(&cb, 0, sizeof cb);
     cb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
-    FMSYNC(PBCloseSync(&cb));
+    FMPB(PBCloseSync, &cb);
   }
   return fd;
 }
@@ -602,14 +602,14 @@ int fsync(int fd) {
   }
   memset(&pb, 0, sizeof pb);
   pb.ioParam.ioRefNum = o->ref;
-  err = FMSYNC(PBFlushFileSync(&pb));
+  err = FMPB(PBFlushFileSync, &pb);
   if (err == noErr && __mac_has_hfs()) { /* the 64K ROM has no GetFCBInfo */
     memset(&fcb, 0, sizeof fcb);
     fcb.ioRefNum = o->ref;
-    if (FMSYNC(PBGetFCBInfoSync(&fcb)) == noErr) {
+    if (FMPB(PBGetFCBInfoSync, &fcb) == noErr) {
       memset(&pb, 0, sizeof pb);
       pb.ioParam.ioVRefNum = fcb.ioFCBVRefNum;
-      err = FMSYNC(PBFlushVolSync(&pb));
+      err = FMPB(PBFlushVolSync, &pb);
     }
   }
   put(o);
@@ -634,19 +634,19 @@ static OSErr file_io(struct ofd *o, int wr, void *buf, long *count, long pos, in
     pb.ioParam.ioReqCount = *count;
     pb.ioParam.ioPosMode = append ? fsFromLEOF : fsFromStart;
     pb.ioParam.ioPosOffset = append ? 0 : pos;
-    err = wr ? FMSYNC(PBWriteSync(&pb)) : FMSYNC(PBReadSync(&pb));
+    err = wr ? FMPB(PBWriteSync, &pb) : FMPB(PBReadSync, &pb);
     if (wr && !append && (err == eofErr || err == posErr) && tries == 0) {
       ParamBlockRec eb;
       OSErr e2;
       ELOCK(o);
       memset(&eb, 0, sizeof eb);
       eb.ioParam.ioRefNum = o->ref;
-      e2 = FMSYNC(PBGetEOFSync(&eb));
+      e2 = FMPB(PBGetEOFSync, &eb);
       if (e2 == noErr && (long)eb.ioParam.ioMisc < pos) {
         memset(&eb, 0, sizeof eb);
         eb.ioParam.ioRefNum = o->ref;
         eb.ioParam.ioMisc = (Ptr)pos;
-        e2 = FMSYNC(PBSetEOFSync(&eb));
+        e2 = FMPB(PBSetEOFSync, &eb);
       }
       EUNLOCK(o);
       if (e2 != noErr)
@@ -745,7 +745,7 @@ off_t lseek(int fd, off_t offset, int whence) {
   ELOCK(o); /* the length must not grow between GetEOF and SetEOF (file_io) */
   memset(&pb, 0, sizeof pb);
   pb.ioParam.ioRefNum = o->ref;
-  err = FMSYNC(PBGetEOFSync(&pb));
+  err = FMPB(PBGetEOFSync, &pb);
   eof = (long)pb.ioParam.ioMisc;
   pos = o->pos;
   if (err == noErr) {
@@ -767,7 +767,7 @@ off_t lseek(int fd, off_t offset, int whence) {
         memset(&pb, 0, sizeof pb);
         pb.ioParam.ioRefNum = o->ref;
         pb.ioParam.ioMisc = (Ptr)pos;
-        err = FMSYNC(PBSetEOFSync(&pb));
+        err = FMPB(PBSetEOFSync, &pb);
       }
     }
   }

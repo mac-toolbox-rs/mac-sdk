@@ -40,6 +40,7 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #if defined(__powerpc__)
 #include <errno.h>
+#include <stddef.h>
 #include <limits.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -111,6 +112,7 @@ struct mp_thread {
   struct mp_thread *idle_next;   /* a worker: the idle or pending list */
   struct mp_thread *volatile adopt; /* a deferred start this worker's task takes over */
   volatile uint32_t retire;      /* a worker: end the task (make_idle) */
+  struct fm_ring *fm;            /* the slots of its task's File Manager calls (moves with the task) */
 };
 
 static struct mp_thread main_rec;
@@ -429,54 +431,255 @@ void __mac_mp_wake_main_waiter(void) {
     WakeUpProcess(&our_psn);
 }
 
-/* ---- the File Manager gate (mp.h) ----
-   A futex mutex (0 free, 1 held, 2 held with waiters), taken by tasks only:
-   the main thread's calls go through the trap dispatcher as they always
-   did. A task holds it across one File Manager call and the barrier call
-   that follows it.
+/* ---- the File Manager calls of a task (mp.h) ----
 
-   The barrier. A task's synchronous call returns to the task when the File
-   Manager has set ioResult, but the main (blue) task, which runs the call,
-   may not be done with the parameter block then: a patch that runs after the
-   call reads it again. Measured on Mac OS 9.2.1 with a program that has no
-   C library: when the task set ioNamePtr to a bad address right after
-   PBGetCatInfoSync or PBHGetFInfoSync had returned, the program ended with
-   an error of type 1 in 19 of 19 runs (not after every such call: 0 of 3
-   after the call for a folder's first item), and never when the task first
-   made one more call (4 of 4) or left the block alone (5 of 5). The create,
-   delete and volume calls tried, and open, rename and PBSetCatInfoSync
-   calls that failed, were not read again (3 or 4 runs each). The
-   library's blocks and names are on the task's stack or in a block that is
-   freed after the call, so the next lines of the task overwrote them:
-   readdir freed its block, the next malloc gave it to a string, and the
-   program died. So before the gate is released the task makes one more
-   call, PBHGetVolSync with a block of its own that is never changed and has
-   no name: the main task runs a task's calls one after the other, so when
-   the barrier returns it is done with the call before it. */
-static volatile uint32_t fm_gate;
+   Mac OS 9 runs a task's synchronous File Manager call in the main (blue)
+   task and returns to the task when the File Manager has set ioResult; the
+   main thread of the program need not run for it (the calls complete while
+   it computes). But the system is not done with the parameter block then:
+   it reads it again, through ioNamePtr, after the call has returned.
+   Measured on Mac OS 9.2.1 under QEMU (one processor) with test fmreread
+   (no C library calls: one task, 200 calls, its block and name in the
+   heap; ioNamePtr set to a bad address for 20 ms after each call returns;
+   a read in that window ends the program with an error of type 1):
+     read again:      PBHGetFInfoSync, PBGetCatInfoSync of a file by name,
+                      by index, and of a folder (index -1)
+     not read again:  PBHCreateSync, PBHDeleteSync (also of a missing file),
+                      PBHOpenSync, PBHSetFInfoSync, PBSetCatInfoSync,
+                      PBHRenameSync, PBDirCreateSync, PBHGetVInfoSync,
+                      PBGetFCBInfoSync, PBReadSync, PBHGetVolSync
+   (one run each). When: PBGetCatInfoSync's block was still read when the
+   bad address went in 1 ms or 10 ms after the return (PBHGetFInfoSync: 10
+   ms), or was held for only 1 ms, and when the main thread spun without
+   ever yielding (so it is not the main thread's own code that reads it);
+   not when it went in 100 ms after (50 calls). And never once the task's
+   next call has returned (below). Nothing is written late: blocks and
+   names compared with a copy taken at the return were the same at the next
+   call (probe fmlate, 948 calls a task, 1 to 4 tasks). The library's
+   blocks and names were on the task's stack or in a block freed after the
+   call, so the next lines of the task overwrote them, and the program died
+   (tests mpio, atkfile, mpfile N).
+
+   The cure: a task's block and name live in its own slots (struct
+   fm_ring), from malloc's pool, made at its first call and kept for the
+   task's life (they move with it to another thread record: worker_entry),
+   never on the stack and never freed. Each call takes the next slot, round
+   the ring: the caller's block is copied in, with its name (and, for
+   FMPB2, the second name), the call is made on the copy, and the block and
+   the name are copied back. With two slots, a slot is written again only
+   after the task's next call has returned, and by then the system has
+   finished with the old call (measured below with MAC_FM_POISON_PREV; the
+   same order the barrier call depends on). A ring is about 1.3 KB.
+
+   The barrier (MAC_FM_BARRIER, and always for a call FMPB cannot copy):
+   one more call, PBHGetVolSync with a block that is never changed and has
+   no name, after each call: when it returns the system is done with the
+   call before it. The block is the task's own (in its ring): one static
+   block that two tasks hand to the File Manager at the same time is queued
+   twice, and the program hangs (3 of 3 runs of atkfile with no gate). Only
+   a task without a ring (no memory for it) uses the static block, inside
+   the gate. With the slots the barrier is not needed (below), so it is not
+   the default; it costs one more File Manager call for each call.
+
+   The gate (MAC_FM_GATE): the tasks' calls one at a time, in the order
+   they came (a ticket lock on the futex). Not needed either, and not the
+   default. The first gate was a plain futex mutex, which one task could
+   take again and again while the others waited: in atkfile's case C the
+   main thread computed 15 rounds in 4 s instead of about 500 in 2 of 10
+   runs, and its monitor thread (case D) waited 9.6 s. The main thread's
+   own calls never take the gate: they go through the trap dispatcher as
+   they always did.
+
+   Measured with atkfile (P stripes of one file from 5 tasks, X no foreign
+   data, C and R create/write/read/rename/stat/list/remove from 4 tasks
+   while the main thread computes or waits, D 40 rounds of 4 tasks; every
+   case passing counts as a pass) and mpfile, os9, one run each:
+     slots, two a task (the default)       atkfile 10 of 10, mpfile 10 of 10
+       and a bad ioNamePtr in the slot of
+       the call before once a call returns atkfile 5 of 5
+       and the barrier                     atkfile 10 of 10, mpfile 3 of 3
+       and the gate                        atkfile 3 of 3
+     one slot a task                       atkfile 3 of 3
+     the caller's block and the barrier
+       with the gate (the scheme before)   atkfile 3 of 3
+     the caller's block, nothing else      atkfile: the program vanished in
+                                           case D, 2 of 2
+     slots, a bad ioNamePtr in the slot
+       as soon as the call returns         error of type 1, 2 of 2
+   So the system is done with a call once the task's next call has
+   returned, and two slots a task, used in turn, are enough: the slot of a
+   call is written again only after the call after it has returned. One
+   slot also passed, but there the slot is overwritten before that. */
+static volatile uint32_t fm_ticket, fm_turn;
 static WDPBRec fm_barrier;
 
-void __mac_fm_enter(void) {
-  uint32_t c = 0;
-  if (!__mac_mp || !task_self())
-    return;
-  if (__atomic_compare_exchange_n(&fm_gate, &c, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-    return;
-  if (c != 2)
-    c = __atomic_exchange_n(&fm_gate, 2, __ATOMIC_ACQUIRE);
-  while (c != 0) {
-    futex_wait(&fm_gate, 2, 0);
-    c = __atomic_exchange_n(&fm_gate, 2, __ATOMIC_ACQUIRE);
+/* The scheme, chosen once (mp.h); 0, the default, is: slots, two a task,
+   no barrier, no gate (measured above). */
+unsigned long __mac_fm_flags;
+
+#define FM_PB_MAX 128
+#define FM_RING_MAX 2
+#define FM_POISON ((StringPtr)0xDEAD0001UL)
+struct fm_slot {
+  union {
+    char b[FM_PB_MAX];
+    double align;
+  } pb;
+  unsigned char name[256];
+  unsigned char name2[256];
+};
+struct fm_ring {
+  unsigned next;
+  unsigned long calls;
+  WDPBRec barrier;
+  struct fm_slot slot[FM_RING_MAX];
+};
+
+#define NAME_AT offsetof(HParamBlockRec, ioParam.ioNamePtr)
+#define NAME2_AT offsetof(HParamBlockRec, ioParam.ioMisc)
+_Static_assert(offsetof(CInfoPBRec, hFileInfo.ioNamePtr) == NAME_AT &&
+                   offsetof(ParamBlockRec, ioParam.ioNamePtr) == NAME_AT &&
+                   offsetof(WDPBRec, ioNamePtr) == NAME_AT && offsetof(FCBPBRec, ioNamePtr) == NAME_AT &&
+                   offsetof(CMovePBRec, ioNamePtr) == NAME_AT && offsetof(CMovePBRec, ioNewName) == NAME2_AT,
+               "the parameter blocks name their item at the same place");
+_Static_assert(sizeof(HParamBlockRec) <= FM_PB_MAX && sizeof(CInfoPBRec) <= FM_PB_MAX &&
+                   sizeof(ParamBlockRec) <= FM_PB_MAX,
+               "a slot holds every parameter block the library uses");
+
+static void gate_enter(void) {
+  uint32_t me = __atomic_fetch_add(&fm_ticket, 1, __ATOMIC_ACQ_REL), t;
+  while ((t = __atomic_load_n(&fm_turn, __ATOMIC_ACQUIRE)) != me)
+    futex_wait(&fm_turn, t, 0);
+}
+
+static void gate_leave(void) {
+  __atomic_fetch_add(&fm_turn, 1, __ATOMIC_RELEASE);
+  futex_wake(&fm_turn, INT_MAX);
+}
+
+/* A task's call can fail with kMPInsufficientResourcesErr (-29298): the
+   system had no room to pass the call to the blue task. Measured with
+   atkdata (10 tasks: 8 appending small chunks, 2 path storms): 2 of 11
+   runs failed with it, 4 and 6 calls at once (open, fstat, read, write),
+   which the library reported as EIO. __mac_fm_pb waits and makes the call
+   again (the block copied in afresh): 8 times after MPYield, then 1 ms
+   apart, about 2 s in all before it gives up. With that, 16 of 16 runs
+   passed, every file read back right; 4 of them made 6 or 7 calls again.
+   __mac_fm_retries counts the calls made again (tests). */
+unsigned long __mac_fm_retries;
+#define FM_RETRY_MAX 2000
+
+static void fm_backoff(unsigned n) {
+  if (n < 8) {
+    MPYield();
+  } else {
+    AbsoluteTime when = AddDurationToAbsolute(duration_of(1000), UpTime());
+    MPDelayUntil(&when);
   }
+  __atomic_fetch_add(&__mac_fm_retries, 1, __ATOMIC_RELAXED);
+}
+
+static StringPtr *name_in(void *pb, size_t at) {
+  return (StringPtr *)((char *)pb + at);
+}
+
+/* The calling task's ring, made at its first call (NULL without memory). */
+static struct fm_ring *ring_of(struct mp_thread *t) {
+  if (!t->fm)
+    t->fm = calloc(1, sizeof *t->fm);
+  return t->fm;
+}
+
+short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2) {
+  struct mp_thread *t;
+  unsigned long fl = __mac_fm_flags;
+  struct fm_ring *r, *slots = NULL;
+  short err;
+  int barrier = (fl & MAC_FM_BARRIER) != 0, gate;
+  if (!__mac_mp || !(t = task_self()))
+    return fn(pb);
+  r = ring_of(t);
+  if (r && !(fl & MAC_FM_NO_SLOTS) && size <= FM_PB_MAX)
+    slots = r;
+  if (!slots && !(fl & MAC_FM_BARE))
+    barrier = 1; /* the caller's block: the barrier keeps it safe */
+  gate = (fl & MAC_FM_GATE) || (barrier && !r);
+  if (gate)
+    gate_enter();
+  if (slots) {
+    unsigned n = (fl >> MAC_FM_RING_SHIFT) & 0xF, k = r->next;
+    struct fm_slot *s = &r->slot[k];
+    StringPtr nm = *name_in(pb, NAME_AT), nm2 = name2 ? *name_in(pb, NAME2_AT) : NULL;
+    if (n == 0)
+      n = 2;
+    if (n > FM_RING_MAX)
+      n = FM_RING_MAX;
+    r->next = k + 1 >= n ? 0 : k + 1;
+    for (unsigned tries = 0;; tries++) {
+      memcpy(s->pb.b, pb, size);
+      if (nm) {
+        memcpy(s->name, nm, (size_t)nm[0] + 1);
+        *name_in(s->pb.b, NAME_AT) = s->name;
+      }
+      if (nm2) {
+        memcpy(s->name2, nm2, (size_t)nm2[0] + 1);
+        *name_in(s->pb.b, NAME2_AT) = s->name2;
+      }
+      err = fn(s->pb.b);
+      if (err != kMPInsufficientResourcesErr || tries >= FM_RETRY_MAX)
+        break;
+      fm_backoff(tries);
+    }
+    memcpy(pb, s->pb.b, size);
+    *name_in(pb, NAME_AT) = nm;
+    if (nm)
+      memcpy(nm, s->name, (size_t)s->name[0] + 1); /* the calls that give a name */
+    if (name2)
+      *name_in(pb, NAME2_AT) = nm2;
+    if (fl & MAC_FM_POISON_NOW)
+      *name_in(s->pb.b, NAME_AT) = FM_POISON;
+    if ((fl & MAC_FM_POISON_PREV) && r->calls > 0 && n > 1)
+      *name_in(r->slot[k == 0 ? n - 1 : k - 1].pb.b, NAME_AT) = FM_POISON;
+    r->calls++;
+  } else {
+    for (unsigned tries = 0;; tries++) {
+      err = fn(pb);
+      if (err != kMPInsufficientResourcesErr || tries >= FM_RETRY_MAX)
+        break;
+      fm_backoff(tries);
+    }
+  }
+  if (barrier)
+    PBHGetVolSync(r ? &r->barrier : &fm_barrier);
+  if (gate)
+    gate_leave();
+  return err;
+}
+
+/* FMSYNC's halves (mp.h): the gate, and the barrier before it is left. */
+void __mac_fm_enter(void) {
+  struct mp_thread *t;
+  if (!__mac_mp || !(t = task_self()))
+    return;
+  if ((__mac_fm_flags & MAC_FM_GATE) || !ring_of(t))
+    gate_enter();
 }
 
 short __mac_fm_leave(short err) {
-  if (__mac_mp && task_self()) {
-    PBHGetVolSync(&fm_barrier);
-    if (__atomic_exchange_n(&fm_gate, 0, __ATOMIC_RELEASE) == 2)
-      futex_wake(&fm_gate, 1);
+  struct mp_thread *t;
+  if (__mac_mp && (t = task_self())) {
+    struct fm_ring *r = t->fm;
+    PBHGetVolSync(r ? &r->barrier : &fm_barrier);
+    if ((__mac_fm_flags & MAC_FM_GATE) || !r)
+      gate_leave();
   }
   return err;
+}
+
+/* The calls the calling task made through its slots (tests). */
+unsigned long __mac_fm_task_calls(void) {
+  struct mp_thread *t = __mac_mp ? task_self() : NULL;
+  return t && t->fm ? t->fm->calls : 0;
 }
 
 unsigned long __mac_mp_self_sem(void) {
@@ -980,9 +1183,9 @@ static void io_init(void) {
   fm = (mpsc & (1L << 0)) && carbon_ok;
   dm = (mpsc & (1L << 1)) && carbon_ok;
   dt = dm && sysv >= 0x900;
-  /* Direct file calls only when the program asks (mp.h: they are not
-     reliable yet). */
-  __mac_mp_fm = fm && (bits & MAC_THREAD_CONFIG_DIRECT_FILES) && !(bits & MAC_THREAD_CONFIG_ROUTED_FILES);
+  /* The tasks make their own file calls unless the program routes them
+     (mp.h; the slots above make the calls safe). */
+  __mac_mp_fm = fm && !(bits & MAC_THREAD_CONFIG_ROUTED_FILES);
   __mac_mp_net = dm && dt && !(bits & MAC_THREAD_CONFIG_ROUTED_NET);
   if (fm && GetCurrentProcess(&our_psn) == noErr)
     can_wake = 1;
@@ -1243,6 +1446,8 @@ static OSStatus worker_entry(void *param) {
       p->size = t->size;
       p->lo = t->lo;
       p->hi = t->hi;
+      p->fm = t->fm; /* the slots stay with the task (p's is NULL: see __mac_fm_pb) */
+      t->fm = NULL;
       MPSetTaskStorageValue(tls_index, (TaskStorageValue)p);
       retarget_stack(t, p);
       __mac_ll_lock(&workers_lock);
