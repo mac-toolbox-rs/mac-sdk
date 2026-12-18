@@ -141,11 +141,64 @@ static void select_fine_clock(void) {
 #endif
 }
 
+/* Microseconds, as one number. */
+static unsigned long long read_microseconds(void) {
+  UnsignedWide w;
+  Microseconds(&w);
+  return ((unsigned long long)w.hi << 32) | w.lo;
+}
+
+/* Microseconds is not always right. On the Quadra 800 in QEMU (Mac OS 7.6.1)
+   about one reading in 100,000 to 500,000 is 83,334 microseconds ahead, and
+   the next is right again (test clocksoak, 2026-12-17: Instant went back,
+   thread::sleep(250 ms) came back after 185 ms). The ROM's Microseconds
+   (the trap at 0x94AA0 there) reads VIA1's timer 2 with interrupts off: when
+   the timer's interrupt flag (IFR bit 5) is set, the timer has run out and the
+   count is taken as $xxFF past it; otherwise the count is read low byte, high
+   byte until the high byte holds. 83,334 microseconds is one turn of the
+   16-bit timer (65,536 counts) in the trap's units, so one reading took the
+   flag as set while the counter had not yet wrapped (or the other way round):
+   on a real VIA the flag is set by the wrap itself, but QEMU's 6522 sets it
+   from a separate timer event whose time is rounded apart from the counter it
+   computes, so it is most likely QEMU's. Either way the library takes a
+   reading only when it is within SANE_STEP of the last one it gave, else
+   when two readings in a row agree within AGREE; and it never gives less
+   than it gave before. A loop that reads the clock pays one trap a call, as
+   before. */
+#define SANE_STEP 20000ULL
+#define AGREE 2000ULL
+static unsigned long long micro_last;
+static volatile char micro_busy;  /* an interrupt-time caller leaves micro_last alone */
+
+static unsigned long long checked_microseconds(void) {
+  unsigned long long v = read_microseconds(), b;
+  int i;
+  if (micro_busy)
+    return v;
+  micro_busy = 1;
+  if (v < micro_last || v - micro_last >= SANE_STEP) {
+    for (i = 0; i < 8; i++) {
+      b = read_microseconds();
+      if (b >= v && b - v < AGREE) {
+        v = b;
+        break;
+      }
+      v = b;
+    }
+  }
+  if (v < micro_last)
+    v = micro_last;
+  micro_last = v;
+  micro_busy = 0;
+  return v;
+}
+
 /* Gives the microseconds since the Mac started. The value never goes
    back. Its step is 1 microsecond with UpTime or Microseconds, and 1/60
-   second (16667 microseconds) on a Mac that has neither. */
+   second (16667 microseconds) on a Mac that has neither. UpTime (every
+   PowerPC with MP mode) is taken as it is: it is the processor's time base,
+   which steps alone and is read the same from every task. */
 unsigned long long __mac_microseconds(void) {
-  UnsignedWide w;
   if (fine_clock == FINE_UNKNOWN)
     select_fine_clock();
 #if TARGET_CPU_PPC
@@ -154,10 +207,8 @@ unsigned long long __mac_microseconds(void) {
     return (((unsigned long long)ns.hi << 32) | ns.lo) / 1000;
   }
 #endif
-  if (fine_clock == FINE_MICROSECONDS) {
-    Microseconds(&w);
-    return ((unsigned long long)w.hi << 32) | w.lo;
-  }
+  if (fine_clock == FINE_MICROSECONDS)
+    return checked_microseconds();
   return (unsigned long long)TickCount() * 50000 / 3;
 }
 
