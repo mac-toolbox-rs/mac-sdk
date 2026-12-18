@@ -153,6 +153,10 @@ void __mac_blue_call(void (*fn)(void *), void *arg);
    main task, so that the main thread goes on running the other requests while
    it waits. */
 void __mac_blue_call_wait(void (*fn)(void *), void *arg);
+/* How long, in microseconds, a task has been waiting for the main thread
+   to run its request (the oldest of the requests not yet done; 0: none).
+   socket.c's tasks back off while it is long (mp.c, "owed"). */
+unsigned long __mac_mp_main_owed_us(void);
 /* A request that does not come back (exit) calls this first. */
 void __mac_mp_leave_service(void);
 
