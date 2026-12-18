@@ -108,12 +108,10 @@ tested.
   for `mkdir`, `ENOTSUP`: `stat` of `.`, `fstat`, `futimens`,
   `fchmod`, `getcwd`, `opendir` and `rename` into another folder. The
   time zone is UTC there, because `ReadLocation` is not in that ROM.
-- `malloc` gives what `NewPtr` gives. That is a multiple of 2 on a Mac
-  Plus or 512K with System 2, 3 or 6.0.8 (about half of the blocks are
-  not a multiple of 4) and 16 on a Quadra 800 with Mac OS 7.6.1 and with
-  Mac OS 9.2.1, for 68k and PowerPC programs (PowerPC before Mac OS 9
-  was not measured). Every type of the 68k ABI has the alignment 2.
-  `aligned_alloc`, `posix_memalign` and `memalign` give more.
+- `malloc` gives blocks aligned to 8 bytes on every System (they come
+  from the C library's pool, not from `NewPtr`). Every type of the 68k
+  ABI has the alignment 2. `aligned_alloc`, `posix_memalign` and
+  `memalign` give more.
 
 ## Clocks
 

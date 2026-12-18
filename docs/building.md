@@ -206,12 +206,56 @@ links both archives before `libmacrt.a`, and starts the program at
   program sets `_console_toolbox` to 0 first because it has done that
   itself. When the program ends, the window stays until a key is
   pressed or it is clicked.
-- `malloc`, `calloc`, `realloc` and `free` over `NewPtr`, `SetPtrSize`
-  and `DisposePtr`, and `aligned_alloc`, `posix_memalign` and
-  `memalign`, which take a larger block when `NewPtr`'s is not aligned
-  enough. When the heap has no room for a block of 64 KB or more,
-  `malloc` takes it from temporary memory (`TempNewHandle`), on System 7
-  and later.
+- `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc`,
+  `posix_memalign` and `memalign` from a pool (`runtime/libc/pool.c`):
+  one block of the application heap, the heap's first, taken at
+  start-up and kept to the end. Blocks are 8-byte aligned. Past the
+  pool, `malloc` takes temporary memory (`TempNewHandle`, System 7 and
+  later; at most `overflow_max`, and only while enough is left for other
+  programs). Only without temporary memory (the Plus, System 6) does it
+  take chunks of the application heap: locked handles moved to the
+  heap's top, and only while the heap keeps the Toolbox's reserve.
+  Chunks go back when they are empty. A block of 64 KB or more that
+  would take the pool below its low-water mark gets a block of its own
+  outside the pool. An MP task cannot call the Memory Manager: when
+  neither the pool nor a chunk has room it gets `ENOMEM` at once (Rust:
+  an allocation failure), and the main thread adds a chunk at its next
+  wait or event-loop turn. To make that rare, the main thread keeps free
+  memory ahead of the tasks, in `pthread_create` before a thread starts
+  and at each wait: the low-water mark (an eighth of the pool, at least
+  64 KB), raised to 512 KB for each running MP thread plus 64 KB, or to
+  twice the largest block a task asked for in the last 3 seconds (at
+  most half of `overflow_max`), and one free block holds 256 KB or that
+  request. This headroom is temporary memory, held
+  while the threads run. A task whose allocations outrun a main thread
+  that does not wait still gets `ENOMEM`.
+
+  The plan (`<macmem.h>`, `struct __mac_memory_config`): the pool, the
+  least pool, the heap kept for the Toolbox, the threads made at
+  start-up and their stacks, the Thread Manager proxies (PowerPC MP)
+  and `overflow_max`. A program may define the structure (Rust:
+  `mac_toolbox_core::mac_memory!`); the SDK linkers resolve it with
+  `--pool`, `--pool-min`, `--toolbox`, `--threads`, `--thread-stack`,
+  `--proxies`, `--overflow-max` and `--mem-flags` (or `MAC_POOL`, ...),
+  write the numbers back into it, and compute the SIZE resource from
+  them (`macres.memory_plan`; `tools/link/memory-vectors.json` holds
+  its test vectors, `tools/link/check-memory-vectors.py` checks them).
+  At start-up the C library fits the plan into the partition it got.
+  When the partition is bigger than the plan needs, a program that
+  declared its plan gives half of the extra to the pool; an undeclared
+  one leaves it in the heap, for thread stacks and the Toolbox (on 68k
+  its pool is 16 KB when there is temporary memory and at most an eighth
+  of the heap when there is not). A new cooperative thread's stack
+  leaves the Toolbox reserve in the heap when the program declared its
+  plan; otherwise stacks take the heap until the Thread Manager has no
+  room, as before. A
+  program that declared its plan and got less than the least it needs
+  shows an alert that says how much memory to give it in the Finder's
+  Get Info window, and quits (`MEMC_NO_ALERT`: it shrinks the pool
+  instead). `tools/meminfo.py` shows a program's SIZE and plan, and
+  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT` writes
+  it to `stderr` at exit). `__mac_temp_alloc` and `__mac_temp_free` give
+  a locked block of temporary memory outside the pool.
 - `time`, `gettimeofday` and `ftime` from `GetDateTime`, in UTC: the first call
   reads the time zone set in the Map control panel (`ReadLocation`)
   and, unless the environment has been set, sets `TZ` to that offset,

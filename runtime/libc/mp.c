@@ -55,6 +55,7 @@
 #include <Processes.h>
 #include <macstack.h>
 #include "macos.h"
+#include <macmem.h>
 #include "mp.h"
 
 /* route.h renames write to the unrouted __mac_blue_write in this file; the
@@ -104,6 +105,9 @@ struct mp_thread {
   struct kv *values;             /* the key values, from malloc; nvalues long */
   unsigned nvalues;
   jmp_buf exit;                  /* pthread_exit */
+  volatile uint32_t has_job;     /* a worker: start and arg are set */
+  struct mp_thread *idle_next;   /* a worker: the idle or pending list */
+  struct mp_thread *volatile adopt; /* a deferred start this worker's task takes over */
 };
 
 static struct mp_thread main_rec;
@@ -169,14 +173,18 @@ static void enter_stack(struct mp_thread *t, char *lo, char *hi) {
   __mac_ll_unlock(&slots_lock);
 }
 
-static void leave_stack(struct mp_thread *t) {
+/* The calling task's slot names record to from now on (it had from). */
+static void retarget_stack(struct mp_thread *from, struct mp_thread *to) {
   int i;
   __mac_ll_lock(&slots_lock);
   for (i = 0; i < NSLOTS; i++)
-    if (slots[i].rec == t)
-      set_slot(&slots[i], NULL, NULL, NULL);
+    if (slots[i].rec == from) {
+      set_slot(&slots[i], slots[i].lo, slots[i].hi, to);
+      break;
+    }
   __mac_ll_unlock(&slots_lock);
 }
+
 
 /* The record of the slot whose range holds sp, from a consistent reading,
    or NULL. */
@@ -597,6 +605,24 @@ static int to_proxy(struct request *r) {
   return 1;
 }
 
+/* Makes an idle proxy ahead of need (start-up): it parks itself on the idle
+   list the first time the main thread yields. */
+static int make_proxy(void) {
+  struct proxy *px;
+  if (!__mac_have_thread_manager())
+    return 0;
+  px = calloc(1, sizeof *px);
+  if (!px)
+    return 0;
+  if (NewThread(kCooperativeThread, proxy_entry, px, PROXY_STACK, kCreateIfNeeded, NULL,
+                &px->id) != noErr) {
+    free(px);
+    return 0;
+  }
+  proxies_made++;
+  return 1;
+}
+
 /* The number of proxies made, for tests. */
 int __mac_mp_proxies(void) {
   return proxies_made;
@@ -667,6 +693,8 @@ static void poll_terminations(void) {
 
 /* ---- the main thread's wait ---- */
 
+static void workers_service(void);
+
 /* socket.c: makes spare TCP streams for the tasks when they are short
    (set when the .IPP driver is opened in MP mode). */
 void (*__mac_sock_idle)(void);
@@ -681,6 +709,8 @@ void __mac_mp_blue_poll(void) {
     poll_terminations();
     if (__mac_sock_idle)
       __mac_sock_idle();
+    __mac_pool_service();
+    workers_service();
   }
   now = TickCount();
   if (now != last) {
@@ -801,9 +831,21 @@ int __mac_mp_io_flags(void) {
   return __mac_mp_fm | __mac_mp_net << 1 | can_wake << 2;
 }
 
+/* What a task does to wake the main thread from WaitNextEvent when it
+   missed memory or queued a deferred thread start: nothing. WakeUpProcess
+   from a task does not come back until the main thread yields (one call
+   held a task 1.07 to 1.18 s while the main thread computed, fixer runs
+   os9-atk1-1, os9-atk1e-1), and calling it from a task of its own made
+   the allocating task's longest call 1.26 to 1.36 s against 0.07 to 0.63 s
+   without (os9-atk1one-F1/F2, os9-atk1oneNW-1..3). The main thread serves
+   the tasks at its next wait, or at its next event-loop turn (the
+   framework's loop sleeps one tick). */
+void __mac_mp_wake_main(void) {
+}
+
 void __mac_mp_init(void) {
   extern const struct __mac_stack *__mac_main_stack(void);
-  extern int __mac_mpheap_init(void);
+  extern int __mac_pool_mp_ok(void);
   main_stack = __mac_main_stack();
   if (__mac_thread_config_mode() != MAC_THREAD_CONFIG_AUTO)
     return;
@@ -826,7 +868,9 @@ void __mac_mp_init(void) {
     term_queue = 0;
     return;
   }
-  if (!__mac_mpheap_init())
+  /* malloc's pool (pool.c) is shared with the tasks: MP mode needs one of
+     64 KiB at least, and room in the heap for a task's stack. */
+  if (!__mac_pool_mp_ok())
     return;
   main_rec.state = RUNNING;
   __mac_time_init_mp();
@@ -862,73 +906,355 @@ static void run_destructors(struct mp_thread *t) {
   }
 }
 
-static void release(struct mp_thread *t) {
-  if (t->sem)
-    MPDeleteSemaphore(t->sem);
-  free(t->values);
-  free(t);
+/* ---- workers (pthread_create's tasks) ----
+   A thread of pthread_create runs on a worker: an MP task that, when its
+   thread ends, parks on its semaphore and waits for the next one, keeping
+   its stack. MPLibrary takes task stacks from the application heap and never
+   gives them back (measured), and creating a task from a task waits until the
+   main thread next waits (3 s while the main thread computed, 6 of 6
+   trials), so workers are made by the main thread: the plan's number at
+   start-up (__mac_workers_init; pool.c's plan left room for their stacks),
+   and more when the main thread creates a thread and none is idle. A thread
+   gets the idle worker with the smallest stack that is at least the size it
+   asked for.
+
+   A task that creates a thread when no idle worker fits gets a record at
+   once (a deferred start), and the caller never waits: the first worker
+   that goes idle with a stack big enough takes the job over (make_idle), or
+   the main thread makes a worker for it at its next wait (workers_service).
+   With MEMC_STRICT_THREADS, or when the main thread found no room for
+   another stack, the task gets EAGAIN instead.
+
+   The record is the thread's pthread_t; the task that runs it is not tied
+   to it. A worker that takes over a deferred start moves to that record
+   (its stack slot and task storage name the new one) and leaves its old
+   record on the free list, where the next deferred start finds it. A
+   record goes back on the idle list (with its task) when its thread is
+   joined or detached and has ended. Records are never freed (type-stable). */
+enum { IDLE = 3 };
+static struct mp_thread *idle_workers;
+static struct mp_thread *pending_workers;   /* deferred starts, oldest last */
+static struct mp_thread *free_records;      /* records without a task */
+static volatile long workers_lock;
+static volatile uint32_t workers_made, workers_busy;
+/* 0 when the main thread could not make a worker (no room for its stack). */
+int __mac_can_grow = 1;
+static unsigned long worker_stack_default = 65536;
+static unsigned long can_grow_retry;
+extern unsigned long __mac_pool_workers(void), __mac_pool_proxies(void);
+extern unsigned long __mac_pool_thread_stack(void), __mac_pool_toolbox_reserve(void);
+extern unsigned long __mac_pool_flags(void);
+extern void __mac_pool_note_workers(unsigned long made, unsigned long busy, int deferred);
+extern void __mac_pool_threads(unsigned long running, int grow);
+#define STACK_COST 4096UL
+
+/* The idle worker with the smallest stack of size bytes or more, taken off
+   the idle list, or NULL (under workers_lock). */
+static struct mp_thread *take_idle_locked(unsigned long size) {
+  struct mp_thread **l, **best = NULL;
+  for (l = &idle_workers; *l; l = &(*l)->idle_next)
+    if ((*l)->size >= size && (!best || (*l)->size < (*best)->size))
+      best = l;
+  if (best) {
+    struct mp_thread *t = *best;
+    *best = t->idle_next;
+    workers_busy++;
+    return t;
+  }
+  return NULL;
 }
 
-static OSStatus task_entry(void *param) {
+/* The oldest deferred start whose stack fits in size bytes, taken off the
+   pending list, or NULL (under workers_lock). */
+static struct mp_thread *take_pending_locked(unsigned long size) {
+  struct mp_thread **l, **found = NULL;
+  for (l = &pending_workers; *l; l = &(*l)->idle_next)
+    if ((*l)->size <= size)
+      found = l; /* the list is newest first: keep the last match */
+  if (found) {
+    struct mp_thread *p = *found;
+    *found = p->idle_next;
+    return p;
+  }
+  return NULL;
+}
+
+/* Gives worker t the deferred start p (its task moves to p's record). */
+static void hand_over(struct mp_thread *t, struct mp_thread *p) {
+  t->adopt = p;
+  __atomic_store_n(&t->has_job, 1, __ATOMIC_RELEASE);
+  MPSignalSemaphore(t->sem);
+}
+
+/* Worker t's thread was joined or ended detached: t takes a deferred start
+   that fits its stack, or goes on the idle list (any thread). */
+static void make_idle(struct mp_thread *t) {
+  struct mp_thread *p;
+  __atomic_store_n(&t->state, IDLE, __ATOMIC_RELEASE);
+  __mac_ll_lock(&workers_lock);
+  workers_busy--; /* p was counted busy when it was queued */
+  p = take_pending_locked(t->size);
+  if (!p) {
+    t->idle_next = idle_workers;
+    idle_workers = t;
+  }
+  __mac_ll_unlock(&workers_lock);
+  if (p)
+    hand_over(t, p);
+  else
+    __mac_pool_threads(workers_busy, 0); /* the main thread may give back headroom */
+}
+
+/* An idle worker with a stack of size bytes at least, or NULL. */
+static struct mp_thread *take_idle(unsigned long size) {
+  struct mp_thread *t;
+  __mac_ll_lock(&workers_lock);
+  t = take_idle_locked(size);
+  __mac_ll_unlock(&workers_lock);
+  if (t)
+    __mac_pool_note_workers(workers_made, workers_busy, 0);
+  return t;
+}
+
+static OSStatus worker_entry(void *param) {
   struct mp_thread *t = param;
   char *sp = stack_pointer();
   uint32_t s;
   MPSetTaskStorageValue(tls_index, (TaskStorageValue)t);
   t->hi = sp + 64;
   t->lo = t->size > LO_SLACK + TASK_RESERVE + 1024 ? sp - t->size + LO_SLACK : NULL;
-  /* the slot's range: inside the stack block (see slots) */
+  /* the slot's range: inside the stack block (see slots); a worker keeps it */
   enter_stack(t, sp - t->size + LO_SLACK, sp + 64);
-  if (setjmp(t->exit) == 0)
-    t->result = t->start(t->arg);
-  run_destructors(t);
-  free(t->values);
-  t->values = NULL;
-  t->nvalues = 0;
-  /* From here the task is told by MPLibrary: once the state says DONE the
-     joiner may free t, and another task may get the same address. */
-  leave_stack(t);
-  s = RUNNING;
-  if (__atomic_compare_exchange_n(&t->state, &s, DONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-    futex_wake(&t->state, INT_MAX); /* the joiner frees t */
-  } else {
-    /* detached: nobody will join */
-    MPSetTaskStorageValue(tls_index, 0);
-    release(t);
+  for (;;) {
+    while (!__atomic_load_n(&t->has_job, __ATOMIC_ACQUIRE))
+      MPWaitOnSemaphore(t->sem, kDurationForever); /* stale signals only cause another turn */
+    if (t->adopt) {
+      /* a deferred start: this task runs record p from now on */
+      struct mp_thread *p = t->adopt;
+      t->adopt = NULL;
+      __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
+      p->size = t->size;
+      p->lo = t->lo;
+      p->hi = t->hi;
+      MPSetTaskStorageValue(tls_index, (TaskStorageValue)p);
+      retarget_stack(t, p);
+      __mac_ll_lock(&workers_lock);
+      t->idle_next = free_records;
+      free_records = t;
+      __mac_ll_unlock(&workers_lock);
+      t = p;
+      continue; /* p's job is set (give_job) */
+    }
+    if (setjmp(t->exit) == 0)
+      t->result = t->start(t->arg);
+    run_destructors(t);
+    if (t->values)
+      memset(t->values, 0, t->nvalues * sizeof *t->values); /* the table stays */
+    t->err = 0;
+    __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
+    s = RUNNING;
+    if (__atomic_compare_exchange_n(&t->state, &s, DONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      futex_wake(&t->state, INT_MAX); /* the joiner makes the worker idle */
+    else
+      make_idle(t); /* detached: nobody will join */
+    __atomic_fetch_sub(&live, 1, __ATOMIC_ACQ_REL);
+    futex_wake(&live, INT_MAX);
   }
-  __atomic_fetch_sub(&live, 1, __ATOMIC_ACQ_REL);
-  futex_wake(&live, INT_MAX);
   return TASK_DONE;
 }
 
 /* The last MPCreateTask result, for tests. */
 long __mac_mp_create_status;
 
-int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
-                            void *(*start)(void *), void *arg) {
+/* A record for a thread with a stack of size bytes (any thread): one
+   without a task from the free list, or a new one. */
+static struct mp_thread *new_record(unsigned long size) {
   struct mp_thread *t;
-  MPTaskID id;
-  unsigned long size = attr && attr->__stacksize ? attr->__stacksize : DEFAULT_STACK;
-  if (size < MIN_STACK)
-    size = MIN_STACK;
-  t = calloc(1, sizeof *t);
-  if (!t)
-    return EAGAIN;
-  if (MPCreateSemaphore(1, 0, &t->sem) != noErr) {
-    free(t);
-    return EAGAIN;
+  __mac_ll_lock(&workers_lock);
+  t = free_records;
+  if (t)
+    free_records = t->idle_next;
+  __mac_ll_unlock(&workers_lock);
+  if (t) {
+    t->has_job = 0;
+    t->adopt = NULL;
+    t->lo = t->hi = NULL;
+    t->err = 0;
+  } else {
+    t = calloc(1, sizeof *t);
+    if (!t)
+      return NULL;
+    if (MPCreateSemaphore(1, 0, &t->sem) != noErr) {
+      free(t);
+      return NULL;
+    }
   }
+  t->size = size;
+  t->state = IDLE;
+  return t;
+}
+
+/* Puts back a record new_record gave that got no task. */
+static void drop_record(struct mp_thread *t) {
+  __mac_ll_lock(&workers_lock);
+  t->idle_next = free_records;
+  free_records = t;
+  __mac_ll_unlock(&workers_lock);
+}
+
+/* Makes t's task (main thread). */
+static int start_worker(struct mp_thread *t) {
+  MPTaskID id;
+  if ((__mac_mp_create_status = MPCreateTask(worker_entry, t, t->size, term_queue, t, 0, 0, &id)) != noErr)
+    return 0;
+  __atomic_fetch_add(&workers_made, 1, __ATOMIC_ACQ_REL);
+  return 1;
+}
+
+/* Room in the heap for another stack of size bytes, keeping the Toolbox's
+   reserve (main thread). */
+static int room_for_stack(unsigned long size) {
+  unsigned long mb = (unsigned long)MaxBlock();
+  return mb >= size + STACK_COST && mb - size - STACK_COST >= __mac_pool_toolbox_reserve();
+}
+
+static void give_job(struct mp_thread *t, void *(*start)(void *), void *arg, int detached) {
   t->start = start;
   t->arg = arg;
-  t->size = size;
-  t->state = attr && attr->__detach == PTHREAD_CREATE_DETACHED ? DETACHED : RUNNING;
-  *thread = (pthread_t)t;
+  t->result = NULL;
+  t->err = 0;
+  __atomic_store_n(&t->state, detached ? DETACHED : RUNNING, __ATOMIC_RELEASE);
   __atomic_fetch_add(&live, 1, __ATOMIC_ACQ_REL);
-  if ((__mac_mp_create_status = MPCreateTask(task_entry, t, size, term_queue, t, 0, 0, &id)) != noErr) {
-    __atomic_fetch_sub(&live, 1, __ATOMIC_ACQ_REL);
-    MPDeleteSemaphore(t->sem);
-    free(t);
-    return EAGAIN;
+  __atomic_store_n(&t->has_job, 1, __ATOMIC_RELEASE);
+}
+
+/* The main thread's part: gives the deferred starts to idle workers that
+   fit, else makes their tasks while the heap has room; retries a full heap
+   once a second. */
+static void workers_service(void) {
+  struct mp_thread *t, *w;
+  if (!__mac_can_grow && TickCount() - can_grow_retry >= 60) {
+    can_grow_retry = TickCount();
+    if (room_for_stack(worker_stack_default))
+      __mac_can_grow = 1;
   }
+  if (!__atomic_load_n(&pending_workers, __ATOMIC_ACQUIRE))
+    return;
+  for (;;) {
+    __mac_ll_lock(&workers_lock);
+    t = take_pending_locked(0xFFFFFFFFUL);
+    w = t ? take_idle_locked(t->size) : NULL;
+    if (w)
+      workers_busy--; /* t was counted busy when it was queued */
+    __mac_ll_unlock(&workers_lock);
+    if (!t)
+      break;
+    if (w) {
+      hand_over(w, t);
+      continue;
+    }
+    if (!room_for_stack(t->size) || !start_worker(t)) {
+      /* no room: it waits for a worker that goes idle, or for room */
+      __mac_ll_lock(&workers_lock);
+      t->idle_next = pending_workers;
+      pending_workers = t;
+      __mac_ll_unlock(&workers_lock);
+      __mac_can_grow = 0;
+      can_grow_retry = TickCount();
+      break;
+    }
+  }
+}
+
+/* The workers and proxies of the plan, made at start-up (exit.c). */
+void __mac_workers_init_mp(void) {
+  unsigned long n = __mac_pool_workers(), k, size = __mac_pool_thread_stack(), px;
+  if (size < MIN_STACK)
+    size = MIN_STACK;
+  worker_stack_default = size;
+  for (k = 0; k < n; k++) {
+    struct mp_thread *t = new_record(size);
+    if (!t || !start_worker(t)) {
+      if (t) {
+        MPDeleteSemaphore(t->sem);
+        free(t);
+      }
+      break;
+    }
+    __mac_ll_lock(&workers_lock);
+    t->idle_next = idle_workers;
+    idle_workers = t;
+    __mac_ll_unlock(&workers_lock);
+  }
+  for (px = __mac_pool_proxies(); px > 0; px--)
+    if (!make_proxy())
+      break;
+  __mac_pool_note_workers(workers_made, 0, 0);
+}
+
+int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                            void *(*start)(void *), void *arg) {
+  struct mp_thread *t, *w;
+  /* no size given: the plan's (pool.c), which the workers made at start-up have */
+  unsigned long size = attr && attr->__stacksize ? attr->__stacksize : worker_stack_default;
+  int detached = attr && attr->__detach == PTHREAD_CREATE_DETACHED;
+  if (size < MIN_STACK)
+    size = MIN_STACK;
+  /* pool.c keeps free memory for each running thread: on the main thread
+     it is added now, before the thread starts allocating */
+  __mac_pool_threads(workers_busy + 1, !task_self());
+  /* the idle worker with the smallest stack that is big enough */
+  t = take_idle(size);
+  if (t) {
+    give_job(t, start, arg, detached);
+    *thread = (pthread_t)t;
+    MPSignalSemaphore(t->sem);
+    return 0;
+  }
+  if (!task_self()) {
+    /* the main thread (or a proxy) makes a new worker itself */
+    if (!room_for_stack(size))
+      return EAGAIN;
+    if (!(t = new_record(size)))
+      return EAGAIN;
+    give_job(t, start, arg, detached);
+    if (!start_worker(t)) {
+      __atomic_fetch_sub(&live, 1, __ATOMIC_ACQ_REL);
+      __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
+      drop_record(t);
+      return EAGAIN;
+    }
+    __mac_ll_lock(&workers_lock);
+    workers_busy++;
+    __mac_ll_unlock(&workers_lock);
+    __mac_pool_note_workers(workers_made, workers_busy, 0);
+    *thread = (pthread_t)t;
+    return 0;
+  }
+  /* a task: a deferred start, unless the program asked for none or the heap
+     has no room for another stack */
+  if ((__mac_pool_flags() & 0x0004 /* MEMC_STRICT_THREADS */) || !__mac_can_grow)
+    return EAGAIN;
+  if (!(t = new_record(size)))
+    return EAGAIN;
+  give_job(t, start, arg, detached);
+  __mac_ll_lock(&workers_lock);
+  /* a worker may have gone idle since take_idle */
+  w = take_idle_locked(size);
+  if (!w) {
+    t->idle_next = pending_workers;
+    pending_workers = t;
+    workers_busy++;
+  }
+  __mac_ll_unlock(&workers_lock);
+  *thread = (pthread_t)t;
+  if (w) {
+    hand_over(w, t);
+    __mac_pool_note_workers(workers_made, workers_busy, 0);
+    return 0;
+  }
+  __mac_pool_note_workers(workers_made, workers_busy, 1);
+  __mac_mp_wake_main();
   return 0;
 }
 
@@ -941,7 +1267,7 @@ int __mac_mp_pthread_join(pthread_t thread, void **result) {
     return EINVAL;
   for (;;) {
     s = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
-    if (s == DETACHED)
+    if (s == DETACHED || s == IDLE)
       return EINVAL;
     if (s == DONE)
       break;
@@ -949,7 +1275,7 @@ int __mac_mp_pthread_join(pthread_t thread, void **result) {
   }
   if (result)
     *result = t->result;
-  release(t);
+  make_idle(t);
   return 0;
 }
 
@@ -961,7 +1287,7 @@ int __mac_mp_pthread_detach(pthread_t thread) {
   if (__atomic_compare_exchange_n(&t->state, &s, DETACHED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
     return 0;
   if (s == DONE) {
-    release(t);
+    make_idle(t);
     return 0;
   }
   return EINVAL;

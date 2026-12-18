@@ -39,7 +39,10 @@ II, for hfsutils' "hcopy -m".
 of the SIZE resource; --stack is the main thread's stack in bytes, which
 the C library's start-up sets (64 KiB without it); --stack-paint fills
 the stacks with a pattern for measuring them (see tools/link/codelink.py
-and runtime/libc/include/macstack.h).
+and runtime/libc/include/macstack.h). The C library's memory plan
+(runtime/libc/include/macmem.h) is set with MAC_POOL, MAC_POOL_MIN,
+MAC_TOOLBOX, MAC_THREADS, MAC_THREAD_STACK, MAC_PROXIES, MAC_OVERFLOW_MAX
+and MAC_MEM_FLAGS in the environment, which the linkers read.
 --type sets the file type, and --background-only makes a faceless
 background application. With --code-resource TYPE,ID (68k only), the
 output is a file with one code resource in place of an application:
@@ -225,8 +228,8 @@ def build(cpu, a, clang, tmp, large=False):
     objs += [os.path.join(libdir, n) for n in libs
              if os.path.exists(os.path.join(libdir, n))]
     out = os.path.join(tmp, f"{cpu}.bin") if a.cpu == "fat" else a.output
-    args = ["-o", out, "--name", a.name, "--size", str(a.size),
-            "--type", a.type] + \
+    args = ["-o", out, "--name", a.name, "--type", a.type] + \
+        (["--size", str(a.size)] if a.size is not None else []) + \
         (["--background-only"] if a.background_only else []) + \
         (["--min-size", str(a.min_size)] if a.min_size is not None else []) + \
         (["--stack", str(a.stack)] if a.stack != 0 else []) + \
@@ -271,8 +274,10 @@ def main():
     ap.add_argument("--cpu", choices=["fat", "68k", "ppc"], default="fat")
     ap.add_argument("--name")
     ap.add_argument("--creator", default="????")
-    ap.add_argument("--size", type=int, default=1024,
-                    help="memory partition in KiB")
+    ap.add_argument("--size", type=int, default=None,
+                    help="memory partition in KiB (default: the linker's, "
+                    "from the C library's memory plan: at least 1024 for "
+                    "68k and 2048 for PowerPC)")
     ap.add_argument("--min-size", type=int,
                     help="minimum memory partition in KiB (default --size)")
     ap.add_argument("--stack", type=int, default=0,

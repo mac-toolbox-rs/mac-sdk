@@ -21,6 +21,13 @@
 int main(int argc, char **argv);
 void __crt_main(void);
 void __libc_init_array(void);
+void __mac_mem_plan(void);
+void __mac_pool_init(void);
+void __mac_workers_init(void);
+void __mac_pool_oom_note(void);
+void __mac_pool_report(void);
+unsigned long __mac_pool_flags(void);
+extern int __mac_pool_failed;
 
 void __crt_main(void) {
   static char name[32];
@@ -28,9 +35,12 @@ void __crt_main(void) {
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
+  __mac_mem_plan();             /* the pool's size, or the alert (pool.c) */
+  __mac_pool_init();            /* the pool: the heap's first block (pool.c) */
 #if defined(__powerpc__)
   __mac_mp_init();              /* the thread mode, before the first malloc (mp.c) */
 #endif
+  __mac_workers_init();         /* the plan's threads, above the pool (thread.c, mp.c) */
   app = LMGetCurApName();
   n = app[0] > 31 ? 31 : app[0];
   for (i = 0; i < n; i++)
@@ -89,6 +99,21 @@ void _exit(int status) {
     f();
   }
 #endif
+  /* After an allocation the pool could not meet, an abnormal end says how
+     big the pool was (Rust's "memory allocation of N bytes failed" comes
+     before it). */
+  if (status != 0 && __mac_pool_failed) {
+    __mac_pool_failed = 0;
+    __mac_pool_oom_note();
+  }
+  /* MEMC_REPORT: the pool's use, while the console is still open */
+  if (__mac_pool_flags() & 0x0010) {
+    static int reported;
+    if (!reported) {
+      reported = 1;
+      __mac_pool_report();
+    }
+  }
   *EXIT_STATUS_AT = status;
   __mac_console_close();
   ExitToShell();
