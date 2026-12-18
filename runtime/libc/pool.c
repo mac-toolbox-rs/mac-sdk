@@ -1569,8 +1569,15 @@ void __mac_mem_plan(void) {
   }
   pool &= ~7UL;
   plan_pool = pool;
-  plan_workers = workers;
-  plan_proxies = proxies;
+  /* The room above counts the plan's threads and proxies, but they are
+     made at start-up only when the program gave their number (the linker
+     sets MEMC_THREADS_SET, MEMC_PROXIES_SET). Otherwise they are made when
+     first needed, and a program that never makes a thread keeps their room
+     for the Toolbox: made at start-up, the default 4 workers and 2 proxies
+     took 372 KB of a 2048 K partition's heap, and a 640x480 32-bit GWorld
+     no longer fit (regressions2 runs C-tbrustt, CB-tbrustt). */
+  plan_workers = (flags & MEMC_THREADS_SET) ? workers : 0;
+  plan_proxies = (flags & MEMC_PROXIES_SET) ? proxies : 0;
   plan_stack = stack;
   toolbox_reserve = toolbox;
   info.toolbox = toolbox;

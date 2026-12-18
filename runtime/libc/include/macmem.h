@@ -43,6 +43,8 @@ extern "C" {
 #define MEMC_STRICT_THREADS 0x0004 /* no threads beyond the pre-made ones: EAGAIN */
 #define MEMC_NO_ALERT 0x0008       /* no alert when the partition is too small */
 #define MEMC_REPORT 0x0010         /* print __mac_memory_info at exit */
+#define MEMC_THREADS_SET 0x0020    /* threads was given (written by the linker): pre-make them */
+#define MEMC_PROXIES_SET 0x0040    /* proxies was given (written by the linker): pre-make them */
 #define MEMC_DECLARED 0x4000       /* the program or the link declared sizes */
 #define MEMC_LINKED 0x8000         /* the linker resolved every field */
 

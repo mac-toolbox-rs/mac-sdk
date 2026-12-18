@@ -102,6 +102,11 @@ MEM_FORMAT = ">IHHIIIHHIIII8x"
 MEM_BYTES = 48
 MEMC_FLAGS = {"pool-fixed": 0x0001, "no-overflow": 0x0002,
               "strict-threads": 0x0004, "no-alert": 0x0008, "report": 0x0010}
+# Written by the linker, not given: threads (proxies) was declared, so the
+# C library makes them at start-up. Without it they are made when first
+# needed, and the plan's count only reserves their room in the SIZE.
+MEMC_THREADS_SET = 0x0020
+MEMC_PROXIES_SET = 0x0040
 MEMC_DECLARED = 0x4000
 MEMC_LINKED = 0x8000
 MEMC_AUTO = 0xFFFF
@@ -200,7 +205,8 @@ def memory_plan(cpu, config, options, env, image_bytes, stack, has_threads,
     then the defaults."""
     d = MEM_DEFAULTS[cpu]
     cfg = config or {}
-    flags = cfg.get("flags", 0) & ~MEMC_LINKED
+    flags = cfg.get("flags", 0) & ~(MEMC_LINKED | MEMC_THREADS_SET |
+                                    MEMC_PROXIES_SET)
     declared = bool(flags & MEMC_DECLARED)
     got = {}
     for field, _opt, var, unit in MEM_OPTIONS:
@@ -234,11 +240,16 @@ def memory_plan(cpu, config, options, env, image_bytes, stack, has_threads,
     toolbox = pick("toolbox", d["toolbox"])
     thread_stack = pick("thread_stack", THREAD_STACK)
     threads = pick("threads", d["threads"] if has_threads else 0, MEMC_AUTO)
+    if "threads" in got or cfg.get("threads", MEMC_AUTO) != MEMC_AUTO:
+        flags |= MEMC_THREADS_SET
     if threads > 0xFFFE:
         return {"error": f"--threads {threads}: at most 65534"}
     proxies = pick("proxies", d["proxies"] if threads else 0, MEMC_AUTO)
+    if "proxies" in got or cfg.get("proxies", MEMC_AUTO) != MEMC_AUTO:
+        flags |= MEMC_PROXIES_SET
     if cpu == "68k":
         proxies = 0
+        flags &= ~MEMC_PROXIES_SET
     if proxies > 0xFFFE:
         return {"error": f"--proxies {proxies}: at most 65534"}
     pool_min = pick("pool_min", 0)

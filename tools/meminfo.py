@@ -24,6 +24,8 @@ import macres  # noqa: E402
 FLAG_NAMES = dict((v, k) for k, v in macres.MEMC_FLAGS.items())
 FLAG_NAMES[macres.MEMC_DECLARED] = "declared"
 FLAG_NAMES[macres.MEMC_LINKED] = "linked"
+FLAG_NAMES[macres.MEMC_THREADS_SET] = "threads-set"
+FLAG_NAMES[macres.MEMC_PROXIES_SET] = "proxies-set"
 
 
 def find_configs(blobs):

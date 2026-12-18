@@ -183,9 +183,9 @@ static void run_destructors(struct __mac_thread *t) {
    keeping its stack (and record and key table). A thread that ends no longer
    gives its stack back to the heap, where it left a hole below any
    nonrelocatable block allocated after it (64 KB on a Quadra 800, up to 312
-   KB under Mac OS 9, measured). The plan's number (pool.c) is made at start-up
-   (__mac_workers_init), the first blocks after the pool; more are made when
-   none is idle. A thread gets the idle worker with the smallest stack that
+   KB under Mac OS 9, measured). The number the program declared
+   (MEMC_THREADS_SET, pool.c) is made at start-up (__mac_workers_init), the
+   first blocks after the pool; the others are made when none is idle. A thread gets the idle worker with the smallest stack that
    is at least the size it asked for. When none fits and the heap has no
    room for a new stack, idle workers are disposed of (the Thread Manager
    gives their stacks back) until it has. Records stay in the list "threads"
@@ -434,8 +434,9 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   return 0;
 }
 
-/* The plan's workers (pool.c), made at start-up by __crt_main (exit.c),
-   right after the pool. In MP mode they are MP tasks (mp.c). */
+/* The workers the program declared (pool.c), made at start-up by
+   __crt_main (exit.c), right after the pool. In MP mode they are MP tasks
+   (mp.c). */
 void __mac_workers_init(void) {
   unsigned long n, k;
 #if defined(__powerpc__)
