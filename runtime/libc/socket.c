@@ -194,7 +194,30 @@ static unsigned long long now_us(void) { return __mac_microseconds(); }
 #if defined(__powerpc__)
 static volatile long net_exiting;
 static volatile long net_busy;
+/* Back-off: a task that starts a driver call while another task's request
+   has waited for the main thread more than OWED_US first sleeps BACKOFF_MS,
+   up to BACKOFF_N times while that lasts, so that the main thread, starved
+   by the driver's completions (mp.c, "owed"), gets time to run it. gxexit
+   hung before its exit in 4 of 10 runs without it (with the asynchronous
+   spares; 2 of 2 on the library before them), 0 of 6 with an unbounded
+   back-off (runs T-1..6) and 0 of 11 with this one (G4-1..10, G4-x). Bounded,
+   so that a main thread that computes (and owes a request meanwhile) slows
+   the tasks' network calls by at most BACKOFF_N * BACKOFF_MS each, and does
+   not stop them. */
+#define OWED_US 20000
+#define BACKOFF_MS 5
+#define BACKOFF_N 4
+unsigned long __mac_sock_backoffs;
 static int net_enter(void) {
+  if (__mac_mp_on_task()) {
+    int n;
+    for (n = 0; n < BACKOFF_N && __mac_mp_main_owed_us() > OWED_US &&
+                !__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST); n++) {
+      AbsoluteTime when = AddDurationToAbsolute(BACKOFF_MS, UpTime());
+      __mac_sock_backoffs++;
+      MPDelayUntil(&when);
+    }
+  }
   __atomic_fetch_add(&net_busy, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST)) {
     __atomic_fetch_sub(&net_busy, 1, __ATOMIC_SEQ_CST);
@@ -232,13 +255,15 @@ static short ipp;  /* its reference number, 0 before it is opened */
 
    The main thread makes the spares asynchronously: each slot has its own
    parameter block; sock_idle starts a TCPCreate in every empty slot and, at
-   a later wait, takes the ones that have ended. It never waits for one. A
-   synchronous TCPCreate (PBControlSync) on the main thread could hang for
-   good while tasks made and released streams at interrupt time: gxexit
-   hung in 4 of 4 runs on the library before this change, the main thread
-   inside PBControlSync(TCPCreate) from its first refill until the end of
-   the run (75 s; trace in the dbg copy, runs G-dbg-1, G-dbg-2), and with it
-   every request of the tasks, the exit's among them. */
+   a later wait, takes the ones that have ended. It never waits for one: a
+   synchronous TCPCreate could keep the main thread for a minute or more
+   while tasks made and released streams without a pause (gxexit: inside
+   PBControlSync(TCPCreate) from its first refill to the end of the run, 75
+   s; dbg copy, runs G-dbg-1, G-dbg-2). The cause was not the call but the
+   main task starved by the driver's completions (mp.c, "owed"): it stopped
+   just as well in EventAvail or in a proxy's File Manager call once the
+   create was asynchronous (runs K-1, Q-1, R-1), until the tasks backed off
+   (net_enter). */
 #define SPARE 4              /* spares the main thread keeps ready */
 #define PREWARM 16           /* streams made and released at the opening */
 #define PREWARM_BUFFER 4096

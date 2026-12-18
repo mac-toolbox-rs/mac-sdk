@@ -509,6 +509,28 @@ static volatile long req_lock;
 static struct request *req_head, **req_tail = &req_head;
 static int servicing;
 
+/* Owed: the number of tasks in blue_call, and since when there has been at
+   least one (now_us; an approximation of the oldest request's age, kept
+   without a lock: it is only a hint). The main (blue) task can be starved:
+   under Mac OS 9 the completions and deferred tasks of the network driver
+   run in it, ahead of the program, and tasks that start driver calls as
+   fast as they end (gxexit: connections made and dropped without a pause,
+   about 300 a second) can leave it no time at all. Its code then stops
+   wherever it is (in EventAvail, in a File Manager call of a proxy, in a
+   TCPCreate: dbg copy, runs J-1, K-1, Q-1, R-1), for a minute or for good,
+   and the requests wait with it: the exit's among them. socket.c's tasks
+   back off while a request has waited long (net_enter). */
+static volatile long owed;
+static volatile unsigned long long owed_since;
+
+unsigned long __mac_mp_main_owed_us(void) {
+  unsigned long long since = owed_since, now;
+  if (!__atomic_load_n(&owed, __ATOMIC_ACQUIRE) || !since)
+    return 0;
+  now = now_us();
+  return now > since ? (unsigned long)(now - since) : 0;
+}
+
 static void blue_call(void (*fn)(void *), void *arg, int wait) {
   struct mp_thread *t = task_self();
   struct request r;
@@ -522,6 +544,8 @@ static void blue_call(void (*fn)(void *), void *arg, int wait) {
   r.wait = wait;
   r.done = 0;
   r.next = NULL;
+  if (__atomic_fetch_add(&owed, 1, __ATOMIC_ACQ_REL) == 0)
+    owed_since = now_us();
   __mac_ll_lock(&req_lock);
   *req_tail = &r;
   req_tail = &r.next;
@@ -532,6 +556,8 @@ static void blue_call(void (*fn)(void *), void *arg, int wait) {
     WakeUpProcess(&our_psn);
   while (!__atomic_load_n(&r.done, __ATOMIC_ACQUIRE))
     futex_wait(&r.done, 0, 0);
+  if (__atomic_fetch_sub(&owed, 1, __ATOMIC_ACQ_REL) == 1)
+    owed_since = 0;
   t->err = r.err;
 }
 
