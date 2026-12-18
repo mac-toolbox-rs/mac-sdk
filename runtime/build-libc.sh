@@ -30,12 +30,12 @@ trap 'rm -rf "$work"' EXIT
 
 for cpu in m68k ppc; do
   case $cpu in
-    m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', "
+    # picolibc's exit is renamed __picolibc_exit on both CPUs: the Mac layer's
+    # exit (exit.c) runs it on the main thread whichever thread calls exit.
+    m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', '-Dexit=__picolibc_exit', "
       mflags="-mcmodel=large"; errno="-Dnewlib-global-errno=true"; route="" ;;
     # PowerPC: errno is a function (mp.c), one errno per MP task, and the Mac
     # layer's POSIX entry points are routed to the main thread (route.h, route.c).
-    # picolibc's exit is renamed __picolibc_exit: the Mac layer's exit (exit.c)
-    # runs it on the main thread when an MP task calls exit.
     ppc) target=powerpc-apple-macos9; family=powerpc; cpuname=ppc; flags="'-Dexit=__picolibc_exit', "; mflags=""
       errno="-Dnewlib-global-errno=false -Derrno-function=__mac_errno_location"
       route="-include $here/libc/route.h" ;;

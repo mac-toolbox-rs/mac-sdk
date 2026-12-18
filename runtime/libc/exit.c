@@ -44,35 +44,95 @@ void __crt_main(void) {
   exit(main(1, argv));
 }
 
+/* exit runs the exit hooks (the atexit functions, the static destructors,
+   among them the program's and mac-toolbox-rs's at_exit hooks, the stdio
+   flush) and then _exit's (the sockets' __mac_exit_sockets, the console),
+   all on the main thread, whichever thread calls it: hooks may call the
+   Toolbox, which only the main thread may. picolibc's exit is renamed
+   __picolibc_exit (build-libc.sh), so that this exit comes first.
+
+   - MP mode: an MP task's exit is a request (__mac_blue_call) that the main
+     thread runs at its next wait in the library: a lock, a join, a sleep,
+     sched_yield, I/O, a socket's wait. A main thread asleep in
+     WaitNextEvent is woken (WakeUpProcess, mp.c); an event loop that yields
+     to the threads on each pass, as mac-toolbox-rs's do, then runs it.
+   - Cooperative threads (thread.c, __mac_exit_thread): the thread marks the
+     exit pending, stops itself and hands the processor to the main thread,
+     which runs the exit when its wait in the library (the Thread Manager
+     yield where it gave the processor away) comes back.
+   - A main thread that computes without calling the library, or that waits
+     outside it (its own WaitNextEvent loop that never yields), runs the exit
+     at its next such call, or when it calls exit itself (returning from
+     main): the first exit asked for wins, with its status. In MP mode that
+     is every call the task's exit waits behind (a modal dialog; not a read
+     of the console window, whose wait for a key serves the tasks' requests
+     as the library's other waits do, so the exit runs there, also a task's
+     exit asked for during the read). With cooperative threads it happens only
+     when the main thread gave the processor away outside the library (its
+     own YieldToAnyThread): a thread runs only while the main thread waits,
+     so a main thread in a loop that never yields lets no thread reach exit.
+   - A second exit (another thread, or a hook calling exit) does nothing more:
+     a thread stays stopped until the program is gone; exit on the main
+     thread during the exit goes to _exit with the first status.
+   _exit and abort end the program at once on the calling thread, as before
+   (from an MP task _exit is still made by the main thread). */
+void __picolibc_exit(int status) __attribute__((__noreturn__));
+
+/* cooperative mode (thread.c sets it with the first thread): called by exit;
+   on a thread other than the main one it does not come back, on the main
+   thread it gives the status of the exit to make (a pending one's). */
+int (*__mac_exit_thread)(int status);
+
+static int exit_started;
+static int exit_status;
+
+/* The status of the exit in progress, or -1 before exit (for tests and
+   hooks). */
+int __mac_exiting(void) {
+  return exit_started ? exit_status : -1;
+}
+
+/* The main thread's exit. */
+static void __attribute__((__noreturn__)) exit_on_main(int status) {
+  if (exit_started)
+    _exit(exit_status);       /* exit again from a hook */
+  exit_started = 1;
+  exit_status = status;
+  __picolibc_exit(status);
+}
+
 #if defined(__powerpc__)
 void (*__mac_exit_sockets)(void);
 
-/* exit and _exit asked for by an MP task run on the main thread: the atexit
-   functions, the static destructors and the stdio flush then run there, not
-   concurrently with it (picolibc's stdio has no locks), and so does
-   ExitToShell. picolibc's PowerPC build names its exit __picolibc_exit
-   (build-libc.sh), so that this exit comes first. */
-void __picolibc_exit(int status) __attribute__((__noreturn__));
-
 static void exit_thunk(void *arg) {
   __mac_mp_leave_service();
-  __picolibc_exit(*(int *)arg);
+  if (exit_started)
+    return;                   /* another exit is under way: the task stays stopped */
+  exit_on_main(*(int *)arg);
 }
 
 static void _exit_thunk(void *arg) {
   __mac_mp_leave_service();
   _exit(*(int *)arg);
 }
+#endif
 
 void exit(int status) {
+#if defined(__powerpc__)
   if (__mac_mp_on_task()) {
-    __mac_blue_call(exit_thunk, &status); /* does not come back */
-    for (;;)
+    __mac_blue_call(exit_thunk, &status); /* comes back only if another exit runs */
+    for (;;)  /* spins, as before */
       ;
   }
-  __picolibc_exit(status);
-}
+  /* The main thread: a task's exit asked for before this one goes first. */
+  if (__mac_mp && !exit_started)
+    __mac_mp_blue_poll();
 #endif
+  /* Cooperative threads: a thread other than the main one stops here. */
+  if (__mac_exit_thread)
+    status = __mac_exit_thread(status);
+  exit_on_main(status);
+}
 
 void _exit(int status) {
 #if defined(__powerpc__)

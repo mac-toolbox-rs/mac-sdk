@@ -109,9 +109,15 @@ static int have_manager(void) {
   return manager > 0;
 }
 
+/* exit on a thread (exit.c): 1 once a thread other than the main one has
+   called exit, with its status; 2 once the main thread has begun the exit. */
+static volatile int exit_asked;
+static int exit_asked_status;
+
 /* Gives the processor to the next ready thread, and keeps errno. Checks
    the current stack first (stack.c), and makes it current again when this
-   thread runs again. */
+   thread runs again. On the main thread, a thread's exit that is pending
+   runs here (exit.c). */
 static void yield(void) {
   int saved = errno;
   struct __mac_stack *mine = __mac_stack_current;
@@ -124,6 +130,28 @@ static void yield(void) {
     YieldToAnyThread();
   __mac_stack_current = mine;
   errno = saved;
+  if (exit_asked == 1 && pthread_self() == &main_thread)
+    exit(exit_asked_status);
+}
+
+/* exit.c's __mac_exit_thread: exit on a thread that pthread_create made
+   marks the exit pending (the first status wins) and stops the thread for
+   good, naming the main thread to run next; the main thread runs the exit
+   when its yield comes back. On the main thread: gives the status to exit
+   with. */
+static int exit_thread(int status) {
+  if (pthread_self() != &main_thread) {
+    if (!exit_asked) {
+      exit_asked_status = status;
+      exit_asked = 1;
+    }
+    for (;;)
+      SetThreadState(kCurrentThreadID, kStoppedThreadState, kApplicationThreadID);
+  }
+  if (exit_asked == 1)
+    status = exit_asked_status;
+  exit_asked = 2;
+  return status;
 }
 
 /* Tells if the time abstime (CLOCK_REALTIME) has passed. */
@@ -388,6 +416,10 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     }
   }
   t->idle = 0;
+  {
+    extern int (*__mac_exit_thread)(int);
+    __mac_exit_thread = exit_thread;
+  }
   t->start = start;
   t->arg = arg;
   t->result = NULL;
