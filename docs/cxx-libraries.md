@@ -135,9 +135,9 @@ layer. picolibc comes from newlib.
 The compilers for the classic Mac OS define the macro `Macintosh`. The
 patch removes this macro in `<text_encoding>`, where `Macintosh` is the
 name of an encoding. The patch also removes the lock of the 68k atomic
-operations (`config/cpu/m68k/atomicity.h`): the threads are cooperative,
-so a plain read, change and write is atomic between them, and clang's
-assembler does not accept GCC's `jbne`.
+operations (`config/cpu/m68k/atomicity.h`): on 68k the threads are
+cooperative, so a plain read, change and write is atomic between them,
+and clang's assembler does not accept GCC's `jbne`.
 
 ### Limits of libstdc++
 

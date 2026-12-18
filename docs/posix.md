@@ -38,7 +38,7 @@ have the function. A program can find the failure and continue.
 | `getgroups` | No other groups (0). |
 | `getsid` | The program is the only process of its session. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
-| `sysconf` | One processor (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
+| `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
 | `flock` | It always succeeds: no other program uses the lock. |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
@@ -79,6 +79,36 @@ of a listing reads the names of all the items into memory, and the later
 ones give them from there. A program can remove each item while it lists
 the folder, as `std::filesystem::remove_all` does. `rewinddir` reads the
 folder again.
+
+## Calls from preemptive threads
+
+With preemptive threads (PowerPC MP mode, see [Threads](threads.md)) a
+thread is an MP task, which may not call the Toolbox or the Memory
+Manager. The functions above work the same from any thread:
+
+- A thread makes its own file calls (`open` of a file, `read`, `write`,
+  `lseek`, `pread`, `pwrite`, `fsync`, `close`, `stat`, `fstat`,
+  `unlink`, `rename`, `mkdir`, `rmdir`, the directory calls, `getcwd`,
+  `realpath`, `access`, `chmod`, `fchmod`, `chown`, `fchown`, `flock`,
+  `futimens`, `mkdtemp` and the others on paths and file descriptors)
+  where Gestalt says that the File Manager is MP-safe (Mac OS 9). They
+  run while the main thread computes. The C library copies each call's
+  parameter block and names into memory of the thread's own, because the
+  system reads them again after the call has returned.
+- A thread makes its own `AF_INET` socket calls where the Device
+  Manager and deferred tasks are MP-safe (Mac OS 9), and its own `poll`
+  and `select` when every descriptor is a file or such a socket.
+- The main thread makes the other calls for the thread, at its next wait
+  in the library or in `WaitNextEvent` or `GetNextEvent`: `chdir` (it
+  sets the program's current folder), `fcntl`, `dup2`, `ioctl`, pipes,
+  FIFOs and `AF_UNIX` sockets, `mmap` and the other mapping calls,
+  `shm_open`, `uname`, `gethostname`, the console, the resolver
+  (`getaddrinfo`, `gethostbyname`), `exit`, and every file call where
+  the File Manager is not MP-safe. A call that may wait (a pipe, a socket, the console)
+  is made by a Thread Manager thread of the main thread, so the main
+  thread goes on.
+- Standard File, the Resource Manager, the Alias Manager and the other
+  Toolbox calls are not MP-safe: call them on the main thread.
 
 ## Old Systems
 

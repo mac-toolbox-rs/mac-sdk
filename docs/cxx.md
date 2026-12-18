@@ -11,7 +11,7 @@ also use a C++ standard library. The SDK has two libraries:
 | GCC's libstdc++ 15.2 | the clang default (`-std=gnu++17`) | No | `runtime/build-libstdcxx.sh` |
 
 Both libraries use LLVM's unwinder (`libunwind.a`) for exceptions, and
-the C library's cooperative threads for `std::thread`.
+the C library's POSIX threads for `std::thread`.
 
 The details are in these files:
 
@@ -131,10 +131,13 @@ On 68k, programs with more than 32 KB of code use 32-bit addresses
 
 ## Limits
 
-- Threads are cooperative (see [Threads](threads.md)). `std::thread`,
-  `std::mutex`, `std::condition_variable`, `std::call_once`,
-  `std::async` and `std::this_thread::sleep_for` work. A thread runs
-  until it waits, locks a locked mutex, sleeps or calls
+- `std::thread`, `std::mutex`, `std::condition_variable`,
+  `std::call_once`, `std::async` and `std::this_thread::sleep_for` work.
+  They use the C library's threads (see [Threads](threads.md)). On a
+  PowerPC Mac with Mac OS 8.6 or later the threads are preemptive:
+  protect the data that threads share, and call the Toolbox on the main
+  thread only. On 68k and on older Systems they are cooperative: a
+  thread runs until it waits, locks a locked mutex, sleeps or calls
   `std::this_thread::yield`. `thread_local` variables use emulated TLS.
 - `std::random_device` uses `arc4random`, which gets its key from
   `getentropy` (see [Random bytes](posix.md#random-bytes)).
