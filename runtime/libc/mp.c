@@ -53,6 +53,8 @@
 #include <DriverServices.h>
 #include <Threads.h>
 #include <Processes.h>
+#include <MixedMode.h>
+#include <OSUtils.h>
 #include <macstack.h>
 #include "macos.h"
 #include <macmem.h>
@@ -727,6 +729,7 @@ static void poll_terminations(void) {
 /* ---- the main thread's wait ---- */
 
 static void workers_service(void);
+static int in_poll; /* the main thread's own EventAvail (__mac_mp_blue_poll) */
 
 /* socket.c: makes spare TCP streams for the tasks when they are short
    (set when the .IPP driver is opened in MP mode). */
@@ -752,12 +755,100 @@ void __mac_mp_blue_poll(void) {
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
+      in_poll = 1;
       EventAvail(0, &ev);
+      in_poll = 0;
       errno = saved;
     }
   }
   __mac_blue_yield(); /* the proxies, and the main thread from a proxy */
   MPYield();
+}
+
+/* ---- the main thread's service inside the program's event calls ----
+   The main thread serves the tasks at its waits inside the library. A
+   program that waits only in the Toolbox (an event loop of WaitNextEvent
+   alone, ModalDialog, an alert, Standard File) would leave them waiting
+   until it next called the library: a routed file call made 0.5 s into
+   4 s of WaitNextEvent, ModalDialog or CustomGetFile returned 3.5 s
+   later, after the program's next library wait, and a deferred thread
+   start the same (w-heap runs H0-modal-1, H3-modal-4). So in MP mode the
+   library patches GetNextEvent and WaitNextEvent, the event calls the
+   Toolbox's modal loops make (EventAvail is left alone: a loop that only
+   polls it must not see memory move): the patch serves the tasks
+   (requests, memory waiters, deferred starts, ended tasks, and a turn for
+   the proxies that are busy), then makes the call, then serves again (a
+   task's WakeUpProcess ends the sleep of WaitNextEvent). These calls may
+   move memory, so the Memory Manager may be called there; they are never
+   made at interrupt time. The service runs only on the main thread's own
+   stack (not in a proxy), never inside the library's own service, and not
+   nested. The patches are the application's own: the Process Manager
+   swaps them out with the program and drops them when it quits.
+   Not covered: what tracks the mouse without an event call (MenuSelect,
+   DragWindow, TrackControl, TrackBox), which must not move memory there. */
+static UniversalProcPtr old_gne, old_wne;
+static int in_hook;
+/* ProcInfo: pascal, a Boolean result, the parameters' sizes */
+enum {
+  GNE_INFO = kPascalStackBased | (1 << 4) | (2 << 6) | (3 << 8),
+  WNE_INFO = kPascalStackBased | (1 << 4) | (2 << 6) | (3 << 8) | (3 << 10) | (3 << 12)
+};
+
+/* Tells if a proxy has a request (main thread). */
+static int proxy_busy(void) {
+  struct proxy *px;
+  int idle = 0;
+  for (px = idle_proxies; px; px = px->next)
+    idle++;
+  return idle < proxies_made;
+}
+
+static void event_hook(void) {
+  int saved;
+  if (in_hook || in_poll || servicing || !on_main_stack(stack_pointer()))
+    return;
+  in_hook = 1;
+  saved = errno;
+  service();
+  poll_terminations();
+  if (__mac_sock_idle)
+    __mac_sock_idle();
+  __mac_pool_service();
+  workers_service();
+  if (proxy_busy())
+    __mac_blue_yield();
+  errno = saved;
+  in_hook = 0;
+}
+
+static pascal Boolean gne_patch(short mask, EventRecord *ev) {
+  Boolean r;
+  event_hook();
+  r = (Boolean)CallUniversalProc(old_gne, GNE_INFO, mask, ev);
+  event_hook();
+  return r;
+}
+
+static pascal Boolean wne_patch(short mask, EventRecord *ev, long sleep, RgnHandle rgn) {
+  Boolean r;
+  event_hook();
+  r = (Boolean)CallUniversalProc(old_wne, WNE_INFO, mask, ev, sleep, rgn);
+  event_hook();
+  return r;
+}
+
+static void patch(UniversalProcPtr *old, ProcPtr fn, ProcInfoType info, unsigned short trap) {
+  UniversalProcPtr upp = NewRoutineDescriptor(fn, info, GetCurrentArchitecture());
+  if (!upp)
+    return;
+  *old = (UniversalProcPtr)GetToolTrapAddress(trap);
+  SetToolTrapAddress((ProcPtr)upp, trap);
+}
+
+/* MP mode, at start-up (main thread). */
+static void install_event_hooks(void) {
+  patch(&old_gne, (ProcPtr)gne_patch, GNE_INFO, 0xA970 /* _GetNextEvent */);
+  patch(&old_wne, (ProcPtr)wne_patch, WNE_INFO, 0xA860 /* _WaitNextEvent */);
 }
 
 void __mac_mp_wait(void) {
@@ -1307,6 +1398,7 @@ void __mac_workers_init_mp(void) {
     if (!make_proxy())
       break;
   __mac_pool_note_workers(workers_made, 0, 0);
+  install_event_hooks();
 }
 
 int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
