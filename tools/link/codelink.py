@@ -53,9 +53,10 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from macres import (STACK_CONFIG, add_memory_arguments, check_memory,  # noqa: E402
-                    file_type, macbinary, patch_stack_config, resource_fork,
-                    size_res)
+from macres import (MEM_CONFIG, STACK_CONFIG, add_memory_arguments,  # noqa: E402
+                    apply_memory_plan, check_memory, file_type,
+                    finish_memory_arguments, macbinary, patch_stack_config,
+                    resource_fork, size_res)
 import archive  # noqa: E402
 
 SHT_PROGBITS, SHT_SYMTAB, SHT_NOBITS, SHT_RELA = 1, 2, 8, 4
@@ -574,6 +575,7 @@ def main():
     ap.add_argument("--no-gc-sections", dest="gc", action="store_false",
                     help="keep the sections that nothing refers to")
     a = ap.parse_args()
+    finish_memory_arguments(a)
     try:
         objs, libs = [], []
         for p in a.inputs:
@@ -593,6 +595,11 @@ def main():
             raise LinkError("--stack and --stack-paint need the C library "
                             f"(its {STACK_CONFIG}), which sets the stack at "
                             "start-up")
+        # The C library's memory plan (macmem.h) and the SIZE it needs.
+        mem = syms.get(MEM_CONFIG)
+        if mem and mem[0] == "rel" and not a.code_resource:
+            apply_memory_plan(a, "68k", image, mem[1], len(image),
+                              "pthread_create" in syms, "codelink")
         image = bytes(image)
     except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"codelink: error: {e}")

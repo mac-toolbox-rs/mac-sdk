@@ -22,6 +22,7 @@
 #include <MacMemory.h>
 #include <macstack.h>
 #include "macos.h"
+#include <macmem.h>
 #include "mp.h"
 
 #if defined(__powerpc__)
@@ -69,6 +70,11 @@ struct __mac_thread {
   const void **values;                 /* from malloc, nvalues long; NULL at first */
   unsigned nvalues;
   struct __mac_stack stack;            /* its stack, for the overflow checks (stack.c) */
+  int stack_known;                     /* stack was set at the worker's start */
+  int has_job;                         /* start and arg are set */
+  int idle;                            /* on the idle list, no thread */
+  unsigned long stack_size;            /* the worker's stack */
+  struct __mac_thread *idle_next;
 };
 
 static struct __mac_thread main_thread;
@@ -110,6 +116,10 @@ static void yield(void) {
   int saved = errno;
   struct __mac_stack *mine = __mac_stack_current;
   __mac_stack_check();
+  /* overflow memory that is free again goes back (pool.c); in MP mode the
+     main thread's wait does it */
+  if (!__mac_mp)
+    __mac_pool_service();
   if (have_manager())
     YieldToAnyThread();
   __mac_stack_current = mine;
@@ -140,48 +150,148 @@ static void run_destructors(struct __mac_thread *t) {
   }
 }
 
-/* Removes thread t from the list and releases its record. */
-static void release(struct __mac_thread *t) {
-  struct __mac_thread **p;
-  for (p = &threads; *p; p = &(*p)->next) {
-    if (*p == t) {
-      *p = t->next;
-      break;
-    }
-  }
-  free(t->values);
-  free(t);
+/* Workers. A thread of pthread_create runs on a worker, a Thread Manager
+   thread that, when its thread ends, stops itself and waits for the next one,
+   keeping its stack (and record and key table). A thread that ends no longer
+   gives its stack back to the heap, where it left a hole below any
+   nonrelocatable block allocated after it (64 KB on a Quadra 800, up to 312
+   KB under Mac OS 9, measured). The plan's number (pool.c) is made at start-up
+   (__mac_workers_init), the first blocks after the pool; more are made when
+   none is idle. A thread gets the idle worker with the smallest stack that
+   is at least the size it asked for. When none fits and the heap has no
+   room for a new stack, idle workers are disposed of (the Thread Manager
+   gives their stacks back) until it has. Records stay in the list "threads"
+   for good; a disposed worker's record is used again for the next one. */
+static struct __mac_thread *idle_workers;
+static unsigned long worker_stack;
+static unsigned long workers_made, workers_busy;
+extern unsigned long __mac_pool_workers(void), __mac_pool_thread_stack(void);
+extern unsigned long __mac_pool_toolbox_reserve(void);
+extern unsigned long __mac_pool_flags(void);
+extern void __mac_pool_note_workers(unsigned long made, unsigned long busy, int deferred);
+
+/* Puts worker t (its thread joined, or ended detached) on the idle list. */
+static void make_idle(struct __mac_thread *t) {
+  t->idle = 1;
+  t->idle_next = idle_workers;
+  idle_workers = t;
+  if (workers_busy)
+    workers_busy--;
 }
 
 /* Tells if t is a thread that pthread_create made and that is not
-   released. */
+   joined or detached-and-ended. */
 static int known(struct __mac_thread *t) {
   struct __mac_thread *p;
   for (p = threads; p; p = p->next)
     if (p == t)
-      return 1;
+      return !t->idle;
   return 0;
 }
 
-/* The Thread Manager starts each new thread here. When this function
-   returns, the Thread Manager disposes of the thread. */
+/* The Thread Manager starts each worker here; it never returns (a returning
+   thread would give its stack back to the heap). */
 static pascal void *thread_entry(void *param) {
   struct __mac_thread *t = param;
   ThreadID id;
   UInt32 free_bytes = 0;
-  if (GetCurrentThread(&id) == noErr && ThreadCurrentStackSpace(id, &free_bytes) == noErr)
+  if (GetCurrentThread(&id) == noErr && ThreadCurrentStackSpace(id, &free_bytes) == noErr) {
     __mac_stack_thread_start(&t->stack, id, free_bytes);
-  else
+    t->stack_known = t->stack.lo != NULL;
+  }
+  for (;;) {
+    while (!t->has_job) {
+      __mac_stack_current = NULL;
+      SetThreadState(kCurrentThreadID, kStoppedThreadState, kNoThreadID);
+    }
+    __mac_stack_current = t->stack_known ? &t->stack : NULL;
+    if (setjmp(t->exit) == 0)
+      t->result = t->start(t->arg);
+    run_destructors(t);
+    if (t->values) {
+      unsigned k;
+      for (k = 0; k < t->nvalues; k++)
+        t->values[k] = NULL; /* the table stays */
+    }
+    __mac_stack_check();
     __mac_stack_current = NULL;
-  if (setjmp(t->exit) == 0)
-    t->result = t->start(t->arg);
-  run_destructors(t);
-  __mac_stack_check();
-  __mac_stack_current = NULL; /* the stack goes away; the next thread sets its own */
-  t->done = 1;
-  if (t->detached)
-    release(t);
+    t->has_job = 0;
+    t->done = 1;
+    if (t->detached)
+      make_idle(t);
+  }
   return NULL;
+}
+
+/* A new worker with a stack of size bytes, idle (start-up) or with a job;
+   NULL when the Thread Manager cannot make one. */
+static struct __mac_thread *dead_workers; /* records of disposed workers */
+
+static struct __mac_thread *new_worker(unsigned long size) {
+  struct __mac_thread *t = dead_workers;
+  ThreadID id;
+  int reused = t != NULL;
+  if (reused) {
+    dead_workers = t->idle_next;
+    t->has_job = 0;
+    t->done = 0;
+    t->stack_known = 0;
+  } else if (!(t = calloc(1, sizeof *t))) {
+    return NULL;
+  }
+  t->stack_size = size;
+  if (NewThread(kCooperativeThread, thread_entry, t, (Size)size, kCreateIfNeeded, NULL, &id) !=
+      noErr) {
+    if (reused) {
+      t->idle_next = dead_workers;
+      dead_workers = t;
+    } else {
+      free(t);
+    }
+    return NULL;
+  }
+  t->id = id;
+  if (!reused) {
+    t->next = threads;
+    threads = t;
+  }
+  workers_made++;
+  return t;
+}
+
+/* Tells if a new worker's stack of size bytes may be made. A program that
+   declared its plan keeps the Toolbox's reserve: the heap must hold the
+   stack, the Thread Manager's own 12 KB and the reserve. One that declared
+   nothing was not given room for threads in its SIZE, so, as before the
+   pool, its stacks may take the heap until NewThread itself fails (eleven
+   64 KB threads at once in a 1024 K partition on System 7.6.1, as on
+   085250f; fixer runs FQ-spawnmany). */
+static int room_for(unsigned long size) {
+  unsigned long mb;
+  if (!(__mac_pool_flags() & MEMC_DECLARED))
+    return 1;
+  mb = (unsigned long)MaxBlock();
+  return mb >= size + 12288 && mb - size - 12288 >= __mac_pool_toolbox_reserve();
+}
+
+/* Disposes of one idle worker (the one with the biggest stack); gives 0
+   when there is none. Its record stays (idle) for the next new worker. */
+static int drop_idle(void) {
+  struct __mac_thread **l, **big = NULL, *t;
+  for (l = &idle_workers; *l; l = &(*l)->idle_next)
+    if (!big || (*l)->stack_size > (*big)->stack_size)
+      big = l;
+  if (!big)
+    return 0;
+  t = *big;
+  *big = t->idle_next;
+  DisposeThread(t->id, NULL, false);
+  t->id = kNoThreadID;
+  t->idle_next = dead_workers;
+  dead_workers = t;
+  if (workers_made)
+    workers_made--;
+  return 1;
 }
 
 /* Sets the attributes to their defaults: joinable, default stack. */
@@ -232,7 +342,9 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   struct __mac_thread *t;
   MP(__mac_mp_pthread_create(thread, attr, start, arg));
   ThreadID id;
-  Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize : DEFAULT_STACK;
+  /* no size given: the plan's (pool.c), which the workers made at start-up have */
+  Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize
+                                         : (Size)(worker_stack ? worker_stack : DEFAULT_STACK);
   static int heap_grown;
   if (!have_manager())
     return EAGAIN;
@@ -248,22 +360,72 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
       MaxApplZone();
     heap_grown = 1;
   }
-  t = calloc(1, sizeof *t);
-  if (!t)
-    return EAGAIN;
+  {
+    /* the idle worker with the smallest stack that is big enough */
+    struct __mac_thread **l, **best = NULL;
+    t = NULL;
+    for (l = &idle_workers; *l; l = &(*l)->idle_next)
+      if ((*l)->stack_size >= (unsigned long)stack &&
+          (!best || (*l)->stack_size < (*best)->stack_size))
+        best = l;
+    if (best) {
+      t = *best;
+      *best = t->idle_next;
+    }
+  }
+  if (!t) {
+    /* a new worker, only while room_for allows; idle workers whose stacks
+       are too small make room, also when NewThread finds none */
+    for (;;) {
+      while (!room_for((unsigned long)stack))
+        if (!drop_idle())
+          return EAGAIN;
+      t = new_worker((unsigned long)stack);
+      if (t)
+        break;
+      if (!drop_idle())
+        return EAGAIN;
+    }
+  }
+  t->idle = 0;
   t->start = start;
   t->arg = arg;
+  t->result = NULL;
+  t->done = 0;
   t->detached = attr && attr->__detach == PTHREAD_CREATE_DETACHED;
-  if (NewThread(kCooperativeThread, thread_entry, t, stack, kCreateIfNeeded,
-                NULL, &id) != noErr) {
-    free(t);
-    return EAGAIN;
-  }
-  t->id = id;
-  t->next = threads;
-  threads = t;
+  t->has_job = 1;
+  workers_busy++;
+  __mac_pool_note_workers(workers_made, workers_busy, 0);
+  SetThreadState(t->id, kReadyThreadState, kNoThreadID);
   *thread = t;
+  (void)id;
   return 0;
+}
+
+/* The plan's workers (pool.c), made at start-up by __crt_main (exit.c),
+   right after the pool. In MP mode they are MP tasks (mp.c). */
+void __mac_workers_init(void) {
+  unsigned long n, k;
+#if defined(__powerpc__)
+  extern void __mac_workers_init_mp(void);
+  if (__mac_mp) {
+    __mac_workers_init_mp();
+    return;
+  }
+#endif
+  worker_stack = __mac_pool_thread_stack();
+  n = __mac_pool_workers();
+  if (!n || !have_manager())
+    return;
+  for (k = 0; k < n; k++) {
+    struct __mac_thread *t = new_worker(worker_stack);
+    if (!t)
+      break;
+    make_idle(t);
+    workers_busy++; /* make_idle counted it down */
+  }
+  workers_busy = 0;
+  __mac_pool_note_workers(workers_made, 0, 0);
 }
 
 /* Waits until a thread ends, and gives its result. */
@@ -279,7 +441,7 @@ int pthread_join(pthread_t thread, void **result) {
     yield();
   if (result)
     *result = thread->result;
-  release(thread);
+  make_idle(thread);
   return 0;
 }
 
@@ -291,7 +453,7 @@ int pthread_detach(pthread_t thread) {
   if (thread->detached)
     return EINVAL;
   if (thread->done)
-    release(thread);
+    make_idle(thread);
   else
     thread->detached = 1;
   return 0;
@@ -312,7 +474,7 @@ void pthread_exit(void *result) {
       struct __mac_thread *t;
       int running = 0;
       for (t = threads; t; t = t->next)
-        running |= !t->done;
+        running |= t->has_job && !t->done;
       if (!running)
         break;
       yield();
@@ -707,7 +869,7 @@ int __mac_threads_running(void) {
     return __mac_mp_threads_running();
 #endif
   for (t = threads; t; t = t->next)
-    n += !t->done;
+    n += !t->done && !t->idle && t->has_job;
   return n;
 }
 

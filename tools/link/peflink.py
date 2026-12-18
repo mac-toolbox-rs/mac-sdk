@@ -58,6 +58,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from macres import (STACK_CONFIG, add_memory_arguments, cfrg,  # noqa: E402
                     check_memory, file_type, macbinary, patch_stack_config,
+                    MEM_CONFIG, apply_memory_plan, finish_memory_arguments,
                     resource_fork, size_res)
 import archive  # noqa: E402
 
@@ -689,9 +690,19 @@ def link(objs, imports, entry="main", gc=True):
         ccs, coff, _ = globals_[STACK_CONFIG]
         if ccs.out == "data":
             config = ccs.pos + coff
-    return dict(code=bytes(code_img), data=data_img,
+    # Where its memory configuration is (in data, or in code when a program
+    # defines it read-only), and whether the program can make threads.
+    mem = None
+    if MEM_CONFIG in globals_:
+        mcs2, moff2, _ = globals_[MEM_CONFIG]
+        if mcs2.live and mcs2.out in ("data", "code"):
+            mem = (mcs2.out, mcs2.pos + moff2)
+    threads = any(n in globals_ and globals_[n][0].live
+                  for n in ("pthread_create", ".pthread_create"))
+    return dict(code=code_img, data=data_img,
                 data_size=data_size, fixups=fixups, main=main_off,
-                toc=toc_base, stack_config=config)
+                toc=toc_base, stack_config=config, mem_config=mem,
+                threads=threads)
 
 
 # ---------------------------------------------------------------- PEF
@@ -849,6 +860,7 @@ def main():
     ap.add_argument("--no-gc-sections", dest="gc", action="store_false",
                     help="keep the csects that nothing refers to")
     a = ap.parse_args()
+    finish_memory_arguments(a)
 
     try:
         objs = read_inputs(a.inputs, a.entry)
@@ -860,7 +872,12 @@ def main():
         elif a.stack_paint:
             raise LinkError("--stack-paint needs the C library (its "
                             f"{STACK_CONFIG})")
+        if img["mem_config"] is not None:
+            where, at = img["mem_config"]
+            apply_memory_plan(a, "ppc", img[where], at, img["data_size"],
+                              img["threads"], "peflink")
         img["data"] = bytes(img["data"])
+        img["code"] = bytes(img["code"])
         pef = build_pef(img, imports)
     except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"peflink: error: {e}")
