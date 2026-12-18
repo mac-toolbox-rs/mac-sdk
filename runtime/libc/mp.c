@@ -419,15 +419,42 @@ void __mac_mp_wake_word(volatile uint32_t *addr) {
   futex_wake(addr, INT_MAX);
 }
 
-/* For pool.c: a task that is about to block for memory wakes the main
-   thread from WaitNextEvent once, as blue_call does for a request, so that
-   an event loop that sleeps (the framework's sleeps up to 15 ticks) serves
-   it at once rather than when its sleep ends. One call per wait, made
-   after the waiter is on the list and only by a task that then blocks
-   until it is served: it cannot become the first review's wake storm,
-   which called it at every miss of a task that went on running. */
-void __mac_mp_wake_main_waiter(void) {
-  if (can_wake)
+/* ---- waking the main thread ----
+   A task that leaves work for the main thread (a request, blue_call; a
+   wait for memory, pool.c; a deferred thread start, pthread_create) wakes
+   it from WaitNextEvent, so that an event loop that sleeps (the
+   framework's sleeps up to 15 ticks) serves the task at once rather than
+   when its sleep ends. This is the one way it is done:
+   - One wake per turn of the main thread, however many tasks ask:
+     wake_sent is set by the first task that asks and cleared at the start
+     of the main thread's next service pass (serve_tasks), before it looks
+     at the work. A task that asks after that sends another. Tasks that
+     wait and fail in a loop (pool.c at overflow_max) therefore cannot keep
+     several wakes going at once (fix2 runs os9-rvX8-Q*), and a task never
+     wakes at every miss (the first review's wake storm).
+   - The wake is WakeUpProcess, made by the waker, a small task of its own
+     (made with the first worker, 16 KB of stack), never by the asking
+     task: WakeUpProcess from a task does not come back until the main
+     thread yields (one call held a task 1.07 to 1.18 s while the main
+     thread computed, fixer runs os9-atk1-1, os9-atk1e-1; making it from a
+     task of the allocating program's made its longest call 1.26 to 1.36 s
+     against 0.07 to 0.63 s, os9-atk1one-F1/F2), so a task that spawns a
+     thread and goes on is not held, and a task that waits is held no
+     longer than its wait. Without a waker (it could not be made) the
+     asking task makes the call itself.
+   - Only on a task, and only when WakeUpProcess may be called from one
+     (can_wake: the File Manager's Gestalt test). */
+static MPSemaphoreID waker_sem;
+static volatile uint32_t wake_sent;
+
+void __mac_mp_wake_main(void) {
+  if (!can_wake || !task_self())
+    return;
+  if (__atomic_exchange_n(&wake_sent, 1, __ATOMIC_ACQ_REL))
+    return;
+  if (waker_sem)
+    MPSignalSemaphore(waker_sem);
+  else
     WakeUpProcess(&our_psn);
 }
 
@@ -463,7 +490,11 @@ void __mac_mp_wake_main_waiter(void) {
    The cure: a task's block and name live in its own slots (struct
    fm_ring), from malloc's pool, made at its first call and kept for the
    task's life (they move with it to another thread record: worker_entry),
-   never on the stack and never freed. Each call takes the next slot, round
+   never on the stack and never freed. When a worker's task ends (a big
+   stack retired, make_idle) its ring stays with its record on the free
+   list, and the next task to run that record uses it: its first call takes
+   the slot after the last one used, so the old task's last slot is again
+   written only after a later call has returned, as within one task. Each call takes the next slot, round
    the ring: the caller's block is copied in, with its name (and, for
    FMPB2, the second name), the call is made on the copy, and the block and
    the name are copied back. With two slots, a slot is written again only
@@ -723,10 +754,13 @@ struct request {
 static volatile long req_lock;
 static struct request *req_head, **req_tail = &req_head;
 static int servicing;
+static int in_hook; /* the main thread is in event_hook (below) */
 
-/* Owed: the number of tasks in blue_call, and since when there has been at
-   least one (now_us; an approximation of the oldest request's age, kept
-   without a lock: it is only a hint). The main (blue) task can be starved:
+/* Owed: the number of requests queued that the main thread has not yet
+   taken up (service), and since when there has been at least one (now_us;
+   an approximation of the oldest request's age, kept without a lock: it is
+   only a hint). A request a proxy is making (a socket's or the console's
+   wait) is no longer owed: the main thread is not what it waits for. The main (blue) task can be starved:
    under Mac OS 9 the completions and deferred tasks of the network driver
    run in it, ahead of the program, and tasks that start driver calls as
    fast as they end (gxexit: connections made and dropped without a pause,
@@ -767,12 +801,9 @@ static void blue_call(void (*fn)(void *), void *arg, int wait) {
   __mac_ll_unlock(&req_lock);
   /* A program that sleeps in WaitNextEvent (a GUI's event loop) runs the
      request at once rather than when its sleep ends. */
-  if (can_wake)
-    WakeUpProcess(&our_psn);
+  __mac_mp_wake_main();
   while (!__atomic_load_n(&r.done, __ATOMIC_ACQUIRE))
     futex_wait(&r.done, 0, 0);
-  if (__atomic_fetch_sub(&owed, 1, __ATOMIC_ACQ_REL) == 1)
-    owed_since = 0;
   t->err = r.err;
 }
 
@@ -910,6 +941,8 @@ static void service(void) {
     __mac_ll_unlock(&req_lock);
     if (!r)
       break;
+    if (__atomic_fetch_sub(&owed, 1, __ATOMIC_ACQ_REL) == 1)
+      owed_since = 0;
     if (r->wait && to_proxy(r))
       continue;
     run_request(r);
@@ -918,9 +951,11 @@ static void service(void) {
 }
 
 /* Called by a request that does not come back (exit, _exit): the main
-   thread's waits in what it runs then service the other requests again. */
+   thread's waits in what it runs (the exit hooks) then service the other
+   requests again, also when the request was run from event_hook. */
 void __mac_mp_leave_service(void) {
   servicing = 0;
+  in_hook = 0;
 }
 
 /* ---- task death ---- */
@@ -965,20 +1000,29 @@ static unsigned long poll_tick; /* TickCount at the main thread's last library w
    (set when the .IPP driver is opened in MP mode). */
 void (*__mac_sock_idle)(void);
 
+/* What the main thread does for the tasks at each of its waits, in the
+   library (__mac_mp_blue_poll) and in the program's event calls
+   (event_hook): it is the same list in both. Main thread's own stack only,
+   so that an exit request runs there and not on a proxy's. The wake flag
+   is cleared first, so that a task that leaves work after this point wakes
+   the main thread again (__mac_mp_wake_main). */
+static void serve_tasks(void) {
+  __atomic_store_n(&wake_sent, 0, __ATOMIC_RELEASE);
+  service();
+  poll_terminations();
+  if (__mac_sock_idle)
+    __mac_sock_idle();
+  __mac_pool_service();
+  workers_service();
+}
+
 void __mac_mp_blue_poll(void) {
   static unsigned long last;
   unsigned long now;
-  /* Only the main thread runs the requests and handles dead tasks: an exit
-     request then runs on the main thread's stack, not a proxy's. */
   now = TickCount();
   if (on_main_stack(stack_pointer())) {
     poll_tick = now;
-    service();
-    poll_terminations();
-    if (__mac_sock_idle)
-      __mac_sock_idle();
-    __mac_pool_service();
-    workers_service();
+    serve_tasks();
   }
   if (now != last) {
     long *a5 = *(long **)0x904;
@@ -1018,7 +1062,6 @@ void __mac_mp_blue_poll(void) {
    Not covered: what tracks the mouse without an event call (MenuSelect,
    DragWindow, TrackControl, TrackBox), which must not move memory there. */
 static UniversalProcPtr old_gne, old_wne;
-static int in_hook;
 static volatile int hook_off;
 
 /* _exit (exit.c), before the console's last wait: the patches serve no
@@ -1047,12 +1090,7 @@ static void event_hook(void) {
     return;
   in_hook = 1;
   saved = errno;
-  service();
-  poll_terminations();
-  if (__mac_sock_idle)
-    __mac_sock_idle();
-  __mac_pool_service();
-  workers_service();
+  serve_tasks();
   /* The proxies get a turn here only when the main thread has not waited
      in the library for two ticks (a modal loop, or an event loop that
      never yields): a framework event loop yields to them at its
@@ -1200,19 +1238,6 @@ int __mac_mp_io_flags(void) {
   return __mac_mp_fm | __mac_mp_net << 1 | can_wake << 2;
 }
 
-/* What a task does to wake the main thread from WaitNextEvent when it
-   queued a deferred thread start: nothing. WakeUpProcess
-   from a task does not come back until the main thread yields (one call
-   held a task 1.07 to 1.18 s while the main thread computed, fixer runs
-   os9-atk1-1, os9-atk1e-1), and calling it from a task of its own made
-   the allocating task's longest call 1.26 to 1.36 s against 0.07 to 0.63 s
-   without (os9-atk1one-F1/F2, os9-atk1oneNW-1..3). The main thread serves
-   the tasks at its next wait, or at its next event-loop turn. (A task that
-   waits for memory does call it, once, just before it blocks:
-   __mac_mp_wake_main_waiter above; it waits for main anyway.) */
-void __mac_mp_wake_main(void) {
-}
-
 void __mac_mp_init(void) {
   extern const struct __mac_stack *__mac_main_stack(void);
   extern int __mac_pool_mp_ok(void);
@@ -1313,9 +1338,6 @@ static volatile uint32_t workers_made, workers_busy;
 int __mac_can_grow = 1;
 static unsigned long worker_stack_default = 65536;
 static unsigned long can_grow_retry;
-/* Set by the first task that queues a deferred start since the main
-   thread's last workers_service: that task wakes the main thread. */
-static volatile uint32_t start_wake_sent;
 extern unsigned long __mac_pool_workers(void), __mac_pool_proxies(void);
 extern unsigned long __mac_pool_thread_stack(void), __mac_pool_toolbox_reserve(void);
 extern unsigned long __mac_pool_flags(void);
@@ -1446,8 +1468,14 @@ static OSStatus worker_entry(void *param) {
       p->size = t->size;
       p->lo = t->lo;
       p->hi = t->hi;
-      p->fm = t->fm; /* the slots stay with the task (p's is NULL: see __mac_fm_pb) */
-      t->fm = NULL;
+      if (t->fm) {
+        /* the slots stay with the task; p's own (a record from the free
+           list keeps the ring of the task that ran it before: a retired
+           worker's) stays with record t, for the task that next takes it */
+        struct fm_ring *had = p->fm;
+        p->fm = t->fm;
+        t->fm = had;
+      }
       MPSetTaskStorageValue(tls_index, (TaskStorageValue)p);
       retarget_stack(t, p);
       __mac_ll_lock(&workers_lock);
@@ -1515,20 +1543,15 @@ static void drop_record(struct mp_thread *t) {
   __mac_ll_unlock(&workers_lock);
 }
 
-/* The waker: a small task that wakes the main thread from WaitNextEvent
-   for a task's deferred start (pthread_create), so that the task that
-   creates the thread does not wait: WakeUpProcess from a task does not come
-   back until the main thread yields (held 1.07 to 1.18 s while the main
-   thread computed, see __mac_mp_wake_main). Made by the main thread with its
-   first worker; it costs a 16 KB stack. */
-static MPSemaphoreID waker_sem;
+/* The waker (see "waking the main thread"): made by the main thread with
+   its first worker. */
 static int waker_tried;
 
 static OSStatus waker_entry(void *param) {
   (void)param;
   for (;;) {
     MPWaitOnSemaphore(waker_sem, kDurationForever);
-    __mac_mp_wake_main_waiter();
+    WakeUpProcess(&our_psn);
   }
   return TASK_DONE;
 }
@@ -1587,7 +1610,6 @@ static void give_job(struct mp_thread *t, void *(*start)(void *), void *arg, int
    once a second. */
 static void workers_service(void) {
   struct mp_thread *t, *w;
-  __atomic_store_n(&start_wake_sent, 0, __ATOMIC_RELEASE);
   if (!__mac_can_grow && TickCount() - can_grow_retry >= 60) {
     can_grow_retry = TickCount();
     if (room_for_stack(worker_stack_default))
@@ -1712,10 +1734,9 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   __mac_pool_note_workers(workers_made, workers_busy, 1);
   /* Workers are made when first needed (pool.c), so a task's spawn may
      find none: the main thread makes its task at its next wait. A main
-     thread asleep in WaitNextEvent is woken for it by the waker, once per
-     turn of the main thread however many tasks spawn; this task goes on. */
-  if (waker_sem && !__atomic_exchange_n(&start_wake_sent, 1, __ATOMIC_ACQ_REL))
-    MPSignalSemaphore(waker_sem);
+     thread asleep in WaitNextEvent is woken for it (by the waker: this task
+     goes on at once). */
+  __mac_mp_wake_main();
   return 0;
 }
 
