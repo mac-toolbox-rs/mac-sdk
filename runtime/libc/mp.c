@@ -730,6 +730,7 @@ static void poll_terminations(void) {
 
 static void workers_service(void);
 static int in_poll; /* the main thread's own EventAvail (__mac_mp_blue_poll) */
+static unsigned long poll_tick; /* TickCount at the main thread's last library wait */
 
 /* socket.c: makes spare TCP streams for the tasks when they are short
    (set when the .IPP driver is opened in MP mode). */
@@ -740,7 +741,9 @@ void __mac_mp_blue_poll(void) {
   unsigned long now;
   /* Only the main thread runs the requests and handles dead tasks: an exit
      request then runs on the main thread's stack, not a proxy's. */
+  now = TickCount();
   if (on_main_stack(stack_pointer())) {
+    poll_tick = now;
     service();
     poll_terminations();
     if (__mac_sock_idle)
@@ -748,7 +751,6 @@ void __mac_mp_blue_poll(void) {
     __mac_pool_service();
     workers_service();
   }
-  now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;
     last = now;
@@ -822,7 +824,14 @@ static void event_hook(void) {
     __mac_sock_idle();
   __mac_pool_service();
   workers_service();
-  if (proxy_busy())
+  /* The proxies get a turn here only when the main thread has not waited
+     in the library for two ticks (a modal loop, or an event loop that
+     never yields): a framework event loop yields to them at its
+     sched_yield, and a turn at each event call as well cost that loop
+     half its turns: stress_window made 183 idle calls in its run against
+     412 on the library before the patches (w-heap runs T-sw6-1, T-swc-1),
+     and 378 to 386 with this rule (T-sw7-1..4). */
+  if (proxy_busy() && TickCount() - poll_tick >= 2)
     __mac_blue_yield();
   errno = saved;
   in_hook = 0;
