@@ -75,11 +75,14 @@ void __crt_main(void) {
      sched_yield, I/O, a socket's wait. The request wakes a main thread
      asleep in WaitNextEvent (WakeUpProcess, mp.c); an event loop that
      yields to the threads on each pass, as mac-toolbox-rs's do, then runs
-     it. A main thread that never calls the library again (its own event
-     loop that never yields, or a modal dialog) leaves the exit waiting:
-     nothing on Mac OS 9 lets a task run code in the main task without the
-     main task's leave, short of patching a trap, so the wait has no bound
-     there (see the end of this comment).
+     it. A main thread that waits only in the Toolbox (its own event loop
+     of WaitNextEvent or GetNextEvent that never calls the library, a
+     modal dialog, an alert, Standard File) runs it too: in MP mode the
+     library patches those two event calls and serves the tasks there
+     (mp.c, "the main thread's service inside the program's event calls"),
+     so the exit hooks then run inside that event call. A main thread that
+     computes, or tracks the mouse (MenuSelect, DragWindow, TrackControl),
+     calls neither, and the exit waits until it does (below).
    - Cooperative threads (thread.c, __mac_exit_thread): the thread marks the
      exit pending, stops itself and hands the processor to the main thread,
      which runs the exit when its wait in the library (the Thread Manager
@@ -87,9 +90,9 @@ void __crt_main(void) {
    - A main thread that computes without calling the library, or that waits
      outside it, runs the exit at its next such call, or when it calls exit
      itself (returning from main): the first exit asked for wins, with its
-     status. In MP mode that is every call the task's exit waits behind (a
-     modal dialog; not a read of the console window, whose wait for a key
-     serves the tasks' requests as the library's other waits do). With
+     status. In MP mode that is the computing or tracking main thread
+     above (not a modal dialog and not a read of the console window, whose
+     waits serve the tasks' requests as the library's own waits do). With
      cooperative threads it happens only when the main thread gave the
      processor away outside the library (its own YieldToAnyThread): a thread
      runs only while the main thread waits.

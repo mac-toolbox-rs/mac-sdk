@@ -303,13 +303,6 @@ static struct waiter *waiters;
 static unsigned long waiter_ids, pass_no;
 #endif
 static volatile unsigned long nwaiters;
-/* 1 from a waiter's WakeUpProcess to the main thread's next service (under
-   the lock): one wake per turn of the main thread, however many tasks
-   wait, so tasks that wait and fail in a loop at overflow_max cannot keep
-   several WakeUpProcess calls going at once (fix2 runs os9-rvX8-Q*). */
-#if defined(__powerpc__)
-static int wake_sent;
-#endif
 /* Wait counts (__mac_pool_wait_info): see there. */
 static volatile unsigned long w_stats[8];
 
@@ -865,7 +858,7 @@ static void *finish_locked(struct block *b, size_t size, size_t align) {
 #if defined(__powerpc__)
 void __mac_mp_wait_word(volatile uint32_t *addr, uint32_t expected); /* mp.c */
 void __mac_mp_wake_word(volatile uint32_t *addr);
-void __mac_mp_wake_main_waiter(void);
+void __mac_mp_wake_main(void);
 
 /* Takes waiter w off the list (under the lock), sets its result and
    signals it. w is gone once its state is set. */
@@ -1016,7 +1009,6 @@ void __mac_pool_service(void) {
   if (__mac_mp) {
     int any;
     LOCK();
-    wake_sent = 0;
     any = nwaiters != 0;
     UNLOCK();
     if (any)
@@ -1111,7 +1103,6 @@ static void *task_wait(size_t n, size_t align, size_t size, size_t need) {
   struct block *b;
   unsigned long long t0, us;
   void *p;
-  int wake;
   if ((flags & MEMC_NO_OVERFLOW) ||
       (overflow_max != 0xFFFFFFFFUL && need + align + 64 > overflow_max)) {
     /* no memory can come for it: at once */
@@ -1149,16 +1140,15 @@ static void *task_wait(size_t n, size_t align, size_t size, size_t need) {
   nwaiters++;
   w_stats[0]++;
   w_stats[7] = nwaiters > w_stats[7] ? nwaiters : w_stats[7];
-  wake = !wake_sent;
-  wake_sent = 1;
   UNLOCK();
   attention = 1;
   t0 = __mac_microseconds();
-  /* once, now that the waiter is on the list, unless another waiter has
-     woken the main thread since its last service: a main thread asleep in
-     WaitNextEvent wakes and serves it (memory2 runs os9-rvI*m2*) */
-  if (wake)
-    __mac_mp_wake_main_waiter();
+  /* now that the waiter is on the list: a main thread asleep in
+     WaitNextEvent wakes and serves it (memory2 runs os9-rvI*m2*). mp.c
+     sends one wake per turn of the main thread however many tasks ask, so
+     tasks that wait and fail in a loop at overflow_max cannot keep several
+     WakeUpProcess calls going at once (fix2 runs os9-rvX8-Q*). */
+  __mac_mp_wake_main();
   while (__atomic_load_n(&w.state, __ATOMIC_ACQUIRE) == W_WAITING)
     __mac_mp_wait_word(&w.state, W_WAITING);
   us = __mac_microseconds() - t0;
