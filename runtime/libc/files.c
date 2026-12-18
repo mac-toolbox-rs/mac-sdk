@@ -19,7 +19,7 @@ static OSErr h_delete(StringPtr name) {
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
-  return FMSYNC(PBHDeleteSync(&pb));
+  return FMPB(PBHDeleteSync, &pb);
 }
 
 static OSErr h_rename(StringPtr from, StringPtr to) {
@@ -30,7 +30,7 @@ static OSErr h_rename(StringPtr from, StringPtr to) {
   pb.ioParam.ioNamePtr = from;
   pb.ioParam.ioMisc = (Ptr)to;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
-  return FMSYNC(PBHRenameSync(&pb));
+  return FMPB2(PBHRenameSync, &pb);
 }
 
 int unlink(const char *path) {
@@ -67,7 +67,7 @@ static OSErr folder_id(const unsigned char *path, unsigned len, long *dir) {
     pb.dirInfo.ioNamePtr = NULL;
     pb.dirInfo.ioFDirIndex = -1;
   }
-  err = FMSYNC(PBGetCatInfoSync(&pb));
+  err = FMPB(PBGetCatInfoSync, &pb);
   if (err == noErr && !(pb.dirInfo.ioFlAttrib & 0x10))
     err = dirNFErr;
   *dir = pb.dirInfo.ioDrDirID;
@@ -82,7 +82,7 @@ static OSErr move(unsigned char *path, long dir) {
   __mac_cwd(&pb.ioVRefNum, &pb.ioDirID);
   pb.ioNewName = NULL;
   pb.ioNewDirID = dir;
-  return FMSYNC(PBCatMoveSync(&pb));
+  return FMPB2(PBCatMoveSync, &pb);
 }
 
 static int fail(OSErr err) {

@@ -227,7 +227,7 @@ char * __mac_blue_getcwd(char *, size_t);
 struct getcwd_x { char * a0; size_t a1; char * r; };
 static void getcwd_t(void *p) { struct getcwd_x *x = p; x->r = __mac_blue_getcwd(x->a0, x->a1); }
 char * getcwd(char * a0, size_t a1) {
-  if (__mac_mp_on_task()) { struct getcwd_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(getcwd_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct getcwd_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(getcwd_t, &x); return x.r; }
   return __mac_blue_getcwd(a0, a1);
 }
 
@@ -243,7 +243,7 @@ char * __mac_blue_realpath(const char *, char *);
 struct realpath_x { const char * a0; char * a1; char * r; };
 static void realpath_t(void *p) { struct realpath_x *x = p; x->r = __mac_blue_realpath(x->a0, x->a1); }
 char * realpath(const char * a0, char * a1) {
-  if (__mac_mp_on_task()) { struct realpath_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(realpath_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct realpath_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(realpath_t, &x); return x.r; }
   return __mac_blue_realpath(a0, a1);
 }
 
@@ -251,7 +251,7 @@ ssize_t __mac_blue_readlink(const char *, char *, size_t);
 struct readlink_x { const char * a0; char * a1; size_t a2; ssize_t r; };
 static void readlink_t(void *p) { struct readlink_x *x = p; x->r = __mac_blue_readlink(x->a0, x->a1, x->a2); }
 ssize_t readlink(const char * a0, char * a1, size_t a2) {
-  if (__mac_mp_on_task()) { struct readlink_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(readlink_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct readlink_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(readlink_t, &x); return x.r; }
   return __mac_blue_readlink(a0, a1, a2);
 }
 
@@ -275,7 +275,7 @@ int __mac_blue_flock(int, int);
 struct flock_x { int a0; int a1; int r; };
 static void flock_t(void *p) { struct flock_x *x = p; x->r = __mac_blue_flock(x->a0, x->a1); }
 int flock(int a0, int a1) {
-  if (__mac_mp_on_task()) { struct flock_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(flock_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct flock_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(flock_t, &x); return x.r; }
   return __mac_blue_flock(a0, a1);
 }
 
@@ -291,7 +291,7 @@ int __mac_blue_chown(const char *, uid_t, gid_t);
 struct chown_x { const char * a0; uid_t a1; gid_t a2; int r; };
 static void chown_t(void *p) { struct chown_x *x = p; x->r = __mac_blue_chown(x->a0, x->a1, x->a2); }
 int chown(const char * a0, uid_t a1, gid_t a2) {
-  if (__mac_mp_on_task()) { struct chown_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(chown_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct chown_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(chown_t, &x); return x.r; }
   return __mac_blue_chown(a0, a1, a2);
 }
 
@@ -299,7 +299,7 @@ int __mac_blue_fchown(int, uid_t, gid_t);
 struct fchown_x { int a0; uid_t a1; gid_t a2; int r; };
 static void fchown_t(void *p) { struct fchown_x *x = p; x->r = __mac_blue_fchown(x->a0, x->a1, x->a2); }
 int fchown(int a0, uid_t a1, gid_t a2) {
-  if (__mac_mp_on_task()) { struct fchown_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(fchown_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct fchown_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(fchown_t, &x); return x.r; }
   return __mac_blue_fchown(a0, a1, a2);
 }
 
@@ -307,7 +307,7 @@ int __mac_blue_fchmod(int, mode_t);
 struct fchmod_x { int a0; mode_t a1; int r; };
 static void fchmod_t(void *p) { struct fchmod_x *x = p; x->r = __mac_blue_fchmod(x->a0, x->a1); }
 int fchmod(int a0, mode_t a1) {
-  if (__mac_mp_on_task()) { struct fchmod_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(fchmod_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct fchmod_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(fchmod_t, &x); return x.r; }
   return __mac_blue_fchmod(a0, a1);
 }
 
@@ -563,7 +563,7 @@ char * __mac_blue_mkdtemp(char *);
 struct mkdtemp_x { char * a0; char * r; };
 static void mkdtemp_t(void *p) { struct mkdtemp_x *x = p; x->r = __mac_blue_mkdtemp(x->a0); }
 char * mkdtemp(char * a0) {
-  if (__mac_mp_on_task()) { struct mkdtemp_x x; x.a0 = a0; __mac_blue_call(mkdtemp_t, &x); return x.r; }
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct mkdtemp_x x; x.a0 = a0; __mac_blue_call(mkdtemp_t, &x); return x.r; }
   return __mac_blue_mkdtemp(a0);
 }
 

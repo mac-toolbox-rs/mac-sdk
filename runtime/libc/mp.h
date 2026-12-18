@@ -19,11 +19,14 @@
  *
  * In MP mode the main thread is the only one that calls the Toolbox (the
  * "blue" task). A task calls only Multiprocessing Services, DriverServices'
- * clock and C library code that touches no Toolbox. Everything else a task
- * asks of the C library (files, the console, sockets, the directory calls,
- * exit) is a request that the main thread runs for it (__mac_blue_call):
- * the main thread looks at the requests whenever it waits (a lock, a
- * condition variable, join, sleep, sched_yield, a socket or a driver).
+ * clock, the File Manager and the .IPP driver where the system says they
+ * are MP-safe (__mac_mp_fm, __mac_mp_net below), and C library code that
+ * touches no Toolbox. Everything else a task asks of the C library (the
+ * console, pipes, chdir, the resolver, exit, and the file calls on a
+ * system without an MP-safe File Manager) is a request that the main
+ * thread runs for it (__mac_blue_call): the main thread looks at the
+ * requests whenever it waits (a lock, a condition variable, join, sleep,
+ * sched_yield, a socket or a driver).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -40,16 +43,17 @@ enum { MAC_THREADS_NONE = 0, MAC_THREADS_COOPERATIVE = 1, MAC_THREADS_MP = 2 };
 #define MAC_THREAD_CONFIG_MAGIC 0x54485244UL /* 'THRD' */
 enum { MAC_THREAD_CONFIG_AUTO = 0, MAC_THREAD_CONFIG_COOPERATIVE = 1, MAC_THREAD_CONFIG_NONE = 2 };
 /* Bits a program may add to the mode (MP mode only):
-   ROUTED_FILES: tasks never make File Manager calls themselves (the
-     default; kept so that a program can say so);
+   ROUTED_FILES: tasks never make File Manager calls themselves: the main
+     thread makes them (at its next wait). For tests, and for a program
+     that wants its file calls on the main thread.
    ROUTED_NET: tasks never make their own socket calls;
    DIRECT_FILES: tasks make their own File Manager calls where the system
-     allows it (gestaltMPFileManager). Not the default: on Mac OS 9.2.1
-     under QEMU, programs whose threads made their own file calls sometimes
-     ended with an access fault inside the File Manager ("unexpectedly
-     quit, error of type 1"; tests mpio, atkfile, mpfile N), also with one
-     task call at a time (the gate below); the cause is not known. With the
-     calls routed to the main thread they never did. */
+     allows it (gestaltMPFileManager). The default since the parameter
+     blocks of a task's calls live in the task's own slots (mp.c, "the File
+     Manager calls of a task"); the bit is kept so that older programs
+     still build. Before that, the system's late read of a block that the
+     task had already reused made programs quit with an error of type 1
+     (tests mpio, atkfile, mpfile N), so the calls were routed by default. */
 enum {
   MAC_THREAD_CONFIG_ROUTED_FILES = 0x100,
   MAC_THREAD_CONFIG_ROUTED_NET = 0x200,
@@ -91,8 +95,8 @@ extern int __mac_mp;
    MP mode):
    __mac_mp_fm   File Manager calls (Gestalt gestaltMPCallableAPIsAttr bit
                  gestaltMPFileManager, and no CarbonLib older than 1.2.5,
-                 TN2006), when the program asks for them with
-                 MAC_THREAD_CONFIG_DIRECT_FILES. The tasks' file calls are
+                 TN2006), unless the program asks for
+                 MAC_THREAD_CONFIG_ROUTED_FILES. The tasks' file calls are
                  then made by the tasks (route.c: the "fm" and "fd" classes
                  of routes.txt); otherwise the main thread makes them.
    __mac_mp_net  its own AF_INET socket calls: synchronous .IPP calls
@@ -120,17 +124,34 @@ void __mac_mp_block(unsigned long long deadline);
 void __mac_cwd(short *vref, long *dir);
 void __mac_cwd_set(short vref, long dir);
 
-/* The File Manager gate (MAC_THREAD_CONFIG_DIRECT_FILES only): an MP
-   task's File Manager calls are made one at a time (mp.c). Measured on Mac
-   OS 9.2.1: test mpio, which died in 15 of 15 runs with three tasks in
-   PBHDeleteSync and one in PBGetCatInfoSync at once, passed 3 of 3 with the
-   gate; but atkfile still died in 3 of 3, with one task alone in a File
-   Manager call (PBHDeleteSync) at the time. So the gate narrows the fault
-   and does not remove it. What remained was the parameter block: the main
-   task may read it again after the call has returned to the task, so a task
-   follows each call with a barrier call before it leaves the gate (mp.c).
-   FMSYNC(call) makes the call inside the gate on a task, with the barrier
-   after it, and as it is elsewhere. */
+/* The File Manager calls of a task (mp.c). The system reads a task's
+   parameter block again, through ioNamePtr, after the synchronous call has
+   returned to the task, so neither the block nor its name may be on the
+   task's stack or in memory the task reuses at once. FMPB(fn, pb) makes
+   the synchronous call fn(pb) (a PB...Sync function, pb a pointer to its
+   parameter block): on a task with a copy of the block and of its name in
+   one of the task's own slots, which stay the task's and are used again
+   only some calls later, and the results copied back to pb; elsewhere it
+   is fn(pb). FMPB2 is the same for a call whose block names a second name
+   at ioMisc (PBHRenameSync) or ioNewName (PBCatMoveSync).
+   __mac_fm_flags (exported; tests set it before the first thread) chooses
+   the scheme; mp.c says what each was measured to do. */
+short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2);
+#define FMPB(fn, pb) __mac_fm_pb((short (*)(void *))(fn), (pb), sizeof *(pb), 0)
+#define FMPB2(fn, pb) __mac_fm_pb((short (*)(void *))(fn), (pb), sizeof *(pb), 1)
+extern unsigned long __mac_fm_flags;
+enum {
+  MAC_FM_BARRIER = 0x1,     /* a barrier call (PBHGetVolSync on a block of the task's) after each call */
+  MAC_FM_NO_SLOTS = 0x2,    /* the caller's block (implies MAC_FM_BARRIER unless MAC_FM_BARE) */
+  MAC_FM_GATE = 0x4,        /* the tasks' calls one at a time, in turn (the gate) */
+  MAC_FM_BARE = 0x8,        /* with MAC_FM_NO_SLOTS: no barrier either (experiments only) */
+  MAC_FM_POISON_NOW = 0x10, /* experiment: a bad ioNamePtr in the slot as soon as the call returns */
+  MAC_FM_POISON_PREV = 0x20,/* experiment: a bad ioNamePtr in the slot of the call before, once this one returns */
+  MAC_FM_RING_SHIFT = 8     /* bits 8-11: slots per task (1 or 2; 0 is the default, 2) */
+};
+/* The old form: FMSYNC(call) makes the call on a task with a barrier call
+   after it (inside the gate with MAC_FM_GATE), for a block that FMPB
+   cannot copy. */
 void __mac_fm_enter(void);
 short __mac_fm_leave(short err);
 #define FMSYNC(call) (__mac_fm_enter(), __mac_fm_leave(call))
@@ -204,6 +225,8 @@ static __inline__ void __mac_cwd(short *vref, long *dir) {
   *dir = 0;
 }
 #define FMSYNC(call) (call)
+#define FMPB(fn, pb) (fn(pb))
+#define FMPB2(fn, pb) (fn(pb))
 static __inline__ void __mac_cwd_set(short vref, long dir) {
   (void)vref;
   (void)dir;
