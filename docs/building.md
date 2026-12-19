@@ -315,8 +315,11 @@ links both archives before `libmacrt.a`, and starts the program at
   `on_exit` and `__cxa_atexit` (the last registered first; the list,
   of 64 entries, is the C library's own, so it does not depend on the
   linker), then the destructor table, last entry first, then closes
-  the sockets and the console. A hook that calls `exit` does not stop
-  the hooks not yet run; each runs once. In MP mode a task's `exit` is
+  the sockets and the console. A `FILE` that is still open is flushed
+  (picolibc's `stdio-exit-flush`: a constructor puts the flush on that
+  list at start-up, so it runs after the functions `main` registered).
+  A hook that calls `exit` does not stop the hooks not yet run; each
+  runs once. In MP mode a task's `exit` is
   made by the main thread at its next wait in the library or in an
   event call (`WaitNextEvent`, `GetNextEvent`, so also inside a modal
   dialog); a main thread that computes runs it when it next waits.
