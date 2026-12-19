@@ -211,6 +211,7 @@ unsigned long __mac_sock_backoffs;
 static int net_enter(void) {
   if (__mac_mp_on_task()) {
     int n;
+    __mac_mp_pace(0); /* no turn: the driver's work comes later, at interrupt time */
     for (n = 0; n < BACKOFF_N && __mac_mp_main_owed_us() > OWED_US &&
                 !__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST); n++) {
       AbsoluteTime when = AddDurationToAbsolute(BACKOFF_MS, UpTime());
@@ -395,8 +396,13 @@ static void sock_idle(void) {
   in = 1;
   __atomic_store_n(&spare_short, 0, __ATOMIC_RELEASE);
   __mac_sock_spares[1]++;
+  /* Open Transport makes the stream inside the call, and may read the disk
+     for it: ahead of the tasks' file calls, as the opening below (mp.c,
+     __mac_mp_blue_hold). */
+  __mac_mp_blue_hold(1);
   if (spare_fill())
     __atomic_store_n(&spare_short, 1, __ATOMIC_RELEASE); /* look again at the next wait */
+  __mac_mp_blue_hold(0);
   in = 0;
 }
 #endif
@@ -407,6 +413,10 @@ static void open_driver(void *p) {
     *(OSErr *)p = noErr;
     return;
   }
+  /* Loading TCP/IP reads the disk: ahead of the tasks' file calls
+     (mp.c, __mac_mp_blue_hold; 0.3 to 0.8 s instead of 25 ms behind them,
+     stress_window runs of the integration). */
+  __mac_mp_blue_hold(1);
   err = OpenDriver((ConstStringPtr) "\p.IPP", &ipp);
   if (err != noErr)
     ipp = 0;
@@ -417,6 +427,7 @@ static void open_driver(void *p) {
     __mac_sock_idle = sock_idle;
   }
 #endif
+  __mac_mp_blue_hold(0);
   *(OSErr *)p = err;
 }
 

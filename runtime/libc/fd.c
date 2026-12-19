@@ -26,7 +26,8 @@ OSType _fcreator = 'ttxt';
 /* An open file description: what dup'd descriptors share (the file and its
    offset, or the pipe or socket). The offset is the library's own: every
    read and write gives the File Manager its position (fsFromStart), so pread
-   and pwrite never move it and a call is one File Manager request. */
+   and pwrite never move it (a call is one File Manager request, or a
+   thread's pieces of a large one: file_io). */
 struct ofd {
   short ref;            /* the File Manager's reference number of a file */
   int flags;            /* the open() flags */
@@ -319,7 +320,9 @@ int open(const char *path, int flags, ...) {
     }
   }
   if (flags & O_CREAT) {
+    __mac_cat_change_begin(); /* not inside a listing (mp.h) */
     err = new_file(name);
+    __mac_cat_change_end();
     if (err == dupFNErr) {
       if (flags & O_EXCL)
         return fail(err);
@@ -334,7 +337,17 @@ int open(const char *path, int flags, ...) {
     pb.ioParam.ioVRefNum = vref;
     pb.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
     pb.fileParam.ioDirID = dir;
-    err = rsrc ? FMPB(PBHOpenRFSync, &pb) : FMPB(PBHOpenSync, &pb);
+    {
+      unsigned long g = __mac_replace_gen();
+      err = rsrc ? FMPB(PBHOpenRFSync, &pb) : FMPB(PBHOpenSync, &pb);
+      if (err == fnfErr && __mac_replace_overlap(g)) {
+        /* a rename replaced the file meanwhile (mp.h) */
+        pb.ioParam.ioVRefNum = vref;
+        pb.fileParam.ioDirID = dir;
+        err = rsrc ? FMPB(PBHOpenRFSync, &pb) : FMPB(PBHOpenSync, &pb);
+        __mac_replace_lock(0);
+      }
+    }
   } else {
     ParamBlockRec ob;
     memset(&ob, 0, sizeof ob);
@@ -623,7 +636,7 @@ int fsync(int fd) {
    longer, under the description's length lock, so that two threads whose
    writes past the end fail together never cut off each other's bytes
    (pwrite takes no other lock). */
-static OSErr file_io(struct ofd *o, int wr, void *buf, long *count, long pos, int append, long *at) {
+static OSErr file_io1(struct ofd *o, int wr, void *buf, long *count, long pos, int append, long *at) {
   ParamBlockRec pb;
   OSErr err;
   int tries;
@@ -659,6 +672,29 @@ static OSErr file_io(struct ofd *o, int wr, void *buf, long *count, long pos, in
   if (at)
     *at = append ? pb.ioParam.ioPosOffset : pos + pb.ioParam.ioActCount;
   return err;
+}
+
+/* A thread's file call runs on the main thread's processor time (mp.c,
+   pacing), and one call cannot be paced: a read of a whole 4 MB file
+   kept the main thread from its event loop for 0.5 s (e2e_window,
+   std::fs::read; diagnostic run D11-e2ew-1). So a thread reads and writes
+   in pieces of FILE_PIECE, each one paced. An append stays one call, so
+   that its bytes stay together in the file. */
+#define FILE_PIECE (128L * 1024)
+static OSErr file_io(struct ofd *o, int wr, void *buf, long *count, long pos, int append, long *at) {
+  long want = *count, done = 0, n;
+  OSErr err;
+  if (append || want <= FILE_PIECE || !__mac_mp || !__mac_mp_on_task())
+    return file_io1(o, wr, buf, count, pos, append, at);
+  do {
+    n = want - done < FILE_PIECE ? want - done : FILE_PIECE;
+    err = file_io1(o, wr, (char *)buf + done, &n, pos + done, 0, 0);
+    done += n;
+  } while (err == noErr && n == FILE_PIECE && done < want);
+  *count = done;
+  if (at)
+    *at = pos + done;
+  return done > 0 && err != eofErr ? noErr : err; /* the bytes done, as POSIX */
 }
 
 /* Reads up to n bytes from fd (the console for descriptor 0). */

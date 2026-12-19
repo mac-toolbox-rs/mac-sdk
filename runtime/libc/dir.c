@@ -136,8 +136,23 @@ static int same(const struct snap *a, const struct snap *b) {
 }
 
 /* The snapshot: readings until two in a row agree (at most 6), so that a
-   reading made while the folder changed is not used. */
+   reading made while the folder changed is not used. In MP mode the other
+   threads' changes of the folder tree wait while it is read (mp.h,
+   __mac_cat_list_begin): two readings can agree on a wrong list when a
+   change falls between the calls of each. */
+static struct snap *take_snap_locked(DIR *d);
 static struct snap *take_snap(DIR *d) {
+  struct snap *sn;
+  int saved;
+  __mac_cat_list_begin();
+  sn = take_snap_locked(d);
+  saved = errno;
+  __mac_cat_list_end();
+  errno = saved;
+  return sn;
+}
+
+static struct snap *take_snap_locked(DIR *d) {
   struct snap *a = read_folder(d), *b;
   int tries;
   for (tries = 0; a && tries < 5; tries++) {

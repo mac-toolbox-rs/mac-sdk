@@ -113,6 +113,8 @@ struct mp_thread {
   struct mp_thread *volatile adopt; /* a deferred start this worker's task takes over */
   volatile uint32_t retire;      /* a worker: end the task (make_idle) */
   struct fm_ring *fm;            /* the slots of its task's File Manager calls (moves with the task) */
+  volatile uint32_t start_wait;  /* a task's deferred start: 1 waits for the main thread, 2 started, 3 no room */
+  unsigned long long idle_since; /* a worker: when it went idle (now_us) */
 };
 
 static struct mp_thread main_rec;
@@ -458,6 +460,186 @@ void __mac_mp_wake_main(void) {
     WakeUpProcess(&our_psn);
 }
 
+/* ---- the main thread's share of the blue task (pacing) ----
+   Mac OS 9 runs a task's synchronous File Manager call in the blue task,
+   the main thread's: while it runs, the main thread's own code does not.
+   Tasks that make such calls back to back took the main thread's whole
+   share, so it stopped for as long as they went on: an event loop made no
+   turn, exit never came, a main thread that waited in usleep never woke
+   (reviews: a-files fmstarve, 0 or 1 turns of the main thread in 6 s;
+   a-exit fstall and xq; a-e2e e2e_window, 4.5 to 7.4 s without a turn).
+   The same holds for the network driver's work that a task's socket call
+   brings about (socket.c, net_enter). So before each such call a task asks
+   whether the main thread may be kept waiting (__mac_mp_pace):
+   - The tasks make their File Manager calls one at a time (the turn,
+     pace_turn): the File Manager runs one call at a time in the blue task
+     anyway, and so the main thread waits behind one call at most, not one
+     of each task (four of them kept it 0.1 s in one poll, e2e_window,
+     diagnostic run D15-e2ew-1). A large read or write is made in pieces
+     (fd.c, file_io).
+   - The main thread waits in the library (a loop of polls,
+     __mac_mp_blue_poll, each soon after the last: a lock, a join, a
+     sleep, I/O), or sleeps in WaitNextEvent with time to spare for
+     another call (the last one's length): the turns follow each other at
+     once. A single poll of a thread that does not wait (sched_yield in an
+     event loop) does not count.
+   - The main thread runs its own code (it computes, draws, handles an
+     event), or is in an event call that has run past its sleep: after a
+     call that took d the next one starts PACE_DUTY d later at the
+     earliest (PACE_GAP_MIN_US to PACE_GAP_MAX_US). So the main thread
+     keeps three quarters of the processor's time from the calls, and the
+     tasks' file I/O goes on at a quarter of its rate or less. With bursts
+     of calls instead the main thread stopped 0.6 to 0.7 s in one MPYield
+     of its event loop (D12-e2ew-1 and D13-e2ew-1: 20 calls of 128 KB in
+     736 ms).
+   - The main thread makes a File Manager call, opens the network driver
+     or makes the spare streams (socket.c), or runs the tasks' requests
+     (__mac_mp_blue_hold): the tasks start no new call until it is done
+     (PACE_HOLD_MAX_US at most), so that it does not wait behind them.
+     Open Transport reads the disk while it opens and makes streams, and
+     the main thread's requests at the start of a program made it wait
+     0.7 s behind four file threads (e2e_window, diagnostic run D9-e2ew-1).
+   A socket call needs no turn (the driver's work comes later, at
+   interrupt time): it waits only while the main thread is busy, for the
+   same gap after the last file call.
+   Each change of the main thread's state wakes the tasks that hold
+   (pace_epoch). Measured on Mac OS 9.2.1 under QEMU (one processor): see
+   docs/threads.md. */
+#define PACE_Q_US 20000ULL     /* a wait loop of the main thread lets the tasks go this long */
+#define PACE_TIGHT_US 1000ULL  /* a poll this soon after the last is a wait loop */
+#define PACE_P_US 20000ULL     /* a wait for the turn looks again after this long */
+#define PACE_DUTY 3            /* the gap after a call while the main thread is busy, in calls' lengths */
+#define PACE_GAP_MIN_US 1000ULL
+#define PACE_GAP_MAX_US 100000ULL
+#define PACE_SLACK_US 2000ULL  /* past the sleep of an event call, the main thread is busy again */
+#define PACE_HOLD_MAX_US 2000000ULL /* the most a task holds for the main thread's own call, or waits for a turn */
+unsigned long __mac_pace_mode = 1; /* 0: no pacing (tests) */
+unsigned long __mac_paced, __mac_paced_out; /* holds, and holds that timed out (tests) */
+unsigned long __mac_paced_why[3];          /* holds for: main's own call, an event call, its own code (tests) */
+volatile uint32_t __mac_main_hold;          /* (named for tests) */
+#define main_hold __mac_main_hold
+static volatile uint32_t pace_epoch;   /* changes with the main thread's state */
+static volatile uint32_t pace_waiters;
+static volatile uint32_t main_in_sys;
+/* times in microseconds; written by the main thread, read by the tasks
+   without a lock (a torn read only makes one hold longer or shorter) */
+static volatile unsigned long long main_free_until, main_sleep_until, poll_end;
+static volatile uint32_t pace_turn;            /* a task makes a call in its turn */
+static volatile unsigned long long turn_start, turn_next, turn_len;
+
+static void pace_changed(void) {
+  __atomic_fetch_add(&pace_epoch, 1, __ATOMIC_RELEASE);
+  if (__atomic_load_n(&pace_waiters, __ATOMIC_ACQUIRE))
+    futex_wake(&pace_epoch, INT_MAX);
+}
+
+/* The main thread polls at a wait (__mac_mp_blue_poll, main stack). */
+static void main_at_wait(void) {
+  unsigned long long now = now_us();
+  if (now - poll_end < PACE_TIGHT_US) {
+    main_free_until = now + PACE_Q_US;
+    pace_changed();
+  }
+}
+
+static void main_poll_done(void) {
+  poll_end = now_us();
+}
+
+/* The main thread's own disk or driver work (main thread or a proxy;
+   nests): the tasks start no new call meanwhile. */
+void __mac_mp_blue_hold(int on) {
+  if (!__mac_mp || task_self())
+    return;
+  if (on)
+    __atomic_fetch_add(&main_hold, 1, __ATOMIC_ACQ_REL);
+  else if (__atomic_sub_fetch(&main_hold, 1, __ATOMIC_ACQ_REL) == 0)
+    pace_changed();
+}
+
+/* The main thread enters an event call (sleep: WaitNextEvent's ticks) and
+   comes back. They nest: WaitNextEvent calls GetNextEvent on Mac OS 9. */
+static void main_sys_enter(long sleep) {
+  int held = __atomic_load_n(&pace_waiters, __ATOMIC_ACQUIRE) != 0;
+  if (__atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE)) {
+    __atomic_fetch_add(&main_in_sys, 1, __ATOMIC_ACQ_REL);
+    return;
+  }
+  main_sleep_until = now_us() + (sleep > 0 ? (unsigned long long)sleep * 16667 : 0);
+  __atomic_store_n(&main_in_sys, 1, __ATOMIC_RELEASE);
+  pace_changed();
+  /* the tasks that held start their calls now, while the main thread
+     waits, not at the scheduler's next turn, which came after the main
+     thread had left its event call and held them again (fmstarve with
+     WaitNextEvent: 11 calls in 6 s with a 2 ms sleep between, run
+     D5-starved2-1) */
+  if (held)
+    MPYield();
+}
+
+static void main_sys_leave(void) {
+  if (__atomic_sub_fetch(&main_in_sys, 1, __ATOMIC_ACQ_REL) == 0)
+    pace_changed();
+}
+
+static int main_free(unsigned long long now, int sys) {
+  return now < main_free_until || (sys && now + turn_len < main_sleep_until + PACE_SLACK_US);
+}
+
+/* Before a task's File Manager call (fm) or socket call. Gives 1 when the
+   task has the turn: then __mac_mp_pace_done must follow the call. */
+int __mac_mp_pace(int fm) {
+  unsigned long long first = 0;
+  if (!(__mac_pace_mode & 1) || !__mac_mp || !task_self())
+    return 0;
+  for (;;) {
+    uint32_t e = __atomic_load_n(&pace_epoch, __ATOMIC_ACQUIRE);
+    unsigned long long now = now_us(), until;
+    int hold = __atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) != 0;
+    int sys = __atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE) != 0;
+    int fr = !hold && main_free(now, sys);
+    if (!first)
+      first = now;
+    if (now - first >= PACE_HOLD_MAX_US) {
+      __atomic_fetch_add(&__mac_paced_out, 1, __ATOMIC_RELAXED);
+      return 0;
+    }
+    if (!hold && (fr || now >= turn_next)) {
+      if (!fm)
+        return 0;
+      /* the turn; one a task kept far too long (it ended in its call) is taken over */
+      if (!__atomic_exchange_n(&pace_turn, 1, __ATOMIC_ACQ_REL) || now - turn_start > PACE_HOLD_MAX_US) {
+        turn_start = now_us();
+        return 1;
+      }
+    }
+    if (first == now && !fr) {
+      __atomic_fetch_add(&__mac_paced, 1, __ATOMIC_RELAXED);
+      __mac_paced_why[hold ? 0 : sys ? 1 : 2]++;
+    }
+    __atomic_fetch_add(&pace_waiters, 1, __ATOMIC_ACQ_REL);
+    until = now + PACE_P_US;
+    if (!hold && !fr && turn_next > now && turn_next < until)
+      until = turn_next;
+    while (__atomic_load_n(&pace_epoch, __ATOMIC_ACQUIRE) == e && now_us() < until)
+      futex_wait(&pace_epoch, e, until);
+    __atomic_fetch_sub(&pace_waiters, 1, __ATOMIC_ACQ_REL);
+  }
+}
+
+/* After a call made in the task's turn. */
+void __mac_mp_pace_done(void) {
+  unsigned long long now = now_us(), d = now - turn_start, gap = PACE_DUTY * d;
+  turn_len = d;
+  if (gap < PACE_GAP_MIN_US)
+    gap = PACE_GAP_MIN_US;
+  if (gap > PACE_GAP_MAX_US)
+    gap = PACE_GAP_MAX_US;
+  turn_next = now + gap; /* counts only while the main thread is busy */
+  __atomic_store_n(&pace_turn, 0, __ATOMIC_RELEASE);
+  pace_changed();
+}
+
 /* ---- the File Manager calls of a task (mp.h) ----
 
    Mac OS 9 runs a task's synchronous File Manager call in the main (blue)
@@ -626,10 +808,18 @@ short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2) 
   unsigned long fl = __mac_fm_flags;
   struct fm_ring *r, *slots = NULL;
   short err;
-  int barrier = (fl & MAC_FM_BARRIER) != 0, gate;
-  if (!__mac_mp || !(t = task_self()))
+  int barrier = (fl & MAC_FM_BARRIER) != 0, gate, turn;
+  if (!__mac_mp)
     return fn(pb);
+  if (!(t = task_self())) {
+    /* the main thread's own call: the tasks hold theirs until it is done */
+    __mac_mp_blue_hold(1);
+    err = fn(pb);
+    __mac_mp_blue_hold(0);
+    return err;
+  }
   r = ring_of(t);
+  turn = __mac_mp_pace(1);
   if (r && !(fl & MAC_FM_NO_SLOTS) && size <= FM_PB_MAX)
     slots = r;
   if (!slots && !(fl & MAC_FM_BARE))
@@ -684,6 +874,8 @@ short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2) 
     PBHGetVolSync(r ? &r->barrier : &fm_barrier);
   if (gate)
     gate_leave();
+  if (turn)
+    __mac_mp_pace_done();
   return err;
 }
 
@@ -705,6 +897,115 @@ short __mac_fm_leave(short err) {
       gate_leave();
   }
   return err;
+}
+
+/* ---- folder listings against changes (mp.h) ----
+   A listing reads a folder by index, one call an item; a create, delete or
+   rename by another thread between two of those calls shifts the indexes,
+   so the listing misses an item or gives one twice (a-files runs
+   S1-direct: 119 missing and 119 twice in 3077 listings), which the
+   routed calls never did (the main thread made them one at a time). So the
+   changes of the folder tree share one word with the listings: a change
+   counts itself in (any number at once), and a listing sets the top bit,
+   which keeps new changes out, and waits until the ones in progress are
+   done. One listing at a time. Turns alternate: a listing does not start
+   while changes wait that an earlier listing kept out (cat_waiting), so
+   two threads that list again and again cannot keep the changes out for
+   good (a first version without it kept the main thread's fopen waiting
+   for more than 60 s behind two listers, run F2-listd-2). */
+#define CAT_LISTING 0x80000000u
+volatile uint32_t __mac_cat_word; /* (named for tests) */
+#define cat_word __mac_cat_word
+static volatile uint32_t cat_waiting; /* changes waiting for a listing to end */
+
+void __mac_cat_change_begin(void) {
+  int counted = 0;
+  if (!__mac_mp)
+    return;
+  for (;;) {
+    uint32_t s = __atomic_load_n(&cat_word, __ATOMIC_ACQUIRE);
+    if (s & CAT_LISTING) {
+      if (!counted) {
+        counted = 1;
+        __atomic_fetch_add(&cat_waiting, 1, __ATOMIC_ACQ_REL);
+      }
+      futex_wait(&cat_word, s, 0);
+    } else if (__atomic_compare_exchange_n(&cat_word, &s, s + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      if (counted && __atomic_sub_fetch(&cat_waiting, 1, __ATOMIC_ACQ_REL) == 0)
+        futex_wake(&cat_waiting, INT_MAX);
+      return;
+    }
+  }
+}
+
+void __mac_cat_change_end(void) {
+  if (!__mac_mp)
+    return;
+  if (__atomic_sub_fetch(&cat_word, 1, __ATOMIC_ACQ_REL) == CAT_LISTING)
+    futex_wake(&cat_word, INT_MAX);
+}
+
+void __mac_cat_list_begin(void) {
+  uint32_t s, w;
+  if (!__mac_mp)
+    return;
+  for (;;) {
+    s = __atomic_load_n(&cat_word, __ATOMIC_ACQUIRE);
+    if (s & CAT_LISTING)
+      futex_wait(&cat_word, s, 0);
+    else if ((w = __atomic_load_n(&cat_waiting, __ATOMIC_ACQUIRE)) != 0)
+      futex_wait(&cat_waiting, w, 0); /* the changes' turn */
+    else if (__atomic_compare_exchange_n(&cat_word, &s, s | CAT_LISTING, 0, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE))
+      break;
+  }
+  while ((s = __atomic_load_n(&cat_word, __ATOMIC_ACQUIRE)) != CAT_LISTING)
+    futex_wait(&cat_word, s, 0);
+}
+
+void __mac_cat_list_end(void) {
+  if (!__mac_mp)
+    return;
+  __atomic_fetch_and(&cat_word, ~CAT_LISTING, __ATOMIC_ACQ_REL);
+  futex_wake(&cat_word, INT_MAX);
+}
+
+/* ---- renames against lookups (mp.h) ----
+   rename over an existing file deletes it and then renames the new one in
+   its place; a thread that looked the name up in between found nothing
+   (a-files runs S3-atomic2: readers missed the target 4 times in 2300
+   opens), and two renames onto one name mixed their steps (ENOENT). So
+   renames are made one at a time (repl_lock, a mutex: any thread, the main
+   thread polling as in its other waits), with repl_gen odd while one is in
+   progress, and a lookup that finds no file looks again, under the lock,
+   when a rename overlapped it. */
+static int mlock(pthread_mutex_t *m, const struct timespec *abstime, int try);
+int __mac_mp_mutex_unlock(pthread_mutex_t *m);
+static pthread_mutex_t repl_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile uint32_t repl_gen;
+
+void __mac_replace_lock(int on) {
+  if (!__mac_mp)
+    return;
+  if (on) {
+    mlock(&repl_lock, NULL, 0);
+    __atomic_fetch_add(&repl_gen, 1, __ATOMIC_ACQ_REL);
+  } else {
+    if (repl_gen & 1)
+      __atomic_fetch_add(&repl_gen, 1, __ATOMIC_ACQ_REL);
+    __mac_mp_mutex_unlock(&repl_lock);
+  }
+}
+
+unsigned long __mac_replace_gen(void) {
+  return __mac_mp ? __atomic_load_n(&repl_gen, __ATOMIC_ACQUIRE) : 0;
+}
+
+int __mac_replace_overlap(unsigned long g) {
+  if (!__mac_mp || (!(g & 1) && __atomic_load_n(&repl_gen, __ATOMIC_ACQUIRE) == g))
+    return 0;
+  mlock(&repl_lock, NULL, 0); /* the rename is done: look again, none starts meanwhile */
+  return 1;
 }
 
 /* The calls the calling task made through its slots (tests). */
@@ -925,6 +1226,7 @@ int __mac_mp_proxies(void) {
 
 /* Runs the queued requests (main thread only; not nested), or hands them to
    proxies. */
+static int serve_hold; /* service() holds the tasks (__mac_mp_blue_hold) */
 static void service(void) {
   struct request *r;
   if (servicing)
@@ -945,7 +1247,18 @@ static void service(void) {
       owed_since = 0;
     if (r->wait && to_proxy(r))
       continue;
+    /* The tasks start no new File Manager call while the main thread runs
+       a request for one of them: its own disk or driver work would wait
+       behind theirs (pacing, above). */
+    if (!serve_hold) {
+      serve_hold = 1;
+      __mac_mp_blue_hold(1);
+    }
     run_request(r);
+  }
+  if (serve_hold) {
+    serve_hold = 0;
+    __mac_mp_blue_hold(0);
   }
   servicing = 0;
 }
@@ -956,6 +1269,10 @@ static void service(void) {
 void __mac_mp_leave_service(void) {
   servicing = 0;
   in_hook = 0;
+  if (serve_hold) {
+    serve_hold = 0;
+    __mac_mp_blue_hold(0);
+  }
 }
 
 /* ---- task death ---- */
@@ -1022,6 +1339,7 @@ void __mac_mp_blue_poll(void) {
   now = TickCount();
   if (on_main_stack(stack_pointer())) {
     poll_tick = now;
+    main_at_wait();
     serve_tasks();
   }
   if (now != last) {
@@ -1038,6 +1356,8 @@ void __mac_mp_blue_poll(void) {
   }
   __mac_blue_yield(); /* the proxies, and the main thread from a proxy */
   MPYield();
+  if (on_main_stack(stack_pointer()))
+    main_poll_done();
 }
 
 /* ---- the main thread's service inside the program's event calls ----
@@ -1106,16 +1426,26 @@ static void event_hook(void) {
 
 static pascal Boolean gne_patch(short mask, EventRecord *ev) {
   Boolean r;
+  int top = on_main_stack(stack_pointer()) && !in_poll;
   event_hook();
+  if (top)
+    main_sys_enter(0);
   r = (Boolean)CallUniversalProc(old_gne, GNE_INFO, mask, ev);
+  if (top)
+    main_sys_leave();
   event_hook();
   return r;
 }
 
 static pascal Boolean wne_patch(short mask, EventRecord *ev, long sleep, RgnHandle rgn) {
   Boolean r;
+  int top = on_main_stack(stack_pointer()) && !in_poll;
   event_hook();
+  if (top)
+    main_sys_enter(sleep);
   r = (Boolean)CallUniversalProc(old_wne, WNE_INFO, mask, ev, sleep, rgn);
+  if (top)
+    main_sys_leave();
   event_hook();
   return r;
 }
@@ -1337,6 +1667,11 @@ static volatile uint32_t workers_made, workers_busy;
 /* 0 when the main thread could not make a worker (no room for its stack). */
 int __mac_can_grow = 1;
 static unsigned long worker_stack_default = 65536;
+/* The stack of a thread whose attributes give no size: the plan's when the
+   program declared one (pool.c), else DEFAULT_STACK, as before the plan:
+   64 KB doubled what a thread of a C program cost and halved how many fit
+   (22 at once against 46, a-heap runs S-R-1, S-B-1). */
+static unsigned long pthread_default_stack = DEFAULT_STACK;
 static unsigned long can_grow_retry;
 extern unsigned long __mac_pool_workers(void), __mac_pool_proxies(void);
 extern unsigned long __mac_pool_thread_stack(void), __mac_pool_toolbox_reserve(void);
@@ -1376,11 +1711,21 @@ static struct mp_thread *take_pending_locked(unsigned long size) {
   return NULL;
 }
 
+/* Tells the task that created deferred start p whether it has a worker (2)
+   or none could be had (3); p may be reused once this is stored. */
+static void start_verdict(struct mp_thread *p, uint32_t v) {
+  if (__atomic_load_n(&p->start_wait, __ATOMIC_ACQUIRE) != 1)
+    return;
+  __atomic_store_n(&p->start_wait, v, __ATOMIC_RELEASE);
+  futex_wake(&p->start_wait, INT_MAX);
+}
+
 /* Gives worker t the deferred start p (its task moves to p's record). */
 static void hand_over(struct mp_thread *t, struct mp_thread *p) {
   t->adopt = p;
   __atomic_store_n(&t->has_job, 1, __ATOMIC_RELEASE);
   MPSignalSemaphore(t->sem);
+  start_verdict(p, 2);
 }
 
 /* Worker t's thread was joined or ended detached: t takes a deferred start
@@ -1399,6 +1744,7 @@ static void make_idle(struct mp_thread *t) {
   struct mp_thread *p;
   int retire = 0;
   __atomic_store_n(&t->state, IDLE, __ATOMIC_RELEASE);
+  t->idle_since = now_us();
   __mac_ll_lock(&workers_lock);
   workers_busy--; /* p was counted busy when it was queued */
   p = take_pending_locked(t->size);
@@ -1518,6 +1864,7 @@ static struct mp_thread *new_record(unsigned long size) {
   if (t) {
     t->has_job = 0;
     t->retire = 0;
+    t->start_wait = 0;
     t->adopt = NULL;
     t->lo = t->hi = NULL;
     t->err = 0;
@@ -1570,10 +1917,17 @@ static void make_waker(void) {
 }
 
 /* Makes t's task (main thread). */
+#define TASK_WEIGHT 25 /* a thread's task (MPSetTaskWeight); mp.h, MAC_THREAD_CONFIG_EQUAL_WEIGHT */
 static int start_worker(struct mp_thread *t) {
   MPTaskID id;
   if ((__mac_mp_create_status = MPCreateTask(worker_entry, t, t->size, term_queue, t, 0, 0, &id)) != noErr)
     return 0;
+  /* The main task keeps the default weight, 100: a thread that computes
+     took two thirds of the processor from an event loop beside four file
+     threads, and the loop's first turn came after 1.0 to 1.3 s; 0.67 to
+     0.82 s with weight 25 (e2e_window, runs F15-e2ew-P3 and -P3W25). */
+  if (!(__mac_thread_config_bits() & MAC_THREAD_CONFIG_EQUAL_WEIGHT) && PRESENT(MPSetTaskWeight))
+    MPSetTaskWeight(id, TASK_WEIGHT);
   __atomic_fetch_add(&workers_made, 1, __ATOMIC_ACQ_REL);
   if (!waker_tried)
     make_waker();
@@ -1608,6 +1962,8 @@ static void give_job(struct mp_thread *t, void *(*start)(void *), void *arg, int
 /* The main thread's part: gives the deferred starts to idle workers that
    fit, else makes their tasks while the heap has room; retries a full heap
    once a second. */
+static void trim_workers(void);
+
 static void workers_service(void) {
   struct mp_thread *t, *w;
   if (!__mac_can_grow && TickCount() - can_grow_retry >= 60) {
@@ -1615,8 +1971,10 @@ static void workers_service(void) {
     if (room_for_stack(worker_stack_default))
       __mac_can_grow = 1;
   }
-  if (!__atomic_load_n(&pending_workers, __ATOMIC_ACQUIRE))
+  if (!__atomic_load_n(&pending_workers, __ATOMIC_ACQUIRE)) {
+    trim_workers();
     return;
+  }
   for (;;) {
     __mac_ll_lock(&workers_lock);
     t = take_pending_locked(0xFFFFFFFFUL);
@@ -1631,15 +1989,48 @@ static void workers_service(void) {
       continue;
     }
     if (!room_for_stack(t->size) || !start_worker(t)) {
-      /* no room: it waits for a worker that goes idle, or for room */
+      /* no room: the creating task gets EAGAIN (it waits for this answer:
+         a start that waited here for a worker to go idle never ran when
+         every worker's thread waited for its own child, a-heap runs D-R) */
       __mac_ll_lock(&workers_lock);
-      t->idle_next = pending_workers;
-      pending_workers = t;
+      workers_busy--;
       __mac_ll_unlock(&workers_lock);
       __mac_can_grow = 0;
       can_grow_retry = TickCount();
-      break;
+      start_verdict(t, 3);
+      continue;
     }
+    start_verdict(t, 2);
+  }
+}
+
+/* Ends one worker that has been idle for IDLE_KEEP_US, beyond the ones the
+   program declared (main thread, at its waits), so that a burst of threads
+   does not keep its stacks for good (a-heap runs T3-Rc: 1000 spawns kept
+   about 71 KB a thread they had run at once). */
+#define IDLE_KEEP_US 2000000ULL
+static void trim_workers(void) {
+  struct mp_thread **l, **old = NULL, *t;
+  unsigned long idle = 0;
+  unsigned long long now = now_us();
+  if (!__atomic_load_n(&idle_workers, __ATOMIC_ACQUIRE))
+    return;
+  __mac_ll_lock(&workers_lock);
+  for (l = &idle_workers; *l; l = &(*l)->idle_next) {
+    idle++;
+    if (now - (*l)->idle_since >= IDLE_KEEP_US && (!old || (*l)->idle_since < (*old)->idle_since))
+      old = l;
+  }
+  t = NULL;
+  if (old && idle > __mac_pool_workers()) {
+    t = *old;
+    *old = t->idle_next;
+  }
+  __mac_ll_unlock(&workers_lock);
+  if (t) {
+    t->retire = 1;
+    __atomic_store_n(&t->has_job, 1, __ATOMIC_RELEASE);
+    MPSignalSemaphore(t->sem);
   }
 }
 
@@ -1649,6 +2040,8 @@ void __mac_workers_init_mp(void) {
   if (size < MIN_STACK)
     size = MIN_STACK;
   worker_stack_default = size;
+  if (__mac_pool_flags() & MEMC_DECLARED)
+    pthread_default_stack = size;
   for (k = 0; k < n; k++) {
     struct mp_thread *t = new_record(size);
     if (!t || !start_worker(t)) {
@@ -1674,7 +2067,7 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                             void *(*start)(void *), void *arg) {
   struct mp_thread *t, *w;
   /* no size given: the plan's (pool.c), which the workers made at start-up have */
-  unsigned long size = attr && attr->__stacksize ? attr->__stacksize : worker_stack_default;
+  unsigned long size = attr && attr->__stacksize ? attr->__stacksize : pthread_default_stack;
   int detached = attr && attr->__detach == PTHREAD_CREATE_DETACHED;
   if (size < MIN_STACK)
     size = MIN_STACK;
@@ -1720,23 +2113,40 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   /* a worker may have gone idle since take_idle */
   w = take_idle_locked(size);
   if (!w) {
+    t->start_wait = 1;
     t->idle_next = pending_workers;
     pending_workers = t;
     workers_busy++;
   }
   __mac_ll_unlock(&workers_lock);
-  *thread = (pthread_t)t;
   if (w) {
     hand_over(w, t);
+    *thread = (pthread_t)t;
     __mac_pool_note_workers(workers_made, workers_busy, 0);
     return 0;
   }
   __mac_pool_note_workers(workers_made, workers_busy, 1);
   /* Workers are made when first needed (pool.c), so a task's spawn may
-     find none: the main thread makes its task at its next wait. A main
-     thread asleep in WaitNextEvent is woken for it (by the waker: this task
-     goes on at once). */
+     find none: the main thread makes its task at its next wait (a main
+     thread asleep in WaitNextEvent is woken for it), or a worker that goes
+     idle takes it. The task waits for that answer, so that it gets EAGAIN
+     when the heap has no room for another stack, as a create on the main
+     thread does, rather than a thread that never runs. */
   __mac_mp_wake_main();
+  {
+    uint32_t v;
+    while ((v = __atomic_load_n(&t->start_wait, __ATOMIC_ACQUIRE)) == 1)
+      futex_wait(&t->start_wait, 1, 0);
+    if (v == 3) {
+      __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
+      __atomic_store_n(&t->state, IDLE, __ATOMIC_RELEASE);
+      __atomic_fetch_sub(&live, 1, __ATOMIC_ACQ_REL);
+      futex_wake(&live, INT_MAX);
+      drop_record(t);
+      return EAGAIN;
+    }
+  }
+  *thread = (pthread_t)t;
   return 0;
 }
 
@@ -1817,6 +2227,47 @@ static int deadline_of(const struct timespec *abstime, unsigned long long *deadl
   return 0;
 }
 
+/* The main thread's turn at a mutex. A task that unlocks a mutex takes
+   it again at once if it wants it (the lock is not fair), while the main
+   thread, which polls and serves the tasks rather than sleeping on a
+   semaphore, notices a free mutex only at its next turn: it waited 0.2 to
+   15 s for a mutex that tasks took again and again, and exit's flush of
+   the stdio FILEs (picolibc's stdio-exit-flush, a FILE lock each) never
+   finished while a task kept writing to a FILE (a-exit runs R7-xqH-rt). So
+   when the main thread waits for a mutex, the next unlock hands the mutex
+   to it, still locked: main_wait names the mutex, and main_wait_state is
+   1 while the main thread waits, 2 once the mutex is its own. Only the main
+   thread on its own stack does this (not a proxy, which is a thread of the
+   main task too). */
+static pthread_mutex_t *volatile main_wait;
+static volatile uint32_t main_wait_state;
+
+static int main_mlock(pthread_mutex_t *m, unsigned long long deadline) {
+  volatile uint32_t *state = (volatile uint32_t *)&m->__count;
+  uint32_t one = 1;
+  main_wait = m;
+  __atomic_store_n(&main_wait_state, 1, __ATOMIC_SEQ_CST);
+  for (;;) {
+    if (__atomic_exchange_n(state, 2, __ATOMIC_ACQ_REL) == 0 ||
+        __atomic_load_n(&main_wait_state, __ATOMIC_ACQUIRE) == 2)
+      break;
+    if (deadline && now_us() >= deadline) {
+      if (__atomic_compare_exchange_n(&main_wait_state, &one, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        main_wait = NULL;
+        return ETIMEDOUT;
+      }
+      break; /* handed over meanwhile */
+    }
+    __mac_mp_blue_poll();
+    /* a handover leaves the word at 2: the exchange above sees it locked */
+    if (__atomic_load_n(&main_wait_state, __ATOMIC_ACQUIRE) == 2)
+      break;
+  }
+  __atomic_store_n(&main_wait_state, 0, __ATOMIC_RELEASE);
+  main_wait = NULL;
+  return 0;
+}
+
 static int mlock(pthread_mutex_t *m, const struct timespec *abstime, int try) {
   pthread_t me = (pthread_t)self();
   volatile uint32_t *state = (volatile uint32_t *)&m->__count;
@@ -1834,13 +2285,19 @@ static int mlock(pthread_mutex_t *m, const struct timespec *abstime, int try) {
       return EBUSY;
     if (deadline_of(abstime, &deadline))
       return ETIMEDOUT;
-    if (c != 2)
-      c = __atomic_exchange_n(state, 2, __ATOMIC_ACQUIRE);
-    while (c != 0) {
-      if (futex_wait(state, 2, deadline) == ETIMEDOUT &&
-          __atomic_load_n(state, __ATOMIC_RELAXED) != 0)
-        return ETIMEDOUT;
-      c = __atomic_exchange_n(state, 2, __ATOMIC_ACQUIRE);
+    if (me == (pthread_t)&main_rec && on_main_stack(stack_pointer())) {
+      int err = main_mlock(m, deadline);
+      if (err)
+        return err;
+    } else {
+      if (c != 2)
+        c = __atomic_exchange_n(state, 2, __ATOMIC_ACQUIRE);
+      while (c != 0) {
+        if (futex_wait(state, 2, deadline) == ETIMEDOUT &&
+            __atomic_load_n(state, __ATOMIC_RELAXED) != 0)
+          return ETIMEDOUT;
+        c = __atomic_exchange_n(state, 2, __ATOMIC_ACQUIRE);
+      }
     }
   }
   m->__owner = me;
@@ -1861,6 +2318,14 @@ int __mac_mp_mutex_unlock(pthread_mutex_t *m) {
   }
   m->__owner = NULL;
   if (__atomic_fetch_sub(state, 1, __ATOMIC_RELEASE) != 1) {
+    uint32_t one = 1;
+    /* waited for: the main thread first, still locked (mlock) */
+    if (main_wait == m && (pthread_t)self() != (pthread_t)&main_rec &&
+        __atomic_compare_exchange_n(&main_wait_state, &one, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      m->__owner = (pthread_t)&main_rec;
+      __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+      return 0;
+    }
     __atomic_store_n(state, 0, __ATOMIC_RELEASE);
     futex_wake(state, 1);
   }
