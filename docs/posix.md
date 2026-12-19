@@ -90,17 +90,30 @@ Manager. The functions above work the same from any thread:
   `lseek`, `pread`, `pwrite`, `fsync`, `close`, `stat`, `fstat`,
   `unlink`, `rename`, `mkdir`, `rmdir`, the directory calls, `getcwd`,
   `realpath`, `access`, `chmod`, `fchmod`, `chown`, `fchown`, `flock`,
-  `futimens`, `mkdtemp` and the others on paths and file descriptors)
-  where Gestalt says that the File Manager is MP-safe (Mac OS 9). They
-  run while the main thread computes. The C library copies each call's
-  parameter block and names into memory of the thread's own, because the
-  system reads them again after the call has returned.
+  `futimens`, `mkdtemp`, `fcntl` on such a descriptor, and the others on
+  paths and file descriptors) where Gestalt says that the File Manager
+  is MP-safe (Mac OS 9). The C library copies each call's parameter
+  block and names into memory of the thread's own, because the system
+  reads them again after the call has returned. The system runs these
+  calls on the main thread's processor time, so the threads pace them
+  to leave the main thread its share (see
+  [Threads](threads.md#preemptive-threads-powerpc)).
+- Between threads, a folder listing and a change of the folder tree do
+  not mix: `readdir` reads its folder while no thread creates, deletes
+  or renames anything (a create, `unlink`, `rename`, `mkdir` or `rmdir`
+  waits for the listing, and a listing for the changes in progress;
+  they take turns), so it gives each item once. `rename` onto an
+  existing file deletes it and then renames the file in its place; in
+  MP mode renames are made one at a time, and an `open` or `stat` that
+  finds no file while a rename was in progress looks again after it, so
+  other threads never find the path missing.
 - A thread makes its own `AF_INET` socket calls where the Device
   Manager and deferred tasks are MP-safe (Mac OS 9), and its own `poll`
   and `select` when every descriptor is a file or such a socket.
 - The main thread makes the other calls for the thread, at its next wait
   in the library or in `WaitNextEvent` or `GetNextEvent`: `chdir` (it
-  sets the program's current folder), `fcntl`, `dup2`, `ioctl`, pipes,
+  sets the program's current folder), `fcntl` on a descriptor the
+  thread may not use itself, `dup2`, `ioctl`, pipes,
   FIFOs and `AF_UNIX` sockets, `mmap` and the other mapping calls,
   `shm_open`, `uname`, `gethostname`, the console, the resolver
   (`getaddrinfo`, `gethostbyname`), `exit`, and every file call where

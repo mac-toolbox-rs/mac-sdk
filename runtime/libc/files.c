@@ -38,7 +38,9 @@ int unlink(const char *path) {
   OSErr err;
   if (__mac_path(path, name) < 0)
     return -1;
+  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
   err = h_delete(name);
+  __mac_cat_change_end();
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
@@ -74,12 +76,54 @@ static OSErr folder_id(const unsigned char *path, unsigned len, long *dir) {
   return err;
 }
 
-/* Moves path into the folder dir (same volume only). */
+/* The real vRefNum of the volume that path is on: the volume it names, or
+   the current folder's. */
+static OSErr volume_of(const unsigned char *path, short *vref) {
+  HParamBlockRec pb;
+  Str255 scratch;               /* PBHGetVInfo writes the volume's name here */
+  long dir;
+  memcpy(scratch, path, (size_t)path[0] + 1);
+  memset(&pb, 0, sizeof pb);
+  pb.volumeParam.ioNamePtr = scratch;
+  __mac_cwd(&pb.volumeParam.ioVRefNum, &dir);
+  pb.volumeParam.ioVolIndex = -1;
+  {
+    OSErr err = FMPB(PBHGetVInfoSync, &pb);
+    if (err != noErr)
+      return err;
+  }
+  *vref = pb.volumeParam.ioVRefNum;
+  return noErr;
+}
+
+/* Whether a Mac path starts with a volume name ("Disk:a", not ":a" or "a"). */
+static int names_volume(const unsigned char *path) {
+  unsigned i;
+  if (path[0] == 0 || path[1] == ':')
+    return 0;
+  for (i = 1; i <= path[0]; i++)
+    if (path[i] == ':')
+      return 1;
+  return 0;
+}
+
+/* Moves path into the folder dir (same volume only). A path that names its
+   volume is moved on that volume: with the current folder's vRefNum the
+   File Manager took dir as a folder of the current folder's volume and
+   failed (-127 when the current folder was on another volume; a-e2e
+   rename_x, T-rnx). */
 static OSErr move(unsigned char *path, long dir) {
   CMovePBRec pb;
   memset(&pb, 0, sizeof pb);
   pb.ioNamePtr = path;
-  __mac_cwd(&pb.ioVRefNum, &pb.ioDirID);
+  if (names_volume(path)) {
+    OSErr err = volume_of(path, &pb.ioVRefNum);
+    if (err != noErr)
+      return err;
+    pb.ioDirID = 0;
+  } else {
+    __mac_cwd(&pb.ioVRefNum, &pb.ioDirID);
+  }
   pb.ioNewName = NULL;
   pb.ioNewDirID = dir;
   return FMPB2(PBCatMoveSync, &pb);
@@ -92,8 +136,27 @@ static int fail(OSErr err) {
 
 /* Within a folder this is the File Manager's Rename. Into another folder
    it is Rename and CatMove (HFS volumes; EXDEV across volumes). As in
-   POSIX, a file already at the new path is replaced. */
+   POSIX, a file already at the new path is replaced: deleted, then the
+   file renamed in its place. In MP mode other threads must not see the
+   moment between, and two renames onto one path must not mix their steps
+   (a-files runs S3-atomic2: readers found the target missing, and renames
+   failed with ENOENT): renames are made one at a time under the replace
+   lock, and an open or stat that finds no file while a rename was in
+   progress waits for it and looks again (mp.h, __mac_replace_overlap).
+   Mac OS has no call that replaces a file in one step (PBExchangeFiles
+   swaps the contents of two files that both stay). */
+static int rename_locked(const char *from, const char *to);
 int rename(const char *from, const char *to) {
+  int r;
+  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
+  __mac_replace_lock(1);
+  r = rename_locked(from, to);
+  __mac_replace_lock(0);
+  __mac_cat_change_end();
+  return r;
+}
+
+static int rename_locked(const char *from, const char *to) {
   Str255 a, b, mid;
   OSErr err;
   long dir;
@@ -121,6 +184,16 @@ int rename(const char *from, const char *to) {
   err = folder_id(b, sb, &dir);
   if (err != noErr)
     return fail(err);
+  if (sb && (names_volume(a) || names_volume(b))) {
+    short va, vb;
+    unsigned char folder[257];
+    memcpy(folder + 1, b + 1, sb);
+    folder[0] = (unsigned char)sb;
+    if (volume_of(a, &va) == noErr && volume_of(folder, &vb) == noErr && va != vb) {
+      errno = EXDEV;
+      return -1;
+    }
+  }
   err = h_delete(b);
   if (err != noErr && err != fnfErr)
     return fail(err);

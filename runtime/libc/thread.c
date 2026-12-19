@@ -113,6 +113,8 @@ static int have_manager(void) {
    called exit, with its status; 2 once the main thread has begun the exit. */
 static volatile int exit_asked;
 static int exit_asked_status;
+static int idle_excess; /* a detached thread's worker went idle (trimmed at the next wait) */
+static void trim_idle(void);
 
 /* Gives the processor to the next ready thread, and keeps errno. Checks
    the current stack first (stack.c), and makes it current again when this
@@ -124,8 +126,11 @@ static void yield(void) {
   __mac_stack_check();
   /* overflow memory that is free again goes back (pool.c); in MP mode the
      main thread's wait does it */
-  if (!__mac_mp)
+  if (!__mac_mp) {
     __mac_pool_service();
+    if (idle_excess)
+      trim_idle();
+  }
   if (have_manager())
     YieldToAnyThread();
   __mac_stack_current = mine;
@@ -207,6 +212,31 @@ static void make_idle(struct __mac_thread *t) {
     workers_busy--;
 }
 
+/* The stack of a thread whose attributes give no size. */
+static unsigned long default_stack(void) {
+  if ((__mac_pool_flags() & MEMC_DECLARED) && worker_stack)
+    return worker_stack;
+  return DEFAULT_STACK;
+}
+
+static int drop_idle(void);
+
+/* Disposes of the idle workers beyond the ones the program declared, so
+   that their stacks go back to the heap (the Thread Manager frees them):
+   kept, four joined threads' stacks were 262592 bytes the program's own
+   handles and GWorlds could not have (a-heap run H-R68t4-1 against
+   H-B68t4-1). Called by a thread that joins, the ended thread's worker
+   just made idle (any thread but that worker itself). */
+static void trim_idle(void) {
+  unsigned long idle = 0;
+  struct __mac_thread *t;
+  idle_excess = 0;
+  for (t = idle_workers; t; t = t->idle_next)
+    idle++;
+  while (idle > __mac_pool_workers() && drop_idle())
+    idle--;
+}
+
 /* Tells if t is a thread that pthread_create made and that is not
    joined or detached-and-ended. */
 static int known(struct __mac_thread *t) {
@@ -245,8 +275,10 @@ static pascal void *thread_entry(void *param) {
     __mac_stack_current = NULL;
     t->has_job = 0;
     t->done = 1;
-    if (t->detached)
+    if (t->detached) {
       make_idle(t);
+      idle_excess = 1; /* it cannot dispose of itself: the next wait trims */
+    }
   }
   return NULL;
 }
@@ -370,9 +402,11 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   struct __mac_thread *t;
   MP(__mac_mp_pthread_create(thread, attr, start, arg));
   ThreadID id;
-  /* no size given: the plan's (pool.c), which the workers made at start-up have */
-  Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize
-                                         : (Size)(worker_stack ? worker_stack : DEFAULT_STACK);
+  /* no size given: the plan's (pool.c) when the program declared one, which
+     the workers made at start-up have; otherwise 32 KB, as before the plan
+     (64 KB stacks halved how many threads fit: 13 at once on the q800
+     against 24, a-heap runs S68-R) and as pthread_attr_getstacksize says */
+  Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize : (Size)default_stack();
   static int heap_grown;
   if (!have_manager())
     return EAGAIN;
@@ -475,6 +509,7 @@ int pthread_join(pthread_t thread, void **result) {
   if (result)
     *result = thread->result;
   make_idle(thread);
+  trim_idle();
   return 0;
 }
 
@@ -485,10 +520,12 @@ int pthread_detach(pthread_t thread) {
     return ESRCH;
   if (thread->detached)
     return EINVAL;
-  if (thread->done)
+  if (thread->done) {
     make_idle(thread);
-  else
+    trim_idle();
+  } else {
     thread->detached = 1;
+  }
   return 0;
 }
 

@@ -275,7 +275,11 @@ links both archives before `libmacrt.a`, and starts the program at
   `MEMC_THREADS_SET`, `MEMC_PROXIES_SET`) are made at start-up; the
   others when first needed, so a program that makes no thread keeps
   their room for the Toolbox. An MP worker whose stack is bigger than
-  the default ends with its thread (MPLibrary reuses the stack). A program may define the structure (Rust:
+  the default ends with its thread (MPLibrary reuses the stack), and
+  idle workers beyond the declared number end (MP: after 2 s idle;
+  cooperative: when their thread is joined), so their stacks go back to
+  the heap. The plan's thread stack is the default stack of a thread
+  only when the program declared its plan; otherwise it is 32 KB. A program may define the structure (Rust:
   `mac_toolbox_core::mac_memory!`); the SDK linkers resolve it with
   `--pool`, `--pool-min`, `--toolbox`, `--threads`, `--thread-stack`,
   `--proxies`, `--overflow-max` and `--mem-flags` (or `MAC_POOL`, ...),

@@ -63,15 +63,40 @@ so the C library divides the work:
   no room the thread waits until the main thread adds memory.
 - A thread makes its own file calls where the File Manager is MP-safe
   (Mac OS 9) and its own `AF_INET` socket calls where the Device Manager
-  is (Mac OS 9). Its file calls run while the main thread computes.
-  The main thread's own disk work waits behind them, though: while two
-  threads write and read files as fast as they can, an event loop can
-  get no turn until they stop. In the `stress_window` example (two file
-  threads, two TCP threads, about 1 s of work) the loop's longest gap
-  was 0.8 to 1.5 s in most runs, against 0.1 to 0.2 s with the file
-  calls routed to the main thread (`MAC_THREAD_CONFIG_ROUTED_FILES`).
-  One cause measured: the first socket opens the TCP driver on the main
-  thread, which took 0.3 to 0.8 s instead of 25 ms behind the file calls.
+  is (Mac OS 9). The system runs a thread's file call on the main
+  thread's processor time (in the blue task), so threads that make file
+  calls back to back would stop the main thread for as long as they go
+  on. The threads pace their file and socket calls instead:
+  - they make their file calls one at a time, so the main thread waits
+    behind one call at most;
+  - while the main thread waits in the library (a lock, a join, a sleep,
+    I/O) or sleeps in `WaitNextEvent`, the calls follow each other at
+    once;
+  - while the main thread runs its own code (it computes, draws or
+    handles an event), after a call that took a time d the next one
+    starts 3 d later at the earliest (1 to 100 ms), so the main thread
+    keeps three quarters of the time and the file I/O goes on at a
+    quarter of its rate or less; a socket call waits for the same gap;
+  - while the main thread makes a file call of its own, opens the TCP
+    driver or makes socket streams, or runs a thread's request, they
+    start no new call (2 s at most);
+  - a thread reads and writes a file in pieces of 128 KB, so that no
+    single call keeps the main thread for long (an append stays one
+    call).
+
+  The threads' tasks have the weight 25 (`MPSetTaskWeight`; the main
+  task has 100): while the main thread runs, it gets 4 times the share
+  of a thread that computes; while it waits or sleeps the threads get
+  all of the processor. A program that defines `__mac_thread_config`
+  with `MAC_THREAD_CONFIG_EQUAL_WEIGHT` keeps the weight 100.
+
+  Measured on Mac OS 9.2.1 in QEMU (one processor), with the runner's
+  RAM snapshots off: the `stress_window` example (two file threads, two
+  TCP threads) has a longest gap between two turns of its event loop of
+  0.18 to 0.19 s (0.1 to 0.2 s with the file calls routed to the main
+  thread; 0.8 to 1.5 s before the pacing). A main thread that waits in
+  `usleep` or `WaitNextEvent` while a thread makes file calls back to
+  back turns at least every 40 ms; one that computes, every 30 ms.
 - The main thread makes the thread's other calls for it (the console,
   pipes, `chdir`, the resolver, `exit`, and the list in
   [posix.md](posix.md#calls-from-preemptive-threads)). It makes them at
@@ -86,7 +111,16 @@ so the C library divides the work:
 - A thread's MP task is kept when the thread ends and runs the next
   thread (a worker); a worker whose stack is bigger than the default
   ends instead. Workers are made when first needed, or at start-up when
-  the program declared its threads in its memory plan.
+  the program declared its threads in its memory plan. A worker that
+  has been idle for 2 s ends when there are more idle workers than the
+  program declared, so their stacks go back to the heap.
+- A thread's `pthread_create` asks the main thread to make the new
+  thread's task, and waits for the answer: `EAGAIN` when the heap has
+  no room for its stack (as a `pthread_create` of the main thread).
+- A thread that unlocks a mutex the main thread waits for hands it to
+  the main thread, so the main thread does not wait behind threads that
+  take the mutex again at once (the exit's flush of the `FILE` streams
+  takes each stream's lock this way).
 - `exit` on a thread runs the exit hooks on the main thread (see
   building.md). `_exit` and `abort` on a thread end the program.
 - A thread that ends with an exception (an access fault) ends the
@@ -147,10 +181,13 @@ cannot compile thread-local variables.
 - `pthread_cond_signal` wakes all threads that wait on the condition
   variable, the same as `pthread_cond_broadcast`. POSIX permits this.
   Always examine the condition again after the wait.
-- The default stack of a new thread is 32 KB for a cooperative thread
-  and the memory plan's thread stack (64 KB unless the program gave
-  another) for an MP thread. Use `pthread_attr_setstacksize` for a
-  larger or smaller stack (16 KB at least for an MP thread).
+- The default stack of a new thread is 32 KB, or the memory plan's
+  thread stack when the program declared its threads in its plan (see
+  building.md). Use `pthread_attr_setstacksize` for a larger or smaller
+  stack (16 KB at least for an MP thread). Rust's std asks for 64 KB.
+- A cooperative thread's worker (68k) also stays when its thread ends;
+  the idle ones beyond those the program declared end when a thread is
+  joined, or at the next wait after a detached thread ended.
 - With cooperative threads `errno` is one variable for all threads; the
   functions that wait keep its value across a switch to another thread.
   An MP thread has its own `errno`.

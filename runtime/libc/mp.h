@@ -53,11 +53,18 @@ enum { MAC_THREAD_CONFIG_AUTO = 0, MAC_THREAD_CONFIG_COOPERATIVE = 1, MAC_THREAD
      Manager calls of a task"); the bit is kept so that older programs
      still build. Before that, the system's late read of a block that the
      task had already reused made programs quit with an error of type 1
-     (tests mpio, atkfile, mpfile N), so the calls were routed by default. */
+     (tests mpio, atkfile, mpfile N), so the calls were routed by default.
+   EQUAL_WEIGHT: the threads' tasks get Multiprocessing Services' default
+     weight (100, as the main task's) instead of 25. With 25 a main thread
+     that runs (an event loop that draws, handles events) gets 4 times a
+     computing thread's share of a processor, and a thread gets all of it
+     while the main thread waits or sleeps in WaitNextEvent
+     (docs/threads.md). */
 enum {
   MAC_THREAD_CONFIG_ROUTED_FILES = 0x100,
   MAC_THREAD_CONFIG_ROUTED_NET = 0x200,
-  MAC_THREAD_CONFIG_DIRECT_FILES = 0x400
+  MAC_THREAD_CONFIG_DIRECT_FILES = 0x400,
+  MAC_THREAD_CONFIG_EQUAL_WEIGHT = 0x800
 };
 struct __mac_thread_config {
   unsigned long magic;
@@ -157,6 +164,32 @@ void __mac_fm_enter(void);
 short __mac_fm_leave(short err);
 #define FMSYNC(call) (__mac_fm_enter(), __mac_fm_leave(call))
 
+/* A task calls this before a call that the system runs in the main (blue)
+   task (a File Manager or .IPP driver call): it holds off while the main
+   thread shows no progress (mp.c, "pacing"). Nothing on the main thread. */
+int __mac_mp_pace(int fm);
+void __mac_mp_pace_done(void);
+void __mac_mp_blue_hold(int on);
+
+/* Folder listings against changes of the folder tree (mp.c): a create,
+   delete, rename or move is made between __mac_cat_change_begin and _end
+   (never nested), a listing's reading between __mac_cat_list_begin and
+   _end, which waits for the changes in progress and keeps new ones out.
+   Nothing outside MP mode. */
+void __mac_cat_change_begin(void);
+void __mac_cat_change_end(void);
+void __mac_cat_list_begin(void);
+void __mac_cat_list_end(void);
+/* Renames against lookups (mp.c): rename makes its steps between
+   __mac_replace_lock(1) and (0); a lookup that finds no file (fnfErr)
+   after reading g = __mac_replace_gen() before it calls
+   __mac_replace_overlap(g): 1 means a rename overlapped, and the caller
+   looks again and then calls __mac_replace_lock(0). Nothing outside MP
+   mode. */
+void __mac_replace_lock(int on);
+unsigned long __mac_replace_gen(void);
+int __mac_replace_overlap(unsigned long g);
+
 /* 1 when the caller is an MP task (not the main thread). */
 int __mac_mp_task_running(void);
 static __inline__ int __mac_mp_on_task(void) {
@@ -232,6 +265,14 @@ static __inline__ void __mac_cwd(short *vref, long *dir) {
 #define FMSYNC(call) (call)
 #define FMPB(fn, pb) (fn(pb))
 #define FMPB2(fn, pb) (fn(pb))
+#define __mac_cat_change_begin() ((void)0)
+#define __mac_cat_change_end() ((void)0)
+#define __mac_cat_list_begin() ((void)0)
+#define __mac_cat_list_end() ((void)0)
+#define __mac_mp_blue_hold(on) ((void)0)
+#define __mac_replace_lock(on) ((void)0)
+#define __mac_replace_gen() 0UL
+#define __mac_replace_overlap(g) ((void)(g), 0)
 static __inline__ void __mac_cwd_set(short vref, long dir) {
   (void)vref;
   (void)dir;

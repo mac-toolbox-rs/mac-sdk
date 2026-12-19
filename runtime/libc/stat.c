@@ -99,7 +99,17 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   __mac_cwd(&vref, &dir);
   pb->hFileInfo.ioVRefNum = vref;
   pb->dirInfo.ioDrDirID = dir;
-  err = FMPB(PBGetCatInfoSync, pb);
+  {
+    unsigned long g = __mac_replace_gen();
+    err = FMPB(PBGetCatInfoSync, pb);
+    if (err == fnfErr && __mac_replace_overlap(g)) {
+      /* a rename replaced the item meanwhile (mp.h) */
+      pb->hFileInfo.ioVRefNum = vref;
+      pb->dirInfo.ioDrDirID = dir;
+      err = FMPB(PBGetCatInfoSync, pb);
+      __mac_replace_lock(0);
+    }
+  }
   if (err == noErr) {
     short vol = volume_of(name);
     if (vol)
@@ -259,7 +269,9 @@ int mkdir(const char *path, mode_t mode) {
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
+  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
   err = __mac_has_hfs() ? FMPB(PBDirCreateSync, &pb) : wrgVolTypeErr;   /* the 64K ROM has no folders */
+  __mac_cat_change_end();
   if (err == dupFNErr) {
     errno = EEXIST;
     return -1;
@@ -285,7 +297,9 @@ int rmdir(const char *path) {
     memset(&hp, 0, sizeof hp);
     hp.fileParam.ioNamePtr = name;
     __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
+    __mac_cat_change_begin();
     err = FMPB(PBHDeleteSync, &hp);
+    __mac_cat_change_end();
   }
   if (err == fBsyErr) {
     errno = ENOTEMPTY;
