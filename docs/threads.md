@@ -63,10 +63,13 @@ so the C library divides the work:
   no room the thread waits until the main thread adds memory.
 - A thread makes its own file calls where the File Manager is MP-safe
   (Mac OS 9) and its own `AF_INET` socket calls where the Device Manager
-  is (Mac OS 9). The system runs a thread's file call on the main
-  thread's processor time (in the blue task), so threads that make file
-  calls back to back would stop the main thread for as long as they go
-  on. The threads pace their file and socket calls instead:
+  is (Mac OS 9). The system runs a thread's file call, and the network
+  driver's work for a socket call, on the main thread's processor time
+  (in the blue task), so threads that make these calls back to back
+  would stop the main thread for as long as they go on (four threads
+  that connect and close without a pause kept it from a 2 s `usleep` for
+  more than 450 s). The threads pace their file and socket calls
+  instead:
   - they make their file calls one at a time, so the main thread waits
     behind one call at most;
   - while the main thread waits in the library (a lock, a join, a sleep,
@@ -77,8 +80,12 @@ so the C library divides the work:
     runs of 10 ms at most, so the main thread keeps the other half and
     the file I/O goes on at half its rate or less; a quarter, in runs of
     3 ms, while it runs an event loop (it made an event call in the last
-    second), so that the loop keeps three quarters; a socket call waits
-    while the file calls have used up their share;
+    second), so that the loop keeps three quarters; a socket call counts
+    as 5 ms of that share (the driver's work, which the library cannot
+    measure);
+  - while the main thread has been stuck in one of its waits in the
+    library or in an event call for 30 ms, a thread starts no new socket
+    call (2 s at most);
   - while the main thread makes a file call of its own, opens the TCP
     driver or makes socket streams, or runs a thread's request, they
     start no new call (2 s at most);

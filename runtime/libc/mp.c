@@ -503,8 +503,17 @@ void __mac_mp_wake_main(void) {
      the main thread's requests at the start of a program made it wait
      0.7 s behind four file threads (e2e_window, diagnostic run D9-e2ew-1).
    A socket call needs no turn (the driver's work comes later, at
-   interrupt time): it waits only while the main thread is busy, for the
-   same gap after the last file call.
+   interrupt time, in the blue task). While the main thread is busy it
+   takes PACE_SOCK_US of the same credit as the file calls: that work's
+   length, which the library cannot see. Four tasks that connected and
+   closed without a pause (a-exit xqN, about 90 calls a second) kept the
+   main thread from its 2 s usleep for more than 450 s, on 085250f too
+   (run V-xqN-1); it stopped wherever it was, in EventAvail, in the
+   pool's lock, in a FlushVol (diagnostic runs D25-xqN to D31-xqN). It
+   ran again with 10 ms a call (D32-xqN) and with 5 ms (S5-xqN-1, -2: five
+   rounds each, 3 to 6 s a round); not with 1 ms (S4-xqN-1). A socket
+   call also waits while the main thread is stuck in one poll, or in an
+   event call past its sleep, for PACE_STARVE_US or more.
    Each change of the main thread's state wakes the tasks that hold
    (pace_epoch). Measured on Mac OS 9.2.1 under QEMU (one processor): see
    docs/threads.md. */
@@ -517,6 +526,8 @@ void __mac_mp_wake_main(void) {
 #define PACE_BURST_UI_US 3000ULL /* this long while the main thread runs an event loop */
 #define PACE_GAP_MAX_US 100000ULL
 #define PACE_SLACK_US 2000ULL  /* past the sleep of an event call, the main thread is busy again */
+#define PACE_SOCK_US 5000ULL   /* what a socket call costs of the tasks' credit */
+#define PACE_STARVE_US 30000ULL /* the main thread stuck this long in one wait: the socket calls hold */
 #define PACE_HOLD_MAX_US 2000000ULL /* the most a task holds for the main thread's own call, or waits for a turn */
 unsigned long __mac_pace_mode = 1; /* 0: no pacing (tests) */
 unsigned long __mac_paced, __mac_paced_out; /* holds, and holds that timed out (tests) */
@@ -528,7 +539,7 @@ static volatile uint32_t pace_waiters;
 static volatile uint32_t main_in_sys;
 /* times in microseconds; written by the main thread, read by the tasks
    without a lock (a torn read only makes one hold longer or shorter) */
-static volatile unsigned long long main_free_until, main_sleep_until, poll_end, main_ui_at;
+static volatile unsigned long long main_free_until, main_sleep_until, main_call_at, poll_end, main_ui_at;
 static volatile uint32_t pace_turn;            /* a task makes a call in its turn */
 static volatile unsigned long long turn_start, turn_next, turn_len;
 
@@ -549,6 +560,8 @@ static void main_at_wait(void) {
 
 static void main_poll_done(void) {
   poll_end = now_us();
+  if (__atomic_load_n(&pace_waiters, __ATOMIC_ACQUIRE))
+    pace_changed();
 }
 
 /* The main thread's own disk or driver work (main thread or a proxy;
@@ -592,8 +605,16 @@ static int main_free(unsigned long long now, int sys) {
   return now < main_free_until || (sys && now + turn_len < main_sleep_until + PACE_SLACK_US);
 }
 
+/* The main thread stuck in one of its polls (main_call_at), or in an
+   event call long past its sleep (the reads may tear: a hint). */
+static int main_stuck(unsigned long long now, int sys) {
+  unsigned long long c = main_call_at;
+  return (c && now - c >= PACE_STARVE_US) || (sys && now >= main_sleep_until + PACE_STARVE_US);
+}
+
 /* Before a task's File Manager call (fm) or socket call. Gives 1 when the
    task has the turn: then __mac_mp_pace_done must follow the call. */
+static void pace_charge(unsigned long long now, unsigned long long d, int free);
 int __mac_mp_pace(int fm) {
   unsigned long long first = 0;
   if (!(__mac_pace_mode & 1) || !__mac_mp || !task_self())
@@ -601,8 +622,8 @@ int __mac_mp_pace(int fm) {
   for (;;) {
     uint32_t e = __atomic_load_n(&pace_epoch, __ATOMIC_ACQUIRE);
     unsigned long long now = now_us(), until;
-    int hold = __atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) != 0;
     int sys = __atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE) != 0;
+    int hold = __atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) != 0 || (!fm && main_stuck(now, sys));
     int fr = !hold && main_free(now, sys);
     if (!first)
       first = now;
@@ -611,8 +632,11 @@ int __mac_mp_pace(int fm) {
       return 0;
     }
     if (!hold && (fr || now >= turn_next)) {
-      if (!fm)
+      if (!fm) {
+        if (!fr)
+          pace_charge(now, PACE_SOCK_US, 0);
         return 0;
+      }
       /* the turn; one a task kept far too long (it ended in its call) is taken over */
       if (!__atomic_exchange_n(&pace_turn, 1, __ATOMIC_ACQ_REL) || now - turn_start > PACE_HOLD_MAX_US) {
         turn_start = now_us();
@@ -633,20 +657,19 @@ int __mac_mp_pace(int fm) {
   }
 }
 
-/* After a call made in the task's turn. turn_next is a credit: the
-   tasks' share 1/m of the time since it (PACE_BURST_US at most) is what
-   their calls may still take, so that short calls go in runs and the
-   tasks wait less often (a wait ends late: one gap of at least 1 ms after
-   each call held fmstress's 12 threads to 146 s, run F17-stress-1). A
-   call that took d costs m d of it. While the main thread waits the
-   credit is full. */
-void __mac_mp_pace_done(void) {
-  unsigned long long now = now_us(), d = now - turn_start;
+/* turn_next is a credit: the tasks' share 1/m of the time since it
+   (PACE_BURST_US at most) is what their calls may still take, so that
+   short calls go in runs and the tasks wait less often (a wait ends late:
+   one gap of at least 1 ms after each call held fmstress's 12 threads to
+   146 s, run F17-stress-1). A call that took d costs m d of it; a socket
+   call, whose work comes later at interrupt time, PACE_SOCK_US. While the
+   main thread waits the credit is full (free). */
+static volatile long pace_lk;
+static void pace_charge(unsigned long long now, unsigned long long d, int free) {
   int ui = now - main_ui_at < PACE_UI_US;
   long long m = 1 + (ui ? PACE_DUTY_UI : 1), burst = (long long)(ui ? PACE_BURST_UI_US : PACE_BURST_US) * m, cost, banked;
-  int sys = __atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE) != 0;
-  turn_len = d;
-  if (!__atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) && main_free(now, sys)) {
+  __mac_ll_lock(&pace_lk);
+  if (free) {
     turn_next = now - burst;
   } else {
     cost = m * (long long)d;
@@ -659,6 +682,15 @@ void __mac_mp_pace_done(void) {
       banked = burst;
     turn_next = now + cost - banked;
   }
+  __mac_ll_unlock(&pace_lk);
+}
+
+/* After a call made in the task's turn. */
+void __mac_mp_pace_done(void) {
+  unsigned long long now = now_us(), d = now - turn_start;
+  int sys = __atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE) != 0;
+  turn_len = d;
+  pace_charge(now, d, !__atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) && main_free(now, sys));
   __atomic_store_n(&pace_turn, 0, __ATOMIC_RELEASE);
   pace_changed();
 }
@@ -1359,8 +1391,16 @@ static void serve_tasks(void) {
 void __mac_mp_blue_poll(void) {
   static unsigned long last;
   unsigned long now;
+  unsigned long long outer = 0;
+  int on_main = on_main_stack(stack_pointer());
   now = TickCount();
-  if (on_main_stack(stack_pointer())) {
+  if (on_main) {
+    /* the whole poll counts for main_stuck: the blue task can stop
+       anywhere in it (in EventAvail, in a lock of the pool, in a proxy's
+       turn: diagnostic runs D25-xqN to D28-xqN) */
+    outer = main_call_at;
+    if (!outer)
+      main_call_at = now_us();
     poll_tick = now;
     main_at_wait();
     serve_tasks();
@@ -1379,8 +1419,10 @@ void __mac_mp_blue_poll(void) {
   }
   __mac_blue_yield(); /* the proxies, and the main thread from a proxy */
   MPYield();
-  if (on_main_stack(stack_pointer()))
+  if (on_main) {
+    main_call_at = outer;
     main_poll_done();
+  }
 }
 
 /* ---- the main thread's service inside the program's event calls ----
