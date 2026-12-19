@@ -208,10 +208,10 @@ static volatile long net_busy;
 #define BACKOFF_MS 5
 #define BACKOFF_N 4
 unsigned long __mac_sock_backoffs;
-static int net_enter(void) {
+static int net_enter_k(int read) {
   if (__mac_mp_on_task()) {
     int n;
-    __mac_mp_pace(0); /* no turn: the driver's work comes later, at interrupt time */
+    __mac_mp_pace(read ? 2 : 0); /* no turn: the driver's work comes later, at interrupt time */
     for (n = 0; n < BACKOFF_N && __mac_mp_main_owed_us() > OWED_US &&
                 !__atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST); n++) {
       AbsoluteTime when = AddDurationToAbsolute(BACKOFF_MS, UpTime());
@@ -226,12 +226,14 @@ static int net_enter(void) {
   }
   return 1;
 }
+#define net_enter() net_enter_k(0)
 static void net_leave(void) {
   __atomic_fetch_sub(&net_busy, 1, __ATOMIC_SEQ_CST);
 }
 #define EXITING() __atomic_load_n(&net_exiting, __ATOMIC_SEQ_CST)
 #else
 #define net_enter() 1
+#define net_enter_k(r) 1
 #define net_leave() ((void)0)
 #define EXITING() 0
 #endif
@@ -589,7 +591,8 @@ static void start(struct apb *a, short code) {
   p->ioResult = inProgress;
 #if defined(__powerpc__)
   if (ENGINE()) {
-    if (!net_enter()) {
+    /* a read (TCPRcv, udpRead) makes, opens or closes no stream: mp.c paces it lighter */
+    if (!net_enter_k(code == TCPRcv || code == udpRead)) {
       /* the program is ending: no new call (the caller sees it ended) */
       p->ioResult = connectionTerminated;
       __atomic_store_n(&a->busy, 0, __ATOMIC_RELEASE);

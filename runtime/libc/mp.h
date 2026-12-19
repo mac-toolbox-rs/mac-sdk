@@ -167,7 +167,7 @@ short __mac_fm_leave(short err);
 /* A task calls this before a call that the system runs in the main (blue)
    task (a File Manager or .IPP driver call): it holds off while the main
    thread shows no progress (mp.c, "pacing"). Nothing on the main thread. */
-int __mac_mp_pace(int fm);
+int __mac_mp_pace(int fm); /* fm: 1 a File Manager call, 0 a socket call, 2 a read's socket call */
 void __mac_mp_pace_done(void);
 void __mac_mp_blue_hold(int on);
 

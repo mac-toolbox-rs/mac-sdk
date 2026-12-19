@@ -82,7 +82,10 @@ so the C library divides the work:
     3 ms, while it runs an event loop (it made an event call in the last
     second), so that the loop keeps three quarters; a socket call counts
     as 5 ms of that share (the driver's work, which the library cannot
-    measure);
+    measure), and a read (`recv`, the start of a TCP or UDP read) as
+    1 ms while the main thread computes outside an event loop (two
+    threads' 400 echo round trips beside a main thread that computed 8 s
+    took 0.8 to 1.1 s, against the whole 8 s at 5 ms);
   - while the main thread has been stuck in one of its waits in the
     library or in an event call for 30 ms, a thread starts no new socket
     call (2 s at most);
