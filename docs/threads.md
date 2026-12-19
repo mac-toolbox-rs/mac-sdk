@@ -109,6 +109,14 @@ so the C library divides the work:
   Twelve threads of file calls beside a main thread that computes all
   the while (test fmstress) end in about 60 s (40 s unpaced, while the
   main thread got no turn at all; 57 s with the calls routed).
+
+  An event loop needs no `sched_yield` for these threads: they run
+  while it computes and while it sleeps. A `sched_yield` (`MPYield`) of
+  the main thread waits out the time slices of the threads that compute,
+  10 to 73 ms a call with two of them: with one in each pass, the
+  e2e_window test's loop made its first idle call 0.57 to 0.79 s after
+  starting its 10 threads, without it 0.25 to 0.45 s. mac-toolbox-rs's
+  loops make it only for cooperative threads.
 - The main thread makes the thread's other calls for it (the console,
   pipes, `chdir`, the resolver, `exit`, and the list in
   [posix.md](posix.md#calls-from-preemptive-threads)). It makes them at
@@ -117,8 +125,10 @@ so the C library divides the work:
   patches in MP mode: an event loop of the program's own, `ModalDialog`,
   an alert or a Standard File dialog serves the threads too. A thread
   that leaves such work wakes a main thread asleep in `WaitNextEvent`.
-  A main thread that computes, or tracks the mouse (`MenuSelect`,
-  `DragWindow`, `TrackControl`), holds that work until it next waits.
+  On Mac OS 9 `MenuSelect` and `DragWindow` make event calls
+  while they track the mouse, and serve the threads too. A main thread
+  that computes, or tracks the mouse in a loop without an event call (a
+  `StillDown` loop), holds that work until it next waits.
 - Only the main thread may call the Toolbox and the Memory Manager.
 - A thread's MP task is kept when the thread ends and runs the next
   thread (a worker); a worker whose stack is bigger than the default

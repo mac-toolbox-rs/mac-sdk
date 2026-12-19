@@ -1444,8 +1444,11 @@ void __mac_mp_blue_poll(void) {
    stack (not in a proxy), never inside the library's own service, and not
    nested. The patches are the application's own: the Process Manager
    swaps them out with the program and drops them when it quits.
-   Not covered: what tracks the mouse without an event call (MenuSelect,
-   DragWindow, TrackControl, TrackBox), which must not move memory there. */
+   MenuSelect and DragWindow make event calls of their own while they
+   track the mouse on Mac OS 9, so the service runs inside them too (a-heap
+   run TR-X-1: 4 calls, all served, in 4 s of MenuSelect; 2 in DragWindow;
+   the Toolbox itself may move memory there). Not covered: what tracks the
+   mouse without an event call (a StillDown loop: 0 calls in TR-X-1). */
 static UniversalProcPtr old_gne, old_wne;
 static volatile int hook_off;
 

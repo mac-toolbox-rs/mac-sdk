@@ -80,9 +80,11 @@ void __crt_main(void) {
      modal dialog, an alert, Standard File) runs it too: in MP mode the
      library patches those two event calls and serves the tasks there
      (mp.c, "the main thread's service inside the program's event calls"),
-     so the exit hooks then run inside that event call. A main thread that
-     computes, or tracks the mouse (MenuSelect, DragWindow, TrackControl),
-     calls neither, and the exit waits until it does (below).
+     so the exit hooks then run inside that event call (also inside
+     MenuSelect and DragWindow, which make event calls while they track on
+     Mac OS 9). A main thread that computes, or tracks the mouse without an
+     event call (a StillDown loop), calls neither, and the exit waits until
+     it does (below).
    - Cooperative threads (thread.c, __mac_exit_thread): the thread marks the
      exit pending, stops itself and hands the processor to the main thread,
      which runs the exit when its wait in the library (the Thread Manager
