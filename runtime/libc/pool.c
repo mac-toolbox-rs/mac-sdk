@@ -73,8 +73,8 @@
  *     Toolbox, ModalDialog, alerts and Standard File serve waiters too
  *     (before the patches they did not: memory2 run os9-rvW15-1, w-heap
  *     run H3-modal-4). Main does not serve while it computes, nor while
- *     it tracks the mouse without an event call (MenuSelect, DragWindow,
- *     TrackControl).
+ *     it tracks the mouse without an event call (a StillDown loop;
+ *     MenuSelect and DragWindow make event calls on Mac OS 9 and serve).
  *     Serving: first it raises the low-water mark for the request, then
  *     for each waiter that was there when the turn began, oldest first,
  *     it takes the block from the arenas, else adds memory for it (a

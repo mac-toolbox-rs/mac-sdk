@@ -248,8 +248,10 @@ links both archives before `libmacrt.a`, and starts the program at
   tasks there: an event loop that calls only the Toolbox, `ModalDialog`,
   alerts and Standard File dialogs serve waiting tasks, routed calls and
   thread starts within milliseconds. A main thread that computes, or
-  tracks the mouse in `MenuSelect`, `DragWindow` or `TrackControl` (which
-  make no event call), holds the waiting tasks until it next waits. A `free` on another thread while a task waits hands the
+  tracks the mouse in a loop of its own without an event call (a
+  `StillDown` loop), holds the waiting tasks until it next waits;
+  `MenuSelect` and `DragWindow` make event calls while they track on
+  Mac OS 9, and serve them. A `free` on another thread while a task waits hands the
   memory to the waiter at once. The task gets `ENOMEM` (Rust: an
   allocation failure) only when no memory can be had: at once with
   `MEMC_NO_OVERFLOW` or a request larger than `overflow_max`; after the
