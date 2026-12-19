@@ -511,9 +511,16 @@ void __mac_mp_wake_main(void) {
    (run V-xqN-1); it stopped wherever it was, in EventAvail, in the
    pool's lock, in a FlushVol (diagnostic runs D25-xqN to D31-xqN). It
    ran again with 10 ms a call (D32-xqN) and with 5 ms (S5-xqN-1, -2: five
-   rounds each, 3 to 6 s a round); not with 1 ms (S4-xqN-1). A socket
-   call also waits while the main thread is stuck in one poll, or in an
-   event call past its sleep, for PACE_STARVE_US or more.
+   rounds each, 3 to 6 s a round); not with 1 ms (S4-xqN-1), nor with
+   1 ms while the main thread ran the exit hooks (G-xqN-1). A read's call
+   (TCPRcv, udpRead: no stream made, opened or closed) takes
+   PACE_SOCK_CPU_US while the main thread computes (no poll in the
+   library and no event call for PACE_CPU_US): with 5 ms, two threads'
+   400 echo round trips beside a main thread that computed 8 s took the
+   whole 8 s (mpnet G, run I-R-mpnet-1; 0.6 to 0.8 s unpaced; 0.83 to
+   1.09 s with 1 ms, G-mpnet-1..3).
+   A socket call also waits while the main thread is stuck in one poll,
+   or in an event call past its sleep, for PACE_STARVE_US or more.
    Each change of the main thread's state wakes the tasks that hold
    (pace_epoch). Measured on Mac OS 9.2.1 under QEMU (one processor): see
    docs/threads.md. */
@@ -527,6 +534,8 @@ void __mac_mp_wake_main(void) {
 #define PACE_GAP_MAX_US 100000ULL
 #define PACE_SLACK_US 2000ULL  /* past the sleep of an event call, the main thread is busy again */
 #define PACE_SOCK_US 5000ULL   /* what a socket call costs of the tasks' credit */
+#define PACE_SOCK_CPU_US 1000ULL /* a read's call while the main thread computes */
+#define PACE_CPU_US 50000ULL   /* no poll and no event call this long: the main thread computes */
 #define PACE_STARVE_US 30000ULL /* the main thread stuck this long in one wait: the socket calls hold */
 #define PACE_HOLD_MAX_US 2000000ULL /* the most a task holds for the main thread's own call, or waits for a turn */
 unsigned long __mac_pace_mode = 1; /* 0: no pacing (tests) */
@@ -612,8 +621,9 @@ static int main_stuck(unsigned long long now, int sys) {
   return (c && now - c >= PACE_STARVE_US) || (sys && now >= main_sleep_until + PACE_STARVE_US);
 }
 
-/* Before a task's File Manager call (fm) or socket call. Gives 1 when the
-   task has the turn: then __mac_mp_pace_done must follow the call. */
+/* Before a task's File Manager call (fm 1) or socket call (fm 0; 2 for a
+   read's call). Gives 1 when the task has the turn: then
+   __mac_mp_pace_done must follow the call. */
 static void pace_charge(unsigned long long now, unsigned long long d, int free);
 int __mac_mp_pace(int fm) {
   unsigned long long first = 0;
@@ -623,7 +633,7 @@ int __mac_mp_pace(int fm) {
     uint32_t e = __atomic_load_n(&pace_epoch, __ATOMIC_ACQUIRE);
     unsigned long long now = now_us(), until;
     int sys = __atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE) != 0;
-    int hold = __atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) != 0 || (!fm && main_stuck(now, sys));
+    int hold = __atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) != 0 || (fm != 1 && main_stuck(now, sys));
     int fr = !hold && main_free(now, sys);
     if (!first)
       first = now;
@@ -632,9 +642,11 @@ int __mac_mp_pace(int fm) {
       return 0;
     }
     if (!hold && (fr || now >= turn_next)) {
-      if (!fm) {
-        if (!fr)
-          pace_charge(now, PACE_SOCK_US, 0);
+      if (fm != 1) {
+        if (!fr) {
+          int cpu = fm == 2 && !sys && now - poll_end >= PACE_CPU_US && now - main_ui_at >= PACE_UI_US;
+          pace_charge(now, cpu ? PACE_SOCK_CPU_US : PACE_SOCK_US, 0);
+        }
         return 0;
       }
       /* the turn; one a task kept far too long (it ended in its call) is taken over */
