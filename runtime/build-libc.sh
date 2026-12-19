@@ -64,7 +64,7 @@ EOF
     -Ddebug=false -Doptimization=s -Dmultilib=false -Dpicocrt=false \
     -Dsemihost=false -Dtests=false -Dsingle-thread=$single \
     -Dthread-local-storage=false -Dspecsdir=none -Dposix-console=true \
-    -Denable-malloc=false $errno \
+    -Denable-malloc=false -Dstdio-exit-flush=true $errno \
     >"$work/setup-$cpu.log" 2>&1 || { tail -20 "$work/setup-$cpu.log"; exit 1; }
   ninja -C "$work/build-$cpu" install >"$work/build-$cpu.log" 2>&1 ||
     { grep -E '^FAILED|error' "$work/build-$cpu.log" | head -20; exit 1; }

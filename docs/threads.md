@@ -64,6 +64,14 @@ so the C library divides the work:
 - A thread makes its own file calls where the File Manager is MP-safe
   (Mac OS 9) and its own `AF_INET` socket calls where the Device Manager
   is (Mac OS 9). Its file calls run while the main thread computes.
+  The main thread's own disk work waits behind them, though: while two
+  threads write and read files as fast as they can, an event loop can
+  get no turn until they stop. In the `stress_window` example (two file
+  threads, two TCP threads, about 1 s of work) the loop's longest gap
+  was 0.8 to 1.5 s in most runs, against 0.1 to 0.2 s with the file
+  calls routed to the main thread (`MAC_THREAD_CONFIG_ROUTED_FILES`).
+  One cause measured: the first socket opens the TCP driver on the main
+  thread, which took 0.3 to 0.8 s instead of 25 ms behind the file calls.
 - The main thread makes the thread's other calls for it (the console,
   pipes, `chdir`, the resolver, `exit`, and the list in
   [posix.md](posix.md#calls-from-preemptive-threads)). It makes them at
