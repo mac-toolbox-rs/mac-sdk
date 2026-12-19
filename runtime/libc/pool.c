@@ -312,14 +312,36 @@ static volatile unsigned long w_stats[8];
    gets the lock rather than the unlocker again (with the plain lock a
    single malloc waited up to 1.3 s under four tasks, reviewer's
    os9-atk1c-1; a ticket lock made every call a task switch, fixer's
-   os9-atk1c-1: an eighth of the calls and 0.54 s waits). */
+   os9-atk1c-1: an eighth of the calls and 0.54 s waits). The main
+   thread goes first: while it waits for the lock (main_wants) the tasks
+   do not take it, as they would one after another for as long as they
+   allocate (four tasks that connected and closed without a pause and one
+   that kept asking for memory kept it out of the lock, and so out of the
+   pool's service, for good: a-exit xqN, diagnostic run D27-xqN). */
 static volatile long pool_lock_word;
-static volatile uint32_t lock_waiters;
+static volatile uint32_t lock_waiters, main_wants;
 static void pool_lock(void) {
+  int task = -1, i;
+  if (__atomic_load_n(&main_wants, __ATOMIC_ACQUIRE) && (task = __mac_mp_on_task()))
+    while (__atomic_load_n(&main_wants, __ATOMIC_ACQUIRE))
+      MPYield();
   if (!__atomic_exchange_n(&pool_lock_word, 1, __ATOMIC_ACQUIRE))
     return;
+  if (task < 0)
+    task = __mac_mp_on_task();
   __atomic_fetch_add(&lock_waiters, 1, __ATOMIC_RELAXED);
-  __mac_ll_lock(&pool_lock_word);
+  if (!task)
+    __atomic_store_n(&main_wants, 1, __ATOMIC_RELEASE);
+  for (;;) {
+    for (i = 0; i < 64 && __atomic_load_n(&pool_lock_word, __ATOMIC_RELAXED); i++)
+      ;
+    if (!(task && __atomic_load_n(&main_wants, __ATOMIC_ACQUIRE)) &&
+        !__atomic_exchange_n(&pool_lock_word, 1, __ATOMIC_ACQUIRE))
+      break;
+    MPYield();
+  }
+  if (!task)
+    __atomic_store_n(&main_wants, 0, __ATOMIC_RELEASE);
   __atomic_fetch_sub(&lock_waiters, 1, __ATOMIC_RELAXED);
 }
 static void pool_unlock(void) {
