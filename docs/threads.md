@@ -136,9 +136,18 @@ so the C library divides the work:
   the program declared its threads in its memory plan. A worker that
   has been idle for 2 s ends when there are more idle workers than the
   program declared, so their stacks go back to the heap.
-- A thread's `pthread_create` asks the main thread to make the new
-  thread's task, and waits for the answer: `EAGAIN` when the heap has
-  no room for its stack (as a `pthread_create` of the main thread).
+- A thread's `pthread_create` takes an idle worker when there is one.
+  Otherwise the main thread must make the new thread's task, and the
+  creating thread waits for its answer: `EAGAIN` when the heap has no
+  room for the stack (as a `pthread_create` of the main thread), never a
+  thread that cannot start. A program that declared its threads in its
+  memory plan does not wait: while every worker is busy the main thread
+  keeps room for one more stack of the default size, a thread's create
+  takes it and returns at once, and the new thread starts at the main
+  thread's next wait (created during a 3 s computation of the main
+  thread: returned in 1 ms, started 2 ms after it; test pspawn). That
+  room goes back to the heap once a worker is idle or no thread runs,
+  and the main thread's own create uses it when the heap has no other.
 - A thread that unlocks a mutex the main thread waits for hands it to
   the main thread, so the main thread does not wait behind threads that
   take the mutex again at once (the exit's flush of the `FILE` streams
