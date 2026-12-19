@@ -113,7 +113,7 @@ struct mp_thread {
   struct mp_thread *volatile adopt; /* a deferred start this worker's task takes over */
   volatile uint32_t retire;      /* a worker: end the task (make_idle) */
   struct fm_ring *fm;            /* the slots of its task's File Manager calls (moves with the task) */
-  volatile uint32_t start_wait;  /* a task's deferred start: 1 waits for the main thread, 2 started, 3 no room */
+  volatile uint32_t start_wait;  /* a task's deferred start: 1 waits for the main thread, 2 started, 3 no room, 4 on the reserve (no wait) */
   unsigned long long idle_since; /* a worker: when it went idle (now_us) */
 };
 
@@ -2027,6 +2027,59 @@ static void give_job(struct mp_thread *t, void *(*start)(void *), void *arg, int
   __atomic_store_n(&t->has_job, 1, __ATOMIC_RELEASE);
 }
 
+/* Room kept for a task's deferred start (main thread). A program that
+   declared its threads (pool.c) was promised that a task's pthread_create
+   does not wait for the main thread (pool-tests pspawn: a create from a
+   task while main computes returns within 100 ms, and the thread starts at
+   main's next wait). Yet a create must not say yes to a thread that can
+   never run (a-heap runs D-R: at full heap, parents' children never
+   started and their joins hung). So while every worker is busy, the main
+   thread holds a block the size of a default stack: a task's create claims
+   it (start_credit) and returns 0 at once, and the main thread frees the
+   block just before it makes that worker, so the stack has its room.
+   Without a claimable reserve (another task took it, a bigger stack, or no
+   room) the task waits for main's answer, EAGAIN at full heap. The block is
+   freed once a worker is idle or no thread runs, and main's own create
+   takes it when the heap has no other room, so it costs neither capacity
+   nor memory at rest. */
+static Ptr start_reserve;               /* main thread only */
+static unsigned long start_reserve_size;
+static volatile uint32_t start_credit;  /* 1: the reserve may be claimed */
+
+/* Takes back an unclaimed reserve; 1 if this call freed it (main thread). */
+static int reserve_free(void) {
+  uint32_t one = 1;
+  if (!start_reserve || !__atomic_compare_exchange_n(&start_credit, &one, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return 0;
+  DisposePtr(start_reserve);
+  start_reserve = NULL;
+  return 1;
+}
+
+/* Makes or frees the reserve as the workers stand (main thread, in the
+   library: at its waits, and after its own creates). */
+static int room_for_stack(unsigned long size);
+static void reserve_update(void) {
+  int need;
+  if (!(__mac_pool_flags() & MEMC_DECLARED) || (__mac_pool_flags() & 0x0004 /* MEMC_STRICT_THREADS */))
+    return;
+  if (start_reserve && !__atomic_load_n(&start_credit, __ATOMIC_ACQUIRE))
+    return; /* claimed: workers_service spends it */
+  need = __atomic_load_n(&workers_busy, __ATOMIC_ACQUIRE) > 0 &&
+         !__atomic_load_n(&idle_workers, __ATOMIC_ACQUIRE);
+  if (!need) {
+    reserve_free();
+    return;
+  }
+  if (start_reserve || !room_for_stack(pthread_default_stack))
+    return;
+  start_reserve = NewPtr((Size)(pthread_default_stack + STACK_COST));
+  if (!start_reserve)
+    return;
+  start_reserve_size = pthread_default_stack;
+  __atomic_store_n(&start_credit, 1, __ATOMIC_RELEASE);
+}
+
 /* The main thread's part: gives the deferred starts to idle workers that
    fit, else makes their tasks while the heap has room; retries a full heap
    once a second. */
@@ -2041,6 +2094,7 @@ static void workers_service(void) {
   }
   if (!__atomic_load_n(&pending_workers, __ATOMIC_ACQUIRE)) {
     trim_workers();
+    reserve_update();
     return;
   }
   for (;;) {
@@ -2053,8 +2107,28 @@ static void workers_service(void) {
     if (!t)
       break;
     if (w) {
+      if (t->start_wait == 4 && start_reserve)
+        __atomic_store_n(&start_credit, 1, __ATOMIC_RELEASE); /* not spent: claimable again */
       hand_over(w, t);
       continue;
+    }
+    if (t->start_wait == 4) {
+      /* its create returned 0 on the reserve: free it, then make the task */
+      if (start_reserve) {
+        DisposePtr(start_reserve);
+        start_reserve = NULL;
+      }
+      if (start_worker(t)) {
+        __mac_pool_note_workers(workers_made, workers_busy, 0);
+        continue;
+      }
+      /* not expected (the stack had its room): it waits for an idle
+         worker, as every deferred start did before the reserve */
+      __mac_ll_lock(&workers_lock);
+      t->idle_next = pending_workers;
+      pending_workers = t;
+      __mac_ll_unlock(&workers_lock);
+      break;
     }
     if (!room_for_stack(t->size) || !start_worker(t)) {
       /* no room: the creating task gets EAGAIN (it waits for this answer:
@@ -2070,6 +2144,7 @@ static void workers_service(void) {
     }
     start_verdict(t, 2);
   }
+  reserve_update();
 }
 
 /* Ends one worker that has been idle for IDLE_KEEP_US, beyond the ones the
@@ -2148,11 +2223,14 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     give_job(t, start, arg, detached);
     *thread = (pthread_t)t;
     MPSignalSemaphore(t->sem);
+    if (on_main_stack(stack_pointer()))
+      reserve_update();
     return 0;
   }
   if (!task_self()) {
-    /* the main thread (or a proxy) makes a new worker itself */
-    if (!room_for_stack(size))
+    /* the main thread (or a proxy) makes a new worker itself, with the
+       reserve's room when the heap has no other */
+    if (!room_for_stack(size) && !(on_main_stack(stack_pointer()) && size <= start_reserve_size && reserve_free()))
       return EAGAIN;
     if (!(t = new_record(size)))
       return EAGAIN;
@@ -2168,6 +2246,8 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     __mac_ll_unlock(&workers_lock);
     __mac_pool_note_workers(workers_made, workers_busy, 0);
     *thread = (pthread_t)t;
+    if (on_main_stack(stack_pointer()))
+      reserve_update();
     return 0;
   }
   /* a task: a deferred start, unless the program asked for none or the heap
@@ -2181,7 +2261,13 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   /* a worker may have gone idle since take_idle */
   w = take_idle_locked(size);
   if (!w) {
-    t->start_wait = 1;
+    uint32_t one = 1;
+    /* the reserve (above): no wait for the main thread */
+    t->start_wait = __atomic_load_n(&start_credit, __ATOMIC_ACQUIRE) && size <= start_reserve_size &&
+                            __atomic_compare_exchange_n(&start_credit, &one, 0, 0, __ATOMIC_ACQ_REL,
+                                                        __ATOMIC_ACQUIRE)
+                        ? 4
+                        : 1;
     t->idle_next = pending_workers;
     pending_workers = t;
     workers_busy++;
@@ -2194,6 +2280,11 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     return 0;
   }
   __mac_pool_note_workers(workers_made, workers_busy, 1);
+  if (t->start_wait == 4) {
+    __mac_mp_wake_main();
+    *thread = (pthread_t)t;
+    return 0;
+  }
   /* Workers are made when first needed (pool.c), so a task's spawn may
      find none: the main thread makes its task at its next wait (a main
      thread asleep in WaitNextEvent is woken for it), or a worker that goes
