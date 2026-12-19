@@ -485,13 +485,16 @@ void __mac_mp_wake_main(void) {
      event loop) does not count.
    - The main thread runs its own code (it computes, draws, handles an
      event), or is in an event call that has run past its sleep: after a
-     call that took d the next one starts PACE_DUTY d later at the
-     earliest (PACE_GAP_MIN_US to PACE_GAP_MAX_US). So the main thread
-     keeps three quarters of the processor's time from the calls, and the
-     tasks' file I/O goes on at a quarter of its rate or less. With bursts
-     of calls instead the main thread stopped 0.6 to 0.7 s in one MPYield
-     of its event loop (D12-e2ew-1 and D13-e2ew-1: 20 calls of 128 KB in
-     736 ms).
+     call that took d the next one starts d later at the earliest
+     (PACE_GAP_MIN_US to PACE_GAP_MAX_US), so the main thread keeps half
+     of the processor's time from the calls; 3 d later while the main
+     thread runs an event loop (it made an event call in the last
+     PACE_UI_US), so that it keeps three quarters and the loop turns.
+     With bursts of calls instead the main thread stopped 0.6 to 0.7 s
+     in one MPYield of its event loop (D12-e2ew-1 and D13-e2ew-1: 20
+     calls of 128 KB in 736 ms); with 3 d for a main thread that only
+     computes, 12 file threads took 196 to 200 s of fmstress's 200
+     (runs V-stress-1..5; 37 to 43 s unpaced, 57 s routed on 085250f).
    - The main thread makes a File Manager call, opens the network driver
      or makes the spare streams (socket.c), or runs the tasks' requests
      (__mac_mp_blue_hold): the tasks start no new call until it is done
@@ -508,7 +511,8 @@ void __mac_mp_wake_main(void) {
 #define PACE_Q_US 20000ULL     /* a wait loop of the main thread lets the tasks go this long */
 #define PACE_TIGHT_US 1000ULL  /* a poll this soon after the last is a wait loop */
 #define PACE_P_US 20000ULL     /* a wait for the turn looks again after this long */
-#define PACE_DUTY 3            /* the gap after a call while the main thread is busy, in calls' lengths */
+#define PACE_DUTY_UI 3         /* the gap after a call while an event loop is busy, in calls' lengths */
+#define PACE_UI_US 1000000ULL  /* an event call this recent makes the main thread an event loop */
 #define PACE_GAP_MIN_US 1000ULL
 #define PACE_GAP_MAX_US 100000ULL
 #define PACE_SLACK_US 2000ULL  /* past the sleep of an event call, the main thread is busy again */
@@ -523,7 +527,7 @@ static volatile uint32_t pace_waiters;
 static volatile uint32_t main_in_sys;
 /* times in microseconds; written by the main thread, read by the tasks
    without a lock (a torn read only makes one hold longer or shorter) */
-static volatile unsigned long long main_free_until, main_sleep_until, poll_end;
+static volatile unsigned long long main_free_until, main_sleep_until, poll_end, main_ui_at;
 static volatile uint32_t pace_turn;            /* a task makes a call in its turn */
 static volatile unsigned long long turn_start, turn_next, turn_len;
 
@@ -565,7 +569,8 @@ static void main_sys_enter(long sleep) {
     __atomic_fetch_add(&main_in_sys, 1, __ATOMIC_ACQ_REL);
     return;
   }
-  main_sleep_until = now_us() + (sleep > 0 ? (unsigned long long)sleep * 16667 : 0);
+  main_ui_at = now_us();
+  main_sleep_until = main_ui_at + (sleep > 0 ? (unsigned long long)sleep * 16667 : 0);
   __atomic_store_n(&main_in_sys, 1, __ATOMIC_RELEASE);
   pace_changed();
   /* the tasks that held start their calls now, while the main thread
@@ -629,7 +634,8 @@ int __mac_mp_pace(int fm) {
 
 /* After a call made in the task's turn. */
 void __mac_mp_pace_done(void) {
-  unsigned long long now = now_us(), d = now - turn_start, gap = PACE_DUTY * d;
+  unsigned long long now = now_us(), d = now - turn_start;
+  unsigned long long gap = now - main_ui_at < PACE_UI_US ? PACE_DUTY_UI * d : d;
   turn_len = d;
   if (gap < PACE_GAP_MIN_US)
     gap = PACE_GAP_MIN_US;
