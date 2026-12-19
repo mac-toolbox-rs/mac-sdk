@@ -74,9 +74,11 @@ so the C library divides the work:
     once;
   - while the main thread runs its own code (it computes, draws or
     handles an event), after a call that took a time d the next one
-    starts 3 d later at the earliest (1 to 100 ms), so the main thread
-    keeps three quarters of the time and the file I/O goes on at a
-    quarter of its rate or less; a socket call waits for the same gap;
+    starts d later at the earliest (1 to 100 ms), so the main thread
+    keeps half of the time and the file I/O goes on at half its rate or
+    less; 3 d later while it runs an event loop (it made an event call
+    in the last second), so that the loop keeps three quarters; a socket
+    call waits for the same gap;
   - while the main thread makes a file call of its own, opens the TCP
     driver or makes socket streams, or runs a thread's request, they
     start no new call (2 s at most);
