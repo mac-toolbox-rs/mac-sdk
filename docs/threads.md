@@ -73,12 +73,12 @@ so the C library divides the work:
     I/O) or sleeps in `WaitNextEvent`, the calls follow each other at
     once;
   - while the main thread runs its own code (it computes, draws or
-    handles an event), after a call that took a time d the next one
-    starts d later at the earliest (1 to 100 ms), so the main thread
-    keeps half of the time and the file I/O goes on at half its rate or
-    less; 3 d later while it runs an event loop (it made an event call
-    in the last second), so that the loop keeps three quarters; a socket
-    call waits for the same gap;
+    handles an event), the file calls may take half of the time, in
+    runs of 10 ms at most, so the main thread keeps the other half and
+    the file I/O goes on at half its rate or less; a quarter, in runs of
+    3 ms, while it runs an event loop (it made an event call in the last
+    second), so that the loop keeps three quarters; a socket call waits
+    while the file calls have used up their share;
   - while the main thread makes a file call of its own, opens the TCP
     driver or makes socket streams, or runs a thread's request, they
     start no new call (2 s at most);
@@ -95,10 +95,13 @@ so the C library divides the work:
   Measured on Mac OS 9.2.1 in QEMU (one processor), with the runner's
   RAM snapshots off: the `stress_window` example (two file threads, two
   TCP threads) has a longest gap between two turns of its event loop of
-  0.18 to 0.19 s (0.1 to 0.2 s with the file calls routed to the main
+  0.19 to 0.23 s (0.1 to 0.2 s with the file calls routed to the main
   thread; 0.8 to 1.5 s before the pacing). A main thread that waits in
   `usleep` or `WaitNextEvent` while a thread makes file calls back to
-  back turns at least every 40 ms; one that computes, every 30 ms.
+  back turns at least every 60 ms; one that computes, every 40 ms.
+  Twelve threads of file calls beside a main thread that computes all
+  the while (test fmstress) end in about 60 s (40 s unpaced, while the
+  main thread got no turn at all; 57 s with the calls routed).
 - The main thread makes the thread's other calls for it (the console,
   pipes, `chdir`, the resolver, `exit`, and the list in
   [posix.md](posix.md#calls-from-preemptive-threads)). It makes them at

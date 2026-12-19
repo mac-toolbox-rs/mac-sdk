@@ -484,11 +484,11 @@ void __mac_mp_wake_main(void) {
      once. A single poll of a thread that does not wait (sched_yield in an
      event loop) does not count.
    - The main thread runs its own code (it computes, draws, handles an
-     event), or is in an event call that has run past its sleep: after a
-     call that took d the next one starts d later at the earliest
-     (PACE_GAP_MIN_US to PACE_GAP_MAX_US), so the main thread keeps half
-     of the processor's time from the calls; 3 d later while the main
-     thread runs an event loop (it made an event call in the last
+     event), or is in an event call that has run past its sleep: the
+     tasks' calls may take half of the time, in runs of PACE_BURST_US at
+     most (a call that took d is paid for with a gap of d, at most
+     PACE_GAP_MAX_US); a quarter, in runs of PACE_BURST_UI_US, while the
+     main thread runs an event loop (it made an event call in the last
      PACE_UI_US), so that it keeps three quarters and the loop turns.
      With bursts of calls instead the main thread stopped 0.6 to 0.7 s
      in one MPYield of its event loop (D12-e2ew-1 and D13-e2ew-1: 20
@@ -513,7 +513,8 @@ void __mac_mp_wake_main(void) {
 #define PACE_P_US 20000ULL     /* a wait for the turn looks again after this long */
 #define PACE_DUTY_UI 3         /* the gap after a call while an event loop is busy, in calls' lengths */
 #define PACE_UI_US 1000000ULL  /* an event call this recent makes the main thread an event loop */
-#define PACE_GAP_MIN_US 1000ULL
+#define PACE_BURST_US 10000ULL /* the tasks' calls may go on this long before a gap */
+#define PACE_BURST_UI_US 3000ULL /* this long while the main thread runs an event loop */
 #define PACE_GAP_MAX_US 100000ULL
 #define PACE_SLACK_US 2000ULL  /* past the sleep of an event call, the main thread is busy again */
 #define PACE_HOLD_MAX_US 2000000ULL /* the most a task holds for the main thread's own call, or waits for a turn */
@@ -632,16 +633,32 @@ int __mac_mp_pace(int fm) {
   }
 }
 
-/* After a call made in the task's turn. */
+/* After a call made in the task's turn. turn_next is a credit: the
+   tasks' share 1/m of the time since it (PACE_BURST_US at most) is what
+   their calls may still take, so that short calls go in runs and the
+   tasks wait less often (a wait ends late: one gap of at least 1 ms after
+   each call held fmstress's 12 threads to 146 s, run F17-stress-1). A
+   call that took d costs m d of it. While the main thread waits the
+   credit is full. */
 void __mac_mp_pace_done(void) {
   unsigned long long now = now_us(), d = now - turn_start;
-  unsigned long long gap = now - main_ui_at < PACE_UI_US ? PACE_DUTY_UI * d : d;
+  int ui = now - main_ui_at < PACE_UI_US;
+  long long m = 1 + (ui ? PACE_DUTY_UI : 1), burst = (long long)(ui ? PACE_BURST_UI_US : PACE_BURST_US) * m, cost, banked;
+  int sys = __atomic_load_n(&main_in_sys, __ATOMIC_ACQUIRE) != 0;
   turn_len = d;
-  if (gap < PACE_GAP_MIN_US)
-    gap = PACE_GAP_MIN_US;
-  if (gap > PACE_GAP_MAX_US)
-    gap = PACE_GAP_MAX_US;
-  turn_next = now + gap; /* counts only while the main thread is busy */
+  if (!__atomic_load_n(&main_hold, __ATOMIC_ACQUIRE) && main_free(now, sys)) {
+    turn_next = now - burst;
+  } else {
+    cost = m * (long long)d;
+    if (cost > (long long)PACE_GAP_MAX_US)
+      cost = PACE_GAP_MAX_US;
+    banked = (long long)(now - turn_next);
+    if (banked < 0)
+      banked = 0;
+    if (banked > burst)
+      banked = burst;
+    turn_next = now + cost - banked;
+  }
   __atomic_store_n(&pace_turn, 0, __ATOMIC_RELEASE);
   pace_changed();
 }
