@@ -21,6 +21,7 @@ void __crt_main(void) {
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
+  __mac_host_attach();          /* the host agent, when there is one (hostcon.c) */
   app = LMGetCurApName();
   n = app[0] > 31 ? 31 : app[0];
   for (i = 0; i < n; i++)
@@ -31,7 +32,7 @@ void __crt_main(void) {
 }
 
 void _exit(int status) {
-  (void)status;
+  __mac_host_exit(status);
   __mac_console_close();
   ExitToShell();
   for (;;)

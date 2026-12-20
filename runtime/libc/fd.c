@@ -320,7 +320,8 @@ ssize_t read(int fd, void *buf, size_t n) {
   long count = (long)n;
   OSErr err;
   if (fd == 0) {
-    count = __mac_console_read(buf, n);
+    if (!__mac_host_read(buf, n, &count))
+      count = __mac_console_read(buf, n);
     if (count < 0)
       errno = EIO;
     return count;
@@ -345,7 +346,8 @@ ssize_t write(int fd, const void *buf, size_t n) {
   long count = (long)n;
   OSErr err;
   if (fd == 1 || fd == 2) {
-    __mac_console_write(buf, n);
+    if (!__mac_host_write(fd, buf, n))
+      __mac_console_write(buf, n);
     return (ssize_t)n;
   }
   if (bad(fd))
