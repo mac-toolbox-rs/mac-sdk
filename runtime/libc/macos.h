@@ -92,6 +92,11 @@ unsigned long __mac_time_to_date(long long t);
 
 /* Console output (stdout and stderr). */
 void __mac_console_write(const void *buf, size_t n);
+/* The host agent (hostcon.c): a computer on the serial port as the console. */
+void __mac_host_attach(void);
+int __mac_host_write(int fd, const void *buf, size_t n);
+int __mac_host_read(void *buf, size_t n, long *count);
+void __mac_host_exit(int status);
 void __mac_console_close(void);
 
 /* Console input (stdin): up to n bytes, 0 at end of file, or -1. */

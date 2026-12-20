@@ -1573,6 +1573,7 @@ void __mac_mem_plan(void) {
       unsigned long need = fixed + pool_min, short_by = need - room;
       unsigned long need_kb = linked && c->min_kb ? c->min_kb : (((need + 1023) / 1024) + 15) & ~15UL;
       __mac_mem_alert(need_kb, (short_by + 1023) / 1024);
+      __mac_host_exit(1);       /* the host agent's program ends here (hostcon.c) */
       ExitToShell();
     } else {
       if (toolbox > room / 2)

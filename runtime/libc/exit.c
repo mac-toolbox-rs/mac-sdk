@@ -39,6 +39,7 @@ void __crt_main(void) {
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
+  __mac_host_attach();          /* the host agent, when there is one (hostcon.c) */
   __mac_mem_plan();             /* the pool's size, or the alert (pool.c) */
   __mac_pool_init();            /* the pool: the heap's first block (pool.c) */
 #if defined(__powerpc__)
@@ -117,7 +118,9 @@ void __crt_main(void) {
        run), then the program ends with the first exit's status. (C leaves
        this undefined; glibc does the same.)
    _exit and abort end the program at once on the calling thread, as before
-   (from an MP task _exit is still made by the main thread). */
+   (from an MP task _exit is still made by the main thread).
+   With the host agent (hostcon.c), _exit sends the program's status to the
+   host last, before the console closes. */
 void __picolibc_exit(int status) __attribute__((__noreturn__));
 
 /* cooperative mode (thread.c sets it with the first thread): called by exit;
@@ -303,6 +306,12 @@ void _exit(int status) {
      last wait ("[Finished...]") leaves them stopped */
   __mac_mp_service_off();
 #endif
+  /* The host agent, when the program has one (hostcon.c), gets the status,
+     once: after exit's hooks and after the reports above (they went to it
+     as standard error). In MP mode this is the main thread (a task's _exit
+     came here as a request, above); a cooperative thread's _exit makes the
+     call itself, which a Thread Manager thread may. */
+  __mac_host_exit(status);
   *EXIT_STATUS_AT = status;
   __mac_console_close();
   ExitToShell();

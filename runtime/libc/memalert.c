@@ -99,6 +99,9 @@ void __mac_mem_alert(unsigned long need_kb, unsigned long short_kb) {
     t = add_number(t, short_kb ? short_kb : 1);
     t = add(t, " K more memory than this Macintosh has free.");
   }
+  /* a host on the serial port (hostcon.c) gets the text too */
+  if (__mac_host_write(2, text, (size_t)(t - text)))
+    __mac_host_write(2, "\n", 1);
   InitGraf(&alert_qd.thePort);
   InitFonts();
   FlushEvents(everyEvent, 0);
