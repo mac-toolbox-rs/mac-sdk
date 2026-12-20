@@ -226,11 +226,12 @@ links both archives before `libmacrt.a`, and starts the program at
   itself. When the program ends, the window stays until a key is
   pressed or it is clicked.
 - with the host agent (the system extension "Rust Host Agent", driver
-  `.RDbg`, built by rust-classic-mac-toolchain's `agent/`) installed and
-  a computer on the modem port answering at start-up, `stdout`, `stderr`
+  `.RDbg`, built by `agent/` of github.com/mac-toolbox-rs/toolchain,
+  which ships it as `share/classic-mac/agent.bin`) installed and a
+  computer on the modem port answering at start-up, `stdout`, `stderr`
   and `stdin` go to that computer instead, and so does the exit status
-  (`runtime/libc/hostcon.c`; the runner `mac-run.py` is that computer's
-  side). Without the agent or the host, the console is the file or the
+  (`runtime/libc/hostcon.c`; that computer's side is the runner
+  `mac-run.py`, a prototype not yet published). Without the agent or the host, the console is the file or the
   window as above. The driver calls are made by the main task: an MP
   task's console calls and `exit` reach it through the main thread, and
   the status is sent once, after the exit hooks.
@@ -251,8 +252,10 @@ links both archives before `libmacrt.a`, and starts the program at
   semaphore, until the main thread has added memory, and then gets its
   block. The main thread serves the waiting tasks at each wait it makes
   inside the library (a lock, a condition variable, join, sleep,
-  `sched_yield`, a socket, reading the console) and at each turn of the
-  framework's event loop, which calls `sched_yield` once a turn. A task
+  `sched_yield`, a socket, reading the console) and at each wait of the
+  framework's event loop (`WaitNextEvent`, which the library patches in
+  MP mode, as below; the loop calls `sched_yield` only for cooperative
+  threads). A task
   that starts to wait wakes the main thread, so an event loop asleep in
   `WaitNextEvent` serves it at once rather than when its sleep ends. The
   same wake serves a task's request and a thread start the main thread
