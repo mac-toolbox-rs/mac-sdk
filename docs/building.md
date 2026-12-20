@@ -225,6 +225,15 @@ links both archives before `libmacrt.a`, and starts the program at
   program sets `_console_toolbox` to 0 first because it has done that
   itself. When the program ends, the window stays until a key is
   pressed or it is clicked.
+- with the host agent (the system extension "Rust Host Agent", driver
+  `.RDbg`, built by rust-classic-mac-toolchain's `agent/`) installed and
+  a computer on the modem port answering at start-up, `stdout`, `stderr`
+  and `stdin` go to that computer instead, and so does the exit status
+  (`runtime/libc/hostcon.c`; the runner `mac-run.py` is that computer's
+  side). Without the agent or the host, the console is the file or the
+  window as above. The driver calls are made by the main task: an MP
+  task's console calls and `exit` reach it through the main thread, and
+  the status is sent once, after the exit hooks.
 - `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc`,
   `posix_memalign` and `memalign` from a pool (`runtime/libc/pool.c`):
   one block of the application heap, the heap's first, taken at
