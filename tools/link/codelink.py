@@ -609,8 +609,12 @@ def main():
         # The C library's memory plan (macmem.h) and the SIZE it needs.
         mem = syms.get(MEM_CONFIG)
         if mem and mem[0] == "rel" and not a.code_resource:
+            # The object's own size (st_size), when the object file gives
+            # one.
+            d = symbol_table(objs).get(MEM_CONFIG)
+            size = d[2]["size"] if d and d[2]["size"] else None
             apply_memory_plan(a, "68k", image, mem[1], len(image),
-                              "pthread_create" in syms, "codelink")
+                              "pthread_create" in syms, "codelink", size)
         image = bytes(image)
     except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"codelink: error: {e}")

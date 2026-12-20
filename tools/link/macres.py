@@ -230,11 +230,16 @@ def memory_plan(cpu, config, options, env, image_bytes, stack, has_threads,
                     + ", ".join(MEMC_FLAGS)}
         flags |= MEMC_FLAGS[name]
 
+    # An option, a variable or the structure that gives a field its "the
+    # default" value (0 for the sizes, 0xFFFF for the counts) gets the
+    # default: the C library reads a size of 0 as the default too (pool.c,
+    # __mac_mem_plan), so the partition must be computed with it, not with
+    # 0. A count given as 0 stays 0.
     def pick(field, default, auto=0):
-        if field in got:
-            return got[field]
-        v = cfg.get(field, auto)
-        return default if v == auto else v
+        v = got[field] if field in got else cfg.get(field, auto)
+        if v == auto and (field not in got or auto == 0):
+            return default
+        return v
 
     pool = pick("pool", d["pool"]) & ~7
     toolbox = pick("toolbox", d["toolbox"])
@@ -323,14 +328,26 @@ def parse_program_size(text):
     return int(p), int(m or p)
 
 
-def apply_memory_plan(a, cpu, image, at, image_bytes, has_threads, tool):
+def apply_memory_plan(a, cpu, image, at, image_bytes, has_threads, tool,
+                      object_size=None):
     """Resolve the plan for linker arguments a, write it into image (a
     bytearray) at offset at (None: the program has no C library), and set
-    a.size and a.min_size to the SIZE resource's. Gives the plan, or raises
-    ValueError. Notes go to stderr."""
+    a.size and a.min_size to the SIZE resource's. object_size: the bytes
+    the program's structure takes (its symbol's size), when known. Gives
+    the plan, or raises ValueError. Notes go to stderr."""
     import sys
     if at is None:
         return None             # no C library: the SIZE stays as given
+    have = max(len(image) - at, 0)
+    if object_size is not None:
+        have = min(have, object_size)
+    if have < 4 or struct.unpack_from(">I", image, at)[0] != MEM_MAGIC:
+        raise ValueError(f"{MEM_CONFIG} does not start with its magic number")
+    # The linker writes all of it back: a smaller object (an older or
+    # hand-written definition) would have the bytes after it overwritten.
+    if have < MEM_BYTES:
+        raise ValueError(f"{MEM_CONFIG} is {have} bytes; the C library's "
+                         f"structure (macmem.h) is {MEM_BYTES}")
     config = read_memory_config(image, at)
     explicit_size = a.size if getattr(a, "size_given", True) else None
     m = memory_plan(cpu, config, memory_options_of(a), dict(os.environ),
