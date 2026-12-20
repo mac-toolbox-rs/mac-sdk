@@ -65,7 +65,7 @@ import archive  # noqa: E402
 # ---------------------------------------------------------------- XCOFF
 
 STYP_TEXT, STYP_DATA, STYP_BSS = 0x20, 0x40, 0x80
-C_EXT, C_HIDEXT, C_WEAKEXT = 2, 107, 111
+C_EXT, C_STAT, C_HIDEXT, C_WEAKEXT = 2, 3, 107, 111
 XTY_ER, XTY_SD, XTY_LD, XTY_CM = 0, 1, 2, 3
 XMC_PR, XMC_RO, XMC_DB, XMC_TC, XMC_UA, XMC_RW, XMC_GL = 0, 1, 2, 3, 4, 5, 6
 XMC_XO, XMC_SV, XMC_BS, XMC_DS, XMC_UC = 7, 8, 9, 10, 11
@@ -357,6 +357,114 @@ def collect_garbage(objs, globals_, roots, gc, import_target):
         o.csects = [c for c in o.csects if c.live]
 
 
+TABLES = (".preinit_array", ".init_array", ".fini_array")
+
+
+def table_of(name):
+    """Give the table a csect belongs to by its name: 0 none, 1
+    .preinit_array, 2 .init_array, 3 .fini_array. A name that only begins
+    with the table's (picolibc's .fini_array_onexit) is part of it too."""
+    for n, t in enumerate(TABLES, 1):
+        if name.startswith(t):
+            return n
+    return 0
+
+
+def sinit_priority(p):
+    """clang's sinit/sterm priority of a C/GNU priority (mapToSinitPriority
+    in PPCAsmPrinter.cpp), which keeps their order; beyond 65535, after
+    it."""
+    if p <= 20:
+        return p
+    if p < 81:
+        return 20 + (p - 20) * 16
+    if p <= 1124:
+        return 1004 + (p - 81)
+    if p < 64512:
+        return 2047 + (p - 1124) * 33878
+    if p <= 65535:
+        return 2147482625 + (p - 64512)
+    return 0x80000000 + min(p - 65535, 0x7FFFFFFF)
+
+
+def table_key(name):
+    """Where a table csect goes among the __sinit/__sterm descriptors, which
+    are ordered by the priority in their names. As codelink.py orders the
+    same sections: .init_array.101 by its number; .init_array, where clang
+    puts the constructors without a priority, at the default one (65535);
+    and after all others a name that only begins with the table's, such as
+    .fini_array_onexit. GNU linker scripts put those last (KEEP
+    (*(.fini_array*)) after the sorted ones), so that __libc_fini_array,
+    which walks the table backwards, runs the atexit functions before the
+    destructors."""
+    for t in TABLES:
+        if name.startswith(t) and name != t and name[len(t):len(t) + 1] != ".":
+            return 1 << 32
+    tail = name[name.rfind(".") + 1:]
+    if not tail or not all("0" <= ch <= "9" for ch in tail):
+        return sinit_priority(65535)
+    return sinit_priority(int(tail))
+
+
+def table_entries(objs, globals_):
+    """Give the entries of the three tables (1 .preinit_array, 2
+    .init_array, 3 .fini_array) as lists of (key, descriptor, csect): a
+    descriptor is the (csect, offset) of a __sinit (constructor table) or
+    __sterm (destructor table) function's descriptor, a csect one of
+    pointers. Each object's descriptors come first, then its csects."""
+    lists = {1: [], 2: [], 3: []}
+    seen = set()
+    for o in objs:
+        for s in o.symbols.values():
+            if s.csect is None or s.sclass not in (C_EXT, C_WEAKEXT) or \
+                    s.name not in globals_:
+                continue
+            cs, off, _ = globals_[s.name]
+            if cs.smclas != XMC_DS:
+                continue
+            init = s.name.startswith("__sinit")
+            if not init and not s.name.startswith("__sterm"):
+                continue
+            digits = s.name[7:15]
+            if len(digits) != 8 or not all(ch in "0123456789abcdefABCDEF"
+                                           for ch in digits) or \
+                    s.name in seen:
+                continue
+            seen.add(s.name)
+            lists[2 if init else 3].append((int(digits, 16), (cs, off),
+                                            None))
+        for c in o.csects:
+            t = table_of(c.name)
+            if t and c.smtyp == XTY_SD and c.smclas in (XMC_RW, XMC_RO) \
+                    and c.sect is not None and \
+                    c.sect["flags"] & (STYP_TEXT | STYP_DATA) and \
+                    c.size and c.size % 4 == 0:
+                lists[t].append((table_key(c.name), None, c))
+    return lists
+
+
+def object_size(cs, off):
+    """Give the bytes that the object at offset off of csect cs takes: to
+    the end of the csect or, when other symbols of its object file are
+    defined further on in the same csect (an object without
+    -fdata-sections), to the next of them. XCOFF gives a label no size of
+    its own. As lld's pef-ld (lld/PEF/Writer.cpp, objectSize)."""
+    end = cs.size
+    if cs.obj is not None:
+        for s in cs.obj.symbols.values():
+            c = s.csect
+            if c is None and s.sclass == C_STAT and s.scnum > 0:
+                # A C_STAT symbol lies in the csect that holds its address.
+                c = next((x for x in cs.obj.csects
+                          if x.sect is cs.sect and x.addr <= s.value <
+                          x.addr + max(x.size, 1)), None)
+            if c is cs and s.value > cs.addr:
+                o = s.value - cs.addr
+                if off < o < end:
+                    end = o
+    return max(end - off, 0)
+
+
 def link(objs, imports, entry="main", gc=True):
     """Place the live csects of objs in code and data, apply the relocations,
     and give the image, its imports and its fixups."""
@@ -377,54 +485,69 @@ def link(objs, imports, entry="main", gc=True):
                 globals_[s.name] = (s.csect, s.value - s.csect.addr,
                                     s.sclass)
 
-    # The C library walks constructor and destructor tables between
-    # __init_array_start and __init_array_end (and so on). clang names
-    # each XCOFF object's constructors and destructors as AIX does, with
-    # a global function __sinitPPPPPPPP_... (or __sterm...), PPPPPPPP
-    # being the priority in hex, lowest first; the tables here hold
-    # pointers to their descriptors in that order. The C library runs
-    # the destructor table backwards.
-    def by_priority(prefix):
-        found = []
-        for name, (cs, off, _) in globals_.items():
-            if name.startswith(prefix) and cs.smclas == XMC_DS:
-                try:
-                    prio = int(name[len(prefix):len(prefix) + 8], 16)
-                except ValueError:
-                    continue
-                found.append((prio, len(found), cs, off))
-        return [(cs, off) for _, _, cs, off in sorted(found)]
-    inits, finis = by_priority("__sinit"), by_priority("__sterm")
-    # A csect named .fini_array... (picolibc's .fini_array_onexit: one word,
-    # a pointer to the descriptor of the function that runs the atexit
-    # list) is a destructor table entry written as data. GNU linker scripts
-    # put such sections last in the destructor table, after the sorted
-    # ones, so that __libc_fini_array, which walks the table backwards,
-    # runs them first: the atexit functions before the static destructors.
-    # They are kept whenever their object is linked, and placed right after
-    # the table, as its last words.
-    fini_tail = [c for o in objs for c in o.csects
-                 if c.name.startswith(".fini_array") and c.smtyp == XTY_SD
-                 and c.smclas == XMC_RW and c.size % 4 == 0 and c.size]
-    roots = [cs for cs, _ in inits + finis] + fini_tail
+    # The constructor and destructor tables, which the C library runs from
+    # __init_array_start to __init_array_end and from __fini_array_end
+    # back to __fini_array_start. clang names each XCOFF object's
+    # constructors and destructors as AIX does, with a global function
+    # __sinitPPPPPPPP_... (or __sterm...), PPPPPPPP being the priority in
+    # hex; the linker writes pointers to their descriptors. A csect named
+    # .preinit_array..., .init_array... or .fini_array... (pointers that
+    # the program puts there itself, as in ELF; picolibc's
+    # .fini_array_onexit) is part of its table too. Each table is ordered
+    # by priority, lowest first, and then in link order (table_entries).
+    # Such a csect stays whenever its object is linked, in the data
+    # section even when it is read-only (a const pointer is an XMC_RO
+    # csect in .text with -mxcoff-roptrs): only data can hold a pointer
+    # that the loader relocates. The same order as lld's pef-ld
+    # (lld/PEF/Driver.cpp, makeTables).
+    lists = table_entries(objs, globals_)
+    roots = [e[1][0] for t in (1, 2, 3) for e in lists[t] if e[1]] + \
+        [e[2] for t in (1, 2, 3) for e in lists[t] if e[2]]
     if entry in globals_:
         roots.append(globals_[entry][0])
     import_target = make_import_target(globals_, imports)
     collect_garbage(objs, globals_, roots, gc, import_target)
-    tables = Csect(None, None, "__array_tables", 0,
-                   4 * (len(inits) + len(finis)), XTY_SD, XMC_RW, 2, None)
-    for c in fini_tail:
-        c.align = 2               # the words follow the table without a gap
-    ni, nf = 4 * len(inits), 4 * (len(inits) + len(finis))
-    nt = nf + sum(c.size for c in fini_tail)
-    for name, off in (("preinit_array_start", 0), ("preinit_array_end", 0),
-                      ("init_array_start", 0), ("init_array_end", ni),
-                      ("bothinit_array_start", 0), ("bothinit_array_end", ni),
-                      ("fini_array_start", ni), ("fini_array_end", nt)):
+
+    # The pieces in order: runs of the linker's descriptor pointers, each
+    # in a csect of its own, and the program's csects. A program without
+    # table csects of its own (other than .fini_array_onexit) has its
+    # tables in one csect.
+    def new_run():
+        return Csect(None, None, "__array_tables", 0, 0, XTY_SD, XMC_RW, 2,
+                     None)
+    tables = run = new_run()
+    parts, slots = [tables], {id(tables): []}
+    pos, bounds = 0, {}
+    for t in (1, 2, 3):
+        lists[t].sort(key=lambda e: e[0])        # stable: link order
+        start = pos
+        for _key, desc, data in lists[t]:
+            if data is not None:
+                data.align = 2    # the words follow the others, no gap
+                parts.append(data)
+                pos += data.size
+                run = None
+                continue
+            if run is None:
+                run = new_run()
+                parts.append(run)
+                slots[id(run)] = []
+            slots[id(run)].append(desc)
+            run.size += 4
+            pos += 4
+        bounds[t] = (start, pos)
+    for name, off in (("preinit_array_start", bounds[1][0]),
+                      ("preinit_array_end", bounds[1][1]),
+                      ("init_array_start", bounds[2][0]),
+                      ("init_array_end", bounds[2][1]),
+                      ("bothinit_array_start", bounds[1][0]),
+                      ("bothinit_array_end", bounds[2][1]),
+                      ("fini_array_start", bounds[3][0]),
+                      ("fini_array_end", bounds[3][1])):
         globals_.setdefault(f"__{name}", (tables, off, C_EXT))
 
-    code, data_head, toc, bss = [], [tables] + fini_tail, [], []
-    tail_ids = {id(c) for c in fini_tail}
+    code, data_head, toc, bss = [], list(parts), [], []
+    tail_ids = {id(c) for c in parts}
     for o in objs:
         for c in o.csects:
             if id(c) in tail_ids:
@@ -552,9 +675,13 @@ def link(objs, imports, entry="main", gc=True):
         code_img[c.pos:c.pos + c.size] = c.data()
     for c in data_head + toc:
         data_img[c.pos:c.pos + c.size] = c.data()
-    for i, (cs, off) in enumerate(inits + finis):
-        at = tables.pos + 4 * i
-        struct.pack_into(">I", data_img, at, cs.pos + off)
+    # The linker's entries of the tables: pointers to descriptors.
+    table_slots = []
+    for part in parts:
+        for i, (cs, off) in enumerate(slots.get(id(part), ())):
+            at = part.pos + 4 * i
+            struct.pack_into(">I", data_img, at, cs.pos + off)
+            table_slots.append(at)
 
     # Loader fixups for words in the data section:
     # data offset -> ('C' | 'D' | ('I', idx))
@@ -566,8 +693,8 @@ def link(objs, imports, entry="main", gc=True):
         kind = "C" if cs.out == "code" else "D"
         return kind, cs.pos + off
 
-    for i in range(len(inits) + len(finis)):
-        fixups[tables.pos + 4 * i] = ("D",)
+    for at in table_slots:
+        fixups[at] = ("D",)
     for idx, slot in glue_slot.items():
         fixups[slot] = ("I", idx)
         g = glue_of[idx]
@@ -713,7 +840,7 @@ def link(objs, imports, entry="main", gc=True):
     if MEM_CONFIG in globals_:
         mcs2, moff2, _ = globals_[MEM_CONFIG]
         if mcs2.live and mcs2.out in ("data", "code"):
-            mem = (mcs2.out, mcs2.pos + moff2)
+            mem = (mcs2.out, mcs2.pos + moff2, object_size(mcs2, moff2))
     threads = any(n in globals_ and globals_[n][0].live
                   for n in ("pthread_create", ".pthread_create"))
     return dict(code=code_img, data=data_img,
@@ -890,9 +1017,9 @@ def main():
             raise LinkError("--stack-paint needs the C library (its "
                             f"{STACK_CONFIG})")
         if img["mem_config"] is not None:
-            where, at = img["mem_config"]
+            where, at, size = img["mem_config"]
             apply_memory_plan(a, "ppc", img[where], at, img["data_size"],
-                              img["threads"], "peflink")
+                              img["threads"], "peflink", size)
         img["data"] = bytes(img["data"])
         img["code"] = bytes(img["code"])
         pef = build_pef(img, imports)

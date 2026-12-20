@@ -91,10 +91,16 @@ needs. `codelink.py` lays out `.preinit_array`, `.init_array` and
 the C library walks, so static constructors run on 68k. On PowerPC,
 clang names each object's constructors and destructors as AIX does
 (`__sinit` and `__sterm` functions, with the priority in the name), and
-`peflink.py` puts them in the same tables, in priority order. Both put
-any other `.fini_array...` section (picolibc's `.fini_array_onexit`,
-the one word that names its atexit runner) at the end of the destructor
-table, where a GNU linker script puts it. Not done
+`peflink.py` puts them in the same tables, in priority order. A csect
+named `.preinit_array...`, `.init_array...` or `.fini_array...` (pointers
+that a program puts there itself, as in ELF) is part of its table on
+PowerPC too, ordered among the `__sinit` and `__sterm` functions as
+`codelink.py` orders the same sections: `.init_array.N` by N, an
+unnumbered one at the default priority. Both put a section whose name
+only begins with the table's (picolibc's `.fini_array_onexit`, the one
+word that names its atexit runner) at the end of the destructor table,
+where a GNU linker script puts it, and in the data even when it is
+read-only. The order is the same as lld's `pef-ld` and `code-ld`. Not done
 yet in them: shared libraries (exports), and pattern-compressed PEF
 data.
 
@@ -286,7 +292,12 @@ links both archives before `libmacrt.a`, and starts the program at
   `--pool`, `--pool-min`, `--toolbox`, `--threads`, `--thread-stack`,
   `--proxies`, `--overflow-max` and `--mem-flags` (or `MAC_POOL`, ...),
   write the numbers back into it, and compute the SIZE resource from
-  them (`macres.memory_plan`; `tools/link/memory-vectors.json` holds
+  them. A size of 0 (pool, Toolbox heap, thread stack), given or in the
+  structure, is the default, as the C library reads it; a count of 0 is
+  0. A structure smaller than the 48 bytes of `macmem.h` (an older or
+  hand-written definition) stops the link, since writing the plan back
+  would overwrite what follows it (`macres.memory_plan`; lld's `pef-ld`
+  and `code-ld` do the same; `tools/link/memory-vectors.json` holds
   its test vectors, `tools/link/check-memory-vectors.py` checks them).
   At start-up the C library fits the plan into the partition it got.
   When the partition is bigger than the plan needs, a program that
