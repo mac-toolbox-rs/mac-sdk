@@ -10,10 +10,19 @@
 #include <unistd.h>
 #include <SegLoad.h>
 #include "macos.h"
+#include "mp.h"
 
 int main(int argc, char **argv);
 void __crt_main(void);
 void __libc_init_array(void);
+void __mac_mem_plan(void);
+void __mac_pool_init(void);
+void __mac_workers_init(void);
+void __mac_pool_oom_note(void);
+void __mac_pool_report(void);
+void __mac_mp_service_off(void);
+unsigned long __mac_pool_flags(void);
+extern int __mac_pool_failed;
 
 void __crt_main(void) {
   static char name[32];
@@ -21,6 +30,12 @@ void __crt_main(void) {
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
+  __mac_mem_plan();             /* the pool's size, or the alert (pool.c) */
+  __mac_pool_init();            /* the pool: the heap's first block (pool.c) */
+#if defined(__powerpc__)
+  __mac_mp_init();              /* the thread mode, before the first malloc (mp.c) */
+#endif
+  __mac_workers_init();         /* the plan's threads, above the pool (thread.c, mp.c) */
   app = LMGetCurApName();
   n = app[0] > 31 ? 31 : app[0];
   for (i = 0; i < n; i++)
@@ -30,8 +45,255 @@ void __crt_main(void) {
   exit(main(1, argv));
 }
 
+/* exit runs the exit hooks and then _exit's work (the sockets'
+   __mac_exit_sockets, the console), all on the main thread, whichever
+   thread calls it: hooks may call the Toolbox, which only the main thread
+   may. The hooks, in this order:
+     1. the functions given to atexit, on_exit and __cxa_atexit, the last
+        registered first (this file keeps that list: see below);
+     2. the destructor table (__fini_array_start to __fini_array_end, last
+        entry first): the static destructors, among them mac-toolbox-rs's
+        processes::at_exit hooks and a Rust program's own.
+   This is picolibc's order (its list runs from the end of the destructor
+   table). picolibc's exit is renamed __picolibc_exit (build-libc.sh), so
+   that this exit comes first; it is no longer called.
+
+   Why the list is here. picolibc keeps its atexit list's runner in a
+   section .fini_array_onexit that a GNU linker script puts at the end of
+   the destructor table. The SDK's linkers placed only the sorted tables
+   (.fini_array and .fini_array.N on 68k; the __sterm functions on
+   PowerPC), so the runner was never called: the atexit functions did not
+   run, on either CPU (peflink.py and codelink.py now place the section,
+   but lld's flavours and older linkers do not). The list here does not
+   depend on the linker, takes registrations from MP tasks under a lock
+   (picolibc is built single-threaded), and lets a hook call exit (below).
+   A program that names picolibc's own _on_exit still gets picolibc's list,
+   which runs where the linker puts it.
+
+   - MP mode: an MP task's exit is a request (__mac_blue_call) that the main
+     thread runs at its next wait in the library: a lock, a join, a sleep,
+     sched_yield, I/O, a socket's wait. The request wakes a main thread
+     asleep in WaitNextEvent (WakeUpProcess, mp.c); an event loop that
+     yields to the threads on each pass, as mac-toolbox-rs's do, then runs
+     it. A main thread that waits only in the Toolbox (its own event loop
+     of WaitNextEvent or GetNextEvent that never calls the library, a
+     modal dialog, an alert, Standard File) runs it too: in MP mode the
+     library patches those two event calls and serves the tasks there
+     (mp.c, "the main thread's service inside the program's event calls"),
+     so the exit hooks then run inside that event call (also inside
+     MenuSelect and DragWindow, which make event calls while they track on
+     Mac OS 9). A main thread that computes, or tracks the mouse without an
+     event call (a StillDown loop), calls neither, and the exit waits until
+     it does (below).
+   - Cooperative threads (thread.c, __mac_exit_thread): the thread marks the
+     exit pending, stops itself and hands the processor to the main thread,
+     which runs the exit when its wait in the library (the Thread Manager
+     yield where it gave the processor away) comes back.
+   - A main thread that computes without calling the library, or that waits
+     outside it, runs the exit at its next such call, or when it calls exit
+     itself (returning from main): the first exit asked for wins, with its
+     status. In MP mode that is the computing or tracking main thread
+     above (not a modal dialog and not a read of the console window, whose
+     waits serve the tasks' requests as the library's own waits do). With
+     cooperative threads it happens only when the main thread gave the
+     processor away outside the library (its own YieldToAnyThread): a thread
+     runs only while the main thread waits.
+   - A second exit:
+     . on another thread (a task, or a cooperative thread): it stays
+       stopped until the program is gone. An MP task blocks on its
+       semaphore (it used to spin, taking processor time from the main
+       thread's hooks).
+     . on the main thread, from a hook: the hooks not yet run still run
+       (each runs once: the list and the table are taken from as they
+       run), then the program ends with the first exit's status. (C leaves
+       this undefined; glibc does the same.)
+   _exit and abort end the program at once on the calling thread, as before
+   (from an MP task _exit is still made by the main thread). */
+void __picolibc_exit(int status) __attribute__((__noreturn__));
+
+/* cooperative mode (thread.c sets it with the first thread): called by exit;
+   on a thread other than the main one it does not come back, on the main
+   thread it gives the status of the exit to make (a pending one's). */
+int (*__mac_exit_thread)(int status);
+
+static int exit_started;
+static int exit_status;
+
+/* The status of the exit in progress, or -1 before exit (for tests and
+   hooks). */
+int __mac_exiting(void) {
+  return exit_started ? exit_status : -1;
+}
+
+/* ---- the atexit list ---- */
+
+/* ISO C asks for 32 at least; no malloc (a task's malloc may wait). */
+#define AT_MAX 64
+enum { AT_PLAIN = 1, AT_ONEXIT, AT_CXA };
+static struct {
+  void (*fn)(void);
+  void *arg;
+  int kind;
+} at_list[AT_MAX];
+static int at_count;
+
+#if defined(__powerpc__)
+static volatile long at_lock;
+#define AT_LOCK() __mac_ll_lock(&at_lock)
+#define AT_UNLOCK() __mac_ll_unlock(&at_lock)
+#else
+#define AT_LOCK() ((void)0)
+#define AT_UNLOCK() ((void)0)
+#endif
+
+static int at_add(void (*fn)(void), void *arg, int kind) {
+  int r = -1;
+  AT_LOCK();
+  if (at_count < AT_MAX) {
+    at_list[at_count].fn = fn;
+    at_list[at_count].arg = arg;
+    at_list[at_count].kind = kind;
+    at_count++;
+    r = 0;
+  }
+  AT_UNLOCK();
+  return r;
+}
+
+int atexit(void (*fn)(void)) {
+  return at_add(fn, 0, AT_PLAIN);
+}
+
+int on_exit(void (*fn)(int, void *), void *arg) {
+  return at_add((void (*)(void))fn, arg, AT_ONEXIT);
+}
+
+int __cxa_atexit(void (*fn)(void *), void *arg, void *dso) {
+  (void)dso;
+  return at_add((void (*)(void))fn, arg, AT_CXA);
+}
+
+extern void (*__fini_array_start[])(void) __attribute__((__weak__));
+extern void (*__fini_array_end[])(void) __attribute__((__weak__));
+static unsigned long fini_done; /* entries of the table taken, from its end */
+
+/* Runs the hooks not yet run (also when a hook called exit: it goes on
+   where the outer run was). Each is taken before it is called. */
+static void run_hooks(void) {
+  for (;;) {
+    void (*fn)(void);
+    void *arg;
+    int kind;
+    AT_LOCK();
+    if (at_count == 0) {
+      AT_UNLOCK();
+      break;
+    }
+    at_count--;
+    fn = at_list[at_count].fn;
+    arg = at_list[at_count].arg;
+    kind = at_list[at_count].kind;
+    AT_UNLOCK();
+    if (kind == AT_ONEXIT)
+      ((void (*)(int, void *))fn)(exit_status, arg);
+    else if (kind == AT_CXA)
+      ((void (*)(void *))fn)(arg);
+    else
+      fn();
+  }
+  if (__fini_array_start && __fini_array_end) {
+    unsigned long n = (unsigned long)(__fini_array_end - __fini_array_start);
+    while (fini_done < n) {
+      fini_done++;
+      __fini_array_start[n - fini_done]();
+    }
+  }
+}
+
+/* The main thread's exit. */
+static void __attribute__((__noreturn__)) exit_on_main(int status) {
+  if (!exit_started) {
+    exit_started = 1;
+    exit_status = status;
+  }
+  run_hooks();
+  _exit(exit_status);
+}
+
+#if defined(__powerpc__)
+void (*__mac_exit_sockets)(void);
+
+static void exit_thunk(void *arg) {
+  __mac_mp_leave_service();
+  if (exit_started)
+    return;                   /* another exit is under way: the task stays stopped */
+  exit_on_main(*(int *)arg);
+}
+
+static void _exit_thunk(void *arg) {
+  __mac_mp_leave_service();
+  _exit(*(int *)arg);
+}
+
+/* A task that may not go on: it blocks until the program is gone (its
+   semaphore is only signalled by wakes meant for a wait it is not in). */
+static void __attribute__((__noreturn__)) park_task(void) {
+  for (;;)
+    __mac_mp_block(0);
+}
+#endif
+
+void exit(int status) {
+#if defined(__powerpc__)
+  if (__mac_mp_on_task()) {
+    __mac_blue_call(exit_thunk, &status); /* comes back only if another exit runs */
+    park_task();
+  }
+  /* The main thread: a task's exit asked for before this one goes first. */
+  if (__mac_mp && !exit_started)
+    __mac_mp_blue_poll();
+#endif
+  /* Cooperative threads: a thread other than the main one stops here. */
+  if (__mac_exit_thread)
+    status = __mac_exit_thread(status);
+  exit_on_main(status);
+}
+
 void _exit(int status) {
-  (void)status;
+#if defined(__powerpc__)
+  if (__mac_mp_on_task()) {
+    __mac_blue_call(_exit_thunk, &status); /* does not come back */
+    park_task();
+  }
+  /* Sockets whose calls end with completion routines and deferred tasks:
+     none may run after the program is gone (socket.c sets the hook, so
+     that a program without sockets does not link them). */
+  if (__mac_exit_sockets && !__mac_mp_on_task()) {
+    void (*f)(void) = __mac_exit_sockets;
+    __mac_exit_sockets = 0;
+    f();
+  }
+#endif
+  /* After an allocation the pool could not meet, an abnormal end says how
+     big the pool was (Rust's "memory allocation of N bytes failed" comes
+     before it). */
+  if (status != 0 && __mac_pool_failed) {
+    __mac_pool_failed = 0;
+    __mac_pool_oom_note();
+  }
+  /* MEMC_REPORT: the pool's use, while the console is still open */
+  if (__mac_pool_flags() & 0x0010) {
+    static int reported;
+    if (!reported) {
+      reported = 1;
+      __mac_pool_report();
+    }
+  }
+#if defined(__powerpc__)
+  /* the event-call patches (mp.c) serve the tasks no more: the console's
+     last wait ("[Finished...]") leaves them stopped */
+  __mac_mp_service_off();
+#endif
   __mac_console_close();
   ExitToShell();
   for (;;)

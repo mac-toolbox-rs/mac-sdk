@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "macos.h"
+#include "mp.h"
 
 #define ATTR_DIR 0x10
 
@@ -42,45 +43,169 @@ DIR *opendir(const char *path) {
   return d;
 }
 
-/* Gives the next item of a folder, or NULL at the end. */
-struct dirent *readdir(DIR *d) {
+/* A listing is read whole at the first readdir (a snapshot in base): the
+   File Manager lists a folder by index, so an item deleted or added while
+   readdir went item by item would shift the others and one could be skipped
+   or given twice, which other threads (MP tasks) do while a thread lists. A
+   snapshot is used once two readings in a row agree. Records: name length, type,
+   4 bytes of ID, the name. */
+struct snap {
+  size_t used, size, at;
+  unsigned char data[1];
+};
+
+/* One reading of the folder's items, or NULL with errno. */
+struct cat_call {
   CInfoPBRec pb;
   Str255 name;
-  unsigned i;
-  OSErr err;
-  memset(&pb, 0, sizeof pb);
-  pb.dirInfo.ioNamePtr = name;
-  pb.dirInfo.ioVRefNum = (short)d->fd;
-  pb.dirInfo.ioFDirIndex = (short)d->offset;
-  pb.dirInfo.ioDrDirID = (long)d->count;
-  err = PBGetCatInfoSync(&pb);
-  if (err == fnfErr)
-    return NULL;                /* the end: errno is not changed */
-  if (err != noErr) {
-    errno = __mac_errno(err);
+};
+
+static struct snap *read_folder_with(DIR *d, struct cat_call *c);
+
+static struct snap *read_folder(DIR *d) {
+  /* The parameter block is in the heap, 8-byte aligned, not on the stack. */
+  struct cat_call *c = malloc(sizeof *c);
+  struct snap *sn;
+  if (!c) {
+    errno = ENOMEM;
     return NULL;
   }
-  d->offset++;
-  for (i = 0; i < name[0]; i++)
-    d->dirent.d_name[i] = name[i + 1] == '/' ? ':' : (char)name[i + 1];
-  d->dirent.d_name[name[0]] = 0;
-  if (pb.dirInfo.ioFlAttrib & ATTR_DIR) {
-    d->dirent.d_type = DT_DIR;
-    d->dirent.d_ino = (ino_t)pb.dirInfo.ioDrDirID;
-  } else {
-    d->dirent.d_type = DT_REG;
-    d->dirent.d_ino = (ino_t)pb.hFileInfo.ioDirID;
+  sn = read_folder_with(d, c);
+  free(c);
+  return sn;
+}
+
+static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
+  struct snap *sn = malloc(sizeof *sn + 1024);
+  short index;
+  if (!sn) {
+    errno = ENOMEM;
+    return NULL;
   }
+  sn->used = sn->at = 0;
+  sn->size = 1024;
+  for (index = 1;; index++) {
+    CInfoPBRec *pbp = &c->pb;
+    unsigned char *name = c->name;
+    OSErr err;
+    unsigned long id;
+#define pb (*pbp)
+    memset(&pb, 0, sizeof pb);
+    pb.dirInfo.ioNamePtr = name;
+    pb.dirInfo.ioVRefNum = (short)d->fd;
+    pb.dirInfo.ioFDirIndex = index;
+    pb.dirInfo.ioDrDirID = (long)d->count;
+    err = FMPB(PBGetCatInfoSync, &pb);
+    if (err == fnfErr)
+      break;
+    if (err != noErr) {
+      free(sn);
+      errno = __mac_errno(err);
+      return NULL;
+    }
+    if (sn->used + 6 + name[0] > sn->size) {
+      struct snap *bigger = realloc(sn, sizeof *sn + sn->size * 2);
+      if (!bigger) {
+        free(sn);
+        errno = ENOMEM;
+        return NULL;
+      }
+      sn = bigger;
+      sn->size *= 2;
+    }
+    id = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? (unsigned long)pb.dirInfo.ioDrDirID
+                                            : (unsigned long)pb.hFileInfo.ioDirID;
+    sn->data[sn->used] = name[0];
+    sn->data[sn->used + 1] = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? DT_DIR : DT_REG;
+    memcpy(&sn->data[sn->used + 2], &id, 4);
+    memcpy(&sn->data[sn->used + 6], name + 1, name[0]);
+    sn->used += 6 + name[0];
+#undef pb
+  }
+  return sn;
+}
+
+static int same(const struct snap *a, const struct snap *b) {
+  size_t i;
+  if (a->used != b->used)
+    return 0;
+  for (i = 0; i < a->used; i++)
+    if (a->data[i] != b->data[i])
+      return 0;
+  return 1;
+}
+
+/* The snapshot: readings until two in a row agree (at most 6), so that a
+   reading made while the folder changed is not used. In MP mode the other
+   threads' changes of the folder tree wait while it is read (mp.h,
+   __mac_cat_list_begin): two readings can agree on a wrong list when a
+   change falls between the calls of each. */
+static struct snap *take_snap_locked(DIR *d);
+static struct snap *take_snap(DIR *d) {
+  struct snap *sn;
+  int saved;
+  __mac_cat_list_begin();
+  sn = take_snap_locked(d);
+  saved = errno;
+  __mac_cat_list_end();
+  errno = saved;
+  return sn;
+}
+
+static struct snap *take_snap_locked(DIR *d) {
+  struct snap *a = read_folder(d), *b;
+  int tries;
+  for (tries = 0; a && tries < 5; tries++) {
+    b = read_folder(d);
+    if (!b)
+      break;
+    if (same(a, b)) {
+      free(b);
+      break;
+    }
+    free(a);
+    a = b;
+  }
+  return a;
+}
+
+/* Gives the next item of a folder, or NULL at the end. */
+struct dirent *readdir(DIR *d) {
+  struct snap *sn = (struct snap *)d->base;
+  unsigned i, len;
+  unsigned long id;
+  if (!sn) {
+    sn = take_snap(d);
+    if (!sn)
+      return NULL;
+    d->base = (long)sn;
+  }
+  if (sn->at >= sn->used)
+    return NULL;                /* the end: errno is not changed */
+  len = sn->data[sn->at];
+  for (i = 0; i < len; i++) {
+    char c = (char)sn->data[sn->at + 6 + i];
+    d->dirent.d_name[i] = c == '/' ? ':' : c;
+  }
+  d->dirent.d_name[len] = 0;
+  d->dirent.d_type = sn->data[sn->at + 1];
+  memcpy(&id, &sn->data[sn->at + 2], 4);
+  d->dirent.d_ino = (ino_t)id;
+  sn->at += 6 + len;
+  d->offset++;
   return &d->dirent;
 }
 
-/* Starts a folder listing again from its first item. */
+/* Starts a folder listing again from its first item (a new snapshot). */
 void rewinddir(DIR *d) {
+  free((void *)d->base);
+  d->base = 0;
   d->offset = 1;
 }
 
 /* Ends a folder listing and releases its memory. */
 int closedir(DIR *d) {
+  free((void *)d->base);
   free(d);
   return 0;
 }
@@ -107,7 +232,7 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
     pb.dirInfo.ioVRefNum = vol;
     pb.dirInfo.ioFDirIndex = -1;
     pb.dirInfo.ioDrDirID = dir;
-    err = PBGetCatInfoSync(&pb);
+    err = FMPB(PBGetCatInfoSync, &pb);
     if (err != noErr) {
       errno = __mac_errno(err);
       return NULL;
@@ -143,5 +268,8 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
 
 /* The POSIX path of the current folder. */
 char *getcwd(char *buf, size_t size) {
-  return __mac_folder_path(0, 0, buf, size);
+  short vref;
+  long dir;
+  __mac_cwd(&vref, &dir);
+  return __mac_folder_path(vref, dir, buf, size);
 }

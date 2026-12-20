@@ -12,6 +12,13 @@
  * is the end of input. When the program ends, the window stays until a
  * key is pressed or the window is clicked, so its output can be read.
  *
+ * Text is UTF-8 on the program's side and MacRoman on the screen: output is
+ * converted as it is drawn (a character that MacRoman lacks is drawn as
+ * '?', bytes that are not UTF-8 are drawn as they are, so MacRoman text still
+ * shows), also when a write ends inside a character; a typed character is
+ * read as UTF-8. Only the window converts: the console file (console.c) and
+ * files keep the bytes the program wrote.
+ *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <stdio.h>
@@ -25,6 +32,9 @@
 #include <TextEdit.h>
 #include <Windows.h>
 #include "../macos.h"
+#if defined(__powerpc__)
+#include "../mp.h"
+#endif
 
 #define MAXCOLS 80
 #define MAXROWS 24
@@ -38,8 +48,29 @@ static RgnHandle scrolled;      /* what ScrollRect uncovers */
 static int state;               /* 0 not open yet, 1 open, -1 ended */
 static int cols, rows, row, col, height, ascent, width;
 static char grid[MAXROWS][MAXCOLS];
-static char line[256];          /* typed, not yet read */
+static char line[256];          /* typed, not yet read (UTF-8) */
 static int have, given, eof;
+
+/* The Unicode characters of MacRoman's 0x80 to 0xFF (Apple's ROMAN.TXT;
+   0xDB is the euro sign, as from Mac OS 8.5: older fonts draw the currency
+   sign there). One table for both directions. */
+static const unsigned short roman_hi[128] = {
+  0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1, 0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
+  0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3, 0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC,
+  0x2020, 0x00B0, 0x00A2, 0x00A3, 0x00A7, 0x2022, 0x00B6, 0x00DF, 0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+  0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211, 0x220F, 0x03C0, 0x222B, 0x00AA, 0x00BA, 0x03A9, 0x00E6, 0x00F8,
+  0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB, 0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
+  0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA, 0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+  0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1, 0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
+  0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
+};
+
+/* The output's UTF-8 character that a write left unfinished. There is one
+   for the window, not one a stream: stdout and stderr (and every thread)
+   share it, so bytes of another write that come inside a character are drawn
+   after the character's first bytes, which are then drawn as they are. */
+static unsigned char u8[4];
+static int u8have, u8need;
 
 static void draw_row(int r) {
   Rect box;
@@ -173,6 +204,74 @@ static void put(const char *p, size_t n) {
   }
 }
 
+/* MacRoman for a Unicode character: '?' when MacRoman lacks it. */
+static char to_roman(unsigned long c) {
+  int i;
+  if (c < 0x80)
+    return (char)c;
+  for (i = 0; i < 128; i++)
+    if (roman_hi[i] == c)
+      return (char)(0x80 + i);
+  return '?';
+}
+
+/* Puts n bytes of UTF-8 as MacRoman. A character may begin in one call and
+   end in the next; a sequence that is not UTF-8 is put as it is. */
+static void put_utf8(const unsigned char *p, size_t n) {
+  char out[64];
+  int k = 0, i;
+  while (n) {
+    unsigned c = *p;
+    if (k > (int)sizeof out - 5) {
+      put(out, (size_t)k);
+      k = 0;
+    }
+    if (u8need) {
+      if ((c & 0xC0) == 0x80) {
+        u8[u8have++] = (unsigned char)c;
+        p++;
+        n--;
+        if (u8have == u8need) {
+          unsigned long cp = u8need == 2   ? (u8[0] & 0x1FUL) << 6 | (u8[1] & 0x3F)
+                             : u8need == 3 ? (u8[0] & 0x0FUL) << 12 | (u8[1] & 0x3FUL) << 6 | (u8[2] & 0x3F)
+                                           : (u8[0] & 0x07UL) << 18 | (u8[1] & 0x3FUL) << 12 |
+                                                 (u8[2] & 0x3FUL) << 6 | (u8[3] & 0x3F);
+          if ((u8need == 3 && (cp < 0x800 || (cp >= 0xD800 && cp < 0xE000))) ||
+              (u8need == 4 && (cp < 0x10000 || cp > 0x10FFFF)))
+            for (i = 0; i < u8have; i++)
+              out[k++] = (char)u8[i];   /* not UTF-8: as it is */
+          else
+            out[k++] = to_roman(cp);
+          u8need = 0;
+        }
+        continue;
+      }
+      for (i = 0; i < u8have; i++)  /* cut short: as it is */
+        out[k++] = (char)u8[i];
+      u8need = 0;
+      continue;                     /* c again, with no sequence open */
+    }
+    p++;
+    n--;
+    if (c >= 0xC2 && c <= 0xF4) {
+      u8[0] = (unsigned char)c;
+      u8have = 1;
+      u8need = c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    } else {
+      out[k++] = (char)c;           /* ASCII, or a byte that cannot start UTF-8 */
+    }
+  }
+  if (k)
+    put(out, (size_t)k);
+}
+
+/* Puts what an unfinished character holds, as it is. */
+static void put_unfinished(void) {
+  if (u8need)
+    put((const char *)u8, (size_t)u8have);
+  u8need = 0;
+}
+
 static void update(EventRecord *ev) {
   WindowPtr w = (WindowPtr)ev->message;
   BeginUpdate(w);
@@ -186,6 +285,18 @@ static int next_key(void) {
   EventRecord ev;
   WindowPtr w;
   for (;;) {
+#if defined(__powerpc__)
+    /* MP mode, while the program runs (a read): a wait of the library like
+       any other. On the main thread it serves the tasks (their requests,
+       and pool.c's waiters for memory); on a proxy (a task's read) it lets
+       the main thread run. Not at the end ("[Finished...]", state -1): the
+       tasks stay stopped there, as before (served, a task that then failed
+       to allocate ended the program before a key was pressed, fix2 runs
+       os9-rvstd-exit-F1, os9-rvstd-panic-F3). Cooperative threads are left
+       as they were. */
+    if (__mac_mp && state > 0)
+      __mac_mp_wait();
+#endif
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;
@@ -229,7 +340,7 @@ void __mac_console_write(const void *buf, size_t n) {
   if (state == 0)
     open_window();
   if (state > 0)
-    put(buf, n);
+    put_utf8(buf, n);
 }
 
 long __mac_console_read(void *buf, size_t n) {
@@ -248,8 +359,10 @@ long __mac_console_read(void *buf, size_t n) {
         eof = 1;
         break;
       }
-      if (c == '\b') {          /* Delete */
+      if (c == '\b') {          /* Delete: the last character, all its bytes */
         if (have) {
+          while (have > 1 && (line[have - 1] & 0xC0) == 0x80)
+            have--;
           have--;
           put("\b", 1);
         }
@@ -260,9 +373,19 @@ long __mac_console_read(void *buf, size_t n) {
         put("\n", 1);
         break;
       }
-      if (have < (int)sizeof line - 1) {
-        char ch = (char)c;
-        line[have++] = ch;
+      if (have < (int)sizeof line - 4) {
+        char ch = (char)c;      /* MacRoman on the screen, UTF-8 in the line */
+        unsigned long u = c < 0x80 ? (unsigned long)c : roman_hi[c - 0x80];
+        if (u < 0x80) {
+          line[have++] = (char)u;
+        } else if (u < 0x800) {
+          line[have++] = (char)(0xC0 | u >> 6);
+          line[have++] = (char)(0x80 | (u & 0x3F));
+        } else {
+          line[have++] = (char)(0xE0 | u >> 12);
+          line[have++] = (char)(0x80 | (u >> 6 & 0x3F));
+          line[have++] = (char)(0x80 | (u & 0x3F));
+        }
         put(&ch, 1);
       }
     }
@@ -275,6 +398,7 @@ long __mac_console_read(void *buf, size_t n) {
 void __mac_console_close(void) {
   static const char done[] = "\n[Finished: press a key or click]";
   if (state > 0) {
+    put_unfinished();
     put(done, sizeof done - 1);
     state = -1;
     eof = 0;

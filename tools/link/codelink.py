@@ -53,9 +53,10 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from macres import (STACK_CONFIG, add_memory_arguments, check_memory,  # noqa: E402
-                    file_type, macbinary, patch_stack_config, resource_fork,
-                    size_res)
+from macres import (MEM_CONFIG, STACK_CONFIG, add_memory_arguments,  # noqa: E402
+                    apply_memory_plan, check_memory, file_type,
+                    finish_memory_arguments, macbinary, patch_stack_config,
+                    resource_fork, size_res)
 import archive  # noqa: E402
 
 SHT_PROGBITS, SHT_SYMTAB, SHT_NOBITS, SHT_RELA = 1, 2, 8, 4
@@ -153,7 +154,10 @@ class ElfObject:
                 kind = "text"
             elif stype == SHT_NOBITS:
                 kind = "bss"
-            elif flags & 1:
+            elif flags & 1 or name.startswith((".preinit_array",
+                                               ".init_array", ".fini_array")):
+                # (a table section is data even when it is read-only, as
+                # picolibc's .fini_array_onexit, a const pointer, is)
                 kind = "data"
             else:
                 kind = "rodata"
@@ -382,13 +386,21 @@ def link(objs, gc=True):
         """Give the constructor or destructor table that section s is part of,
         or None."""
         for t in ("preinit_array", "init_array", "fini_array"):
-            if s.name == "." + t or s.name.startswith("." + t + "."):
+            if s.name.startswith("." + t):
                 return t
         return None
 
     def priority(s):
-        """Give the priority of a constructor or destructor table section
-        (65536 when it has none)."""
+        """Give the priority of a constructor or destructor table section:
+        65536 when it has none, and after that (65537) a section whose
+        name only begins with the table's, such as picolibc's
+        .fini_array_onexit (the function that runs the atexit list). GNU
+        linker scripts put those last (KEEP (*(.fini_array*)) after the
+        sorted ones), so that __libc_fini_array, which walks the table
+        backwards, runs the atexit functions before the destructors."""
+        t = table_of(s)
+        if s.name != "." + t and not s.name.startswith("." + t + "."):
+            return 65537
         tail = s.name.rsplit(".", 1)[-1]
         return int(tail) if tail.isdigit() else 65536
 
@@ -574,6 +586,7 @@ def main():
     ap.add_argument("--no-gc-sections", dest="gc", action="store_false",
                     help="keep the sections that nothing refers to")
     a = ap.parse_args()
+    finish_memory_arguments(a)
     try:
         objs, libs = [], []
         for p in a.inputs:
@@ -593,6 +606,11 @@ def main():
             raise LinkError("--stack and --stack-paint need the C library "
                             f"(its {STACK_CONFIG}), which sets the stack at "
                             "start-up")
+        # The C library's memory plan (macmem.h) and the SIZE it needs.
+        mem = syms.get(MEM_CONFIG)
+        if mem and mem[0] == "rel" and not a.code_resource:
+            apply_memory_plan(a, "68k", image, mem[1], len(image),
+                              "pthread_create" in syms, "codelink")
         image = bytes(image)
     except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"codelink: error: {e}")

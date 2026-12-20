@@ -31,6 +31,7 @@
 #include <Events.h>
 #include <Gestalt.h>
 #include "macos.h"
+#include "mp.h"
 
 /* The ioctl request for the number of bytes that a read can get, as on
    Linux. */
@@ -77,7 +78,10 @@ int chdir(const char *path) {
   wd.ioVRefNum = pb.dirInfo.ioVRefNum;
   wd.ioWDDirID = pb.dirInfo.ioDrDirID;
   err = PBHSetVolSync(&wd);
-  return err == noErr ? 0 : fail(err);
+  if (err != noErr)
+    return fail(err);
+  __mac_cwd_set(wd.ioVRefNum, wd.ioWDDirID);
+  return 0;
 }
 
 /* Puts the absolute POSIX path of an item that exists in resolved (of
@@ -204,6 +208,12 @@ long sysconf(int name) {
   switch (name) {
   case _SC_NPROCESSORS_ONLN:
   case _SC_NPROCESSORS_CONF:
+#if defined(__powerpc__)
+    if (__mac_mp) {
+      extern long __mac_mp_processors(void);
+      return __mac_mp_processors();  /* MPProcessorsScheduled */
+    }
+#endif
     return 1;
   default:
     return __fallback_sysconf(name);
@@ -226,20 +236,97 @@ int flock(int fd, int op) {
    line. Pipes and sockets tell for themselves. */
 static short ready_events(int fd, short events) {
   const struct __mac_fd_ops *ops;
-  if (fd < 3 || __mac_fd_ref(fd))
+  void *obj, *h;
+  short r;
+  if (fd < 3)
     return events & (POLLIN | POLLOUT);
-  ops = __mac_fd_ops(fd);
-  if (!ops)
+  if (!(h = __mac_fd_hold(fd, &ops, &obj)))
     return POLLNVAL;
-  return ops->ready(__mac_fd_obj(fd, ops, NULL)) &
-         (events | POLLHUP | POLLERR);
+  r = ops ? ops->ready(obj) & (events | POLLHUP | POLLERR | POLLNVAL) : events & (POLLIN | POLLOUT);
+  __mac_fd_put(h);
+  return r;
 }
+
+#if defined(__powerpc__)
+/* poll on an MP task (route.c sends it here only when every descriptor is
+   one the task may use itself: files and AF_INET sockets in MP mode with
+   __mac_mp_net). The task puts its semaphore among each socket's waiters
+   and sleeps on it, until a socket's state changes or the time is up: the
+   wait needs nothing from the main thread (it may be slow while the main
+   thread computes: socket.c, "Stalls"). */
+#define TASK_POLL_MAX 64
+static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
+  void *h[TASK_POLL_MAX], *obj[TASK_POLL_MAX];
+  const struct __mac_fd_ops *ops[TASK_POLL_MAX];
+  char listed[TASK_POLL_MAX];
+  unsigned long sem = __mac_mp_self_sem();
+  unsigned long long deadline = timeout > 0 ? __mac_microseconds() + (unsigned long long)timeout * 1000 : 0;
+  int ready = 0, all_listed = 1;
+  nfds_t i;
+  if (n > TASK_POLL_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  for (i = 0; i < n; i++) {
+    h[i] = NULL;
+    listed[i] = 0;
+    if (fds[i].fd < 0)
+      continue;
+    h[i] = __mac_fd_hold(fds[i].fd, &ops[i], &obj[i]);
+    if (h[i] && ops[i]) {
+      listed[i] = ops[i]->watch && ops[i]->watch(obj[i], sem, 1);
+      if (!listed[i])
+        all_listed = 0;
+    }
+  }
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  for (;;) {
+    ready = 0;
+    for (i = 0; i < n; i++) {
+      short ev = fds[i].events;
+      if (fds[i].fd < 0)
+        fds[i].revents = 0;
+      else if (!h[i])
+        fds[i].revents = POLLNVAL;
+      else if (!ops[i])
+        fds[i].revents = ev & (POLLIN | POLLOUT);
+      else
+        fds[i].revents = ops[i]->ready(obj[i]) & (ev | POLLHUP | POLLERR | POLLNVAL);
+      if (fds[i].revents)
+        ready++;
+    }
+    if (ready || timeout == 0 || (deadline && __mac_microseconds() >= deadline))
+      break;
+    {
+      unsigned long long d = deadline;
+      if (!all_listed) {
+        unsigned long long p = __mac_microseconds() + 10000;
+        if (!d || p < d)
+          d = p;
+      }
+      __mac_mp_block(d);
+    }
+  }
+  for (i = 0; i < n; i++) {
+    if (listed[i])
+      ops[i]->watch(obj[i], sem, 0);
+    if (h[i])
+      __mac_fd_put(h[i]);
+  }
+  return ready;
+}
+#endif
 
 /* Tells which descriptors are ready. It waits up to timeout
    milliseconds (for ever when it is negative) for one to become ready,
    and lets the other threads and programs run meanwhile. */
 int poll(struct pollfd *fds, nfds_t n, int timeout) {
-  unsigned long end = TickCount() + (timeout > 0 ? ((unsigned long)timeout * 60 + 999) / 1000 : 0);
+  unsigned long end;
+#if defined(__powerpc__)
+  if (__mac_mp_on_task())
+    return task_poll(fds, n, timeout);
+#endif
+  end = TickCount() + (timeout > 0 ? ((unsigned long)timeout * 60 + 999) / 1000 : 0);
   for (;;) {
     nfds_t i;
     int ready = 0;
@@ -338,10 +425,8 @@ int ioctl(int fd, unsigned long op, void *param) {
     return -1;
   }
   if (op == FIONREAD && ref) {
-    long eof, pos;
+    long eof, pos = __mac_fd_tell(fd);
     OSErr err = GetEOF(ref, &eof);
-    if (err == noErr)
-      err = GetFPos(ref, &pos);
     if (err != noErr)
       return fail(err);
     *(int *)param = (int)(eof - pos);
@@ -475,7 +560,7 @@ int fchmod(int fd, mode_t mode) {
   hp.fileParam.ioNamePtr = name;
   hp.fileParam.ioVRefNum = fcb.ioFCBVRefNum;
   hp.fileParam.ioDirID = fcb.ioFCBParID;
-  err = (mode & 0222) ? PBHRstFLockSync(&hp) : PBHSetFLockSync(&hp);
+  err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
   return err == noErr ? 0 : fail(err);
 }
 

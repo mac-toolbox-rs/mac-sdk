@@ -1,0 +1,770 @@
+[
+ {
+  "name": "ppc undeclared hello, no threads",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000080000000200000002000000000000000100000000000000000800000008000000000000000000",
+   "size_kb": 2048,
+   "min_kb": 2048,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc undeclared, threads",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000080000000200000002000000040002000100000000000000000800000008000000000000000000",
+   "size_kb": 2048,
+   "min_kb": 2048,
+   "notes": 0
+  }
+ },
+ {
+  "name": "68k undeclared hello",
+  "cpu": "68k",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 84992,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000030000000100000001000000000000000100000000000000000400000004000000000000000000",
+   "size_kb": 1024,
+   "min_kb": 1024,
+   "notes": 0
+  }
+ },
+ {
+  "name": "68k undeclared, threads, 200 KB",
+  "cpu": "68k",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 204800,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000030000000100000001000000020000000100000000000000000400000004000000000000000000",
+   "size_kb": 1024,
+   "min_kb": 1024,
+   "notes": 0
+  }
+ },
+ {
+  "name": "68k declared example of the design",
+  "cpu": "68k",
+  "config": {
+   "flags": 16384,
+   "threads": 2,
+   "proxies": 65535,
+   "pool": 262144,
+   "pool_min": 131072,
+   "toolbox": 98304
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 204800,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c02000040000000200000001800000020000000100000000000000000330000002b00000000000000000",
+   "size_kb": 816,
+   "min_kb": 688,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc hello160 (--size 160)",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": 160,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d4300018000000800000002000000020000000000000001000000000000000000a0000000a00000000000000000",
+   "size_kb": 160,
+   "min_kb": 160,
+   "notes": 1
+  }
+ },
+ {
+  "name": "68k hello160 (--size 160)",
+  "cpu": "68k",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 122880,
+  "stack": 0,
+  "has_threads": false,
+  "size": 160,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d4300018000000300000001000000010000000000000001000000000000000000a0000000a00000000000000000",
+   "size_kb": 160,
+   "min_kb": 160,
+   "notes": 1
+  }
+ },
+ {
+  "name": "ppc tbx/sized 1024/768, stack 128K",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 61440,
+  "stack": 131072,
+  "has_threads": true,
+  "size": 1024,
+  "min_size": 768,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000080000000200000002000000040002000100000000000000000400000003000000000000000000",
+   "size_kb": 1024,
+   "min_kb": 768,
+   "notes": 1
+  }
+ },
+ {
+  "name": "ppc struct pool 2 MiB threads 8",
+  "cpu": "ppc",
+  "config": {
+   "flags": 16384,
+   "threads": 8,
+   "proxies": 65535,
+   "pool": 2097152
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c02000200000000800000002000000080002000100000000000000000c00000006000000000000000000",
+   "size_kb": 3072,
+   "min_kb": 1536,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc --pool 2048 --threads 8",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "pool": 2048,
+   "threads": 8
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c02000200000000800000002000000080002000100000000000000000c00000006000000000000000000",
+   "size_kb": 3072,
+   "min_kb": 1536,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc MAC_POOL=2048 MAC_THREADS=8",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {
+   "MAC_POOL": "2048",
+   "MAC_THREADS": "8"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c02000200000000800000002000000080002000100000000000000000c00000006000000000000000000",
+   "size_kb": 3072,
+   "min_kb": 1536,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc option over environment",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "pool": 1024
+  },
+  "env": {
+   "MAC_POOL": "4096"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000100000000400000002000000000000000100000000000000000580000002800000000000000000",
+   "size_kb": 1408,
+   "min_kb": 640,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc environment over struct",
+  "cpu": "ppc",
+  "config": {
+   "flags": 16384,
+   "threads": 65535,
+   "proxies": 65535,
+   "pool": 4194304
+  },
+  "options": {},
+  "env": {
+   "MAC_POOL": "768"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c000000c0000000300000002000000000000000100000000000000000480000002400000000000000000",
+   "size_kb": 1152,
+   "min_kb": 576,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc option over struct",
+  "cpu": "ppc",
+  "config": {
+   "flags": 16384,
+   "threads": 65535,
+   "proxies": 65535,
+   "pool": 4194304
+  },
+  "options": {
+   "pool": 640
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c000000a0000000280000002000000000000000100000000000000000400000002200000000000000000",
+   "size_kb": 1024,
+   "min_kb": 544,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc --pool-min",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "pool_min": 256
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000080000000400000002000000000000000100000000000000000380000002800000000000000000",
+   "size_kb": 896,
+   "min_kb": 640,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc --toolbox",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "toolbox": 512
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000080000000200000008000000000000000100000000000000000500000003800000000000000000",
+   "size_kb": 1280,
+   "min_kb": 896,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc --thread-stack",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "thread_stack": 128,
+   "threads": 2
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c020000800000002000000020000000200020002000000000000000004f0000003700000000000000000",
+   "size_kb": 1264,
+   "min_kb": 880,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc --proxies 0",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "proxies": 0
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c04000080000000200000002000000040000000100000000000000000490000003100000000000000000",
+   "size_kb": 1168,
+   "min_kb": 784,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc --overflow-max",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "overflow_max": 1024
+  },
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000080000000200000002000000000000000100000010000000000380000002000000000000000000",
+   "size_kb": 896,
+   "min_kb": 512,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc MAC_POOL_MIN MAC_TOOLBOX",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {
+   "MAC_POOL_MIN": "200",
+   "MAC_TOOLBOX": "300"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000080000000320000004b00000000000000100000000000000000430000002f00000000000000000",
+   "size_kb": 1072,
+   "min_kb": 752,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc MAC_THREAD_STACK MAC_PROXIES",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {
+   "MAC_THREAD_STACK": "96",
+   "MAC_PROXIES": "1"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c04000080000000200000002000000040001000180000000000000000540000003c00000000000000000",
+   "size_kb": 1344,
+   "min_kb": 960,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc MAC_OVERFLOW_MAX",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {
+   "MAC_OVERFLOW_MAX": "4096"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000080000000200000002000000000000000100000040000000000380000002000000000000000000",
+   "size_kb": 896,
+   "min_kb": 512,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc MAC_MEM_FLAGS report,pool-fixed",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {
+   "MAC_MEM_FLAGS": "report,pool-fixed"
+  },
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001801100080000000200000002000000000000000100000000000000000800000008000000000000000000",
+   "size_kb": 2048,
+   "min_kb": 2048,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc declared --size below minimum (error)",
+  "cpu": "ppc",
+  "config": {
+   "flags": 16384,
+   "threads": 65535,
+   "proxies": 65535,
+   "pool": 4194304,
+   "pool_min": 2097152
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": 1024,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": true
+  }
+ },
+ {
+  "name": "ppc undeclared --size below need (note)",
+  "cpu": "ppc",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": 512,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000080000000200000002000000040002000100000000000000000200000002000000000000000000",
+   "size_kb": 512,
+   "min_kb": 512,
+   "notes": 1
+  }
+ },
+ {
+  "name": "ppc declared, program SIZE -1 1024/1024",
+  "cpu": "ppc",
+  "config": {
+   "flags": 16384,
+   "threads": 65535,
+   "proxies": 65535,
+   "pool": 4194304,
+   "pool_min": 2097152
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": false,
+  "size": null,
+  "min_size": null,
+  "program_size": [
+   1024,
+   1024
+  ],
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000400000002000000002000000000000000100000000000000000400000004000000000000000000",
+   "size_kb": 1024,
+   "min_kb": 1024,
+   "notes": 1
+  }
+ },
+ {
+  "name": "68k --stack 256K, threads",
+  "cpu": "68k",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 153600,
+  "stack": 262144,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001800000030000000100000001000000020000000100000000000000000400000004000000000000000000",
+   "size_kb": 1024,
+   "min_kb": 1024,
+   "notes": 0
+  }
+ },
+ {
+  "name": "68k proxies ignored",
+  "cpu": "68k",
+  "config": {
+   "flags": 0,
+   "threads": 65535,
+   "proxies": 65535
+  },
+  "options": {
+   "proxies": 3
+  },
+  "env": {},
+  "image_bytes": 153600,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c000000300000001000000010000000200000001000000000000000002a0000002200000000000000000",
+   "size_kb": 672,
+   "min_kb": 544,
+   "notes": 0
+  }
+ },
+ {
+  "name": "68k declared --size above need",
+  "cpu": "68k",
+  "config": {
+   "flags": 16384,
+   "threads": 65535,
+   "proxies": 65535,
+   "pool": 131072
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 153600,
+  "stack": 0,
+  "has_threads": false,
+  "size": 2048,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c00000020000000100000001000000000000000100000000000000000800000001900000000000000000",
+   "size_kb": 2048,
+   "min_kb": 400,
+   "notes": 0
+  }
+ },
+ {
+  "name": "ppc declared threads 0 (struct)",
+  "cpu": "ppc",
+  "config": {
+   "flags": 16384,
+   "threads": 0,
+   "proxies": 65535,
+   "pool": 1048576
+  },
+  "options": {},
+  "env": {},
+  "image_bytes": 57344,
+  "stack": 0,
+  "has_threads": true,
+  "size": null,
+  "min_size": null,
+  "program_size": null,
+  "expect": {
+   "error": false,
+   "struct": "4d454d430001c02000100000000400000002000000000000000100000000000000000580000002800000000000000000",
+   "size_kb": 1408,
+   "min_kb": 640,
+   "notes": 0
+  }
+ }
+]

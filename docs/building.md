@@ -91,7 +91,10 @@ needs. `codelink.py` lays out `.preinit_array`, `.init_array` and
 the C library walks, so static constructors run on 68k. On PowerPC,
 clang names each object's constructors and destructors as AIX does
 (`__sinit` and `__sterm` functions, with the priority in the name), and
-`peflink.py` puts them in the same tables, in priority order. Not done
+`peflink.py` puts them in the same tables, in priority order. Both put
+any other `.fini_array...` section (picolibc's `.fini_array_onexit`,
+the one word that names its atexit runner) at the end of the destructor
+table, where a GNU linker script puts it. Not done
 yet in them: shared libraries (exports), and pattern-compressed PEF
 data.
 
@@ -185,11 +188,21 @@ links both archives before `libmacrt.a`, and starts the program at
 - `CarbonAccessors.h`: Carbon's accessor functions (`GetPortBounds`,
   `GetWindowFromPort`, `GetMenuID` and others) as inline functions for
   programs that are not Carbon programs, as Apple's CarbonAccessors.o.
-- POSIX threads (`pthread.h`) over the Thread Manager: cooperative
-  threads, mutexes, condition variables, keys and `pthread_once`, and
-  `sched_yield`, `nanosleep`, `usleep` and `clock_gettime`. The C++
-  library uses them for `std::thread` and `std::mutex`. See
-  docs/threads.md.
+- POSIX threads (`pthread.h`): mutexes, condition variables, keys and
+  `pthread_once`, and `sched_yield`, `nanosleep`, `usleep` and
+  `clock_gettime`. On a PowerPC Mac with Multiprocessing Services 2.0
+  or later (Mac OS 8.6 and later) a thread is a preemptive MP task (MP
+  mode, `runtime/libc/mp.c`), unless the program asks for cooperative
+  threads; elsewhere it is a cooperative Thread Manager thread. In MP
+  mode a task makes its own File Manager calls where Gestalt says they
+  are MP-safe, and its own TCP and UDP (`AF_INET`) calls where the
+  Device Manager and deferred tasks are (both on Mac OS 9); only the
+  main thread calls the Toolbox and the Memory
+  Manager, so the other calls of a task (the console, pipes, `chdir`,
+  the resolver, `exit`) are made for it by the main thread at its next
+  wait. picolibc's `FILE` streams have locks on PowerPC, so threads may
+  share a `FILE`. The C++ library uses the threads for `std::thread`
+  and `std::mutex`. See docs/threads.md.
 - `stdout` and `stderr` written to the file "*App* Output" in the
   application's folder, with `\n` turned into `\r`, so SimpleText opens
   it. `stdin` reads the file "*App* Input" there, with `\r` turned into
@@ -206,12 +219,91 @@ links both archives before `libmacrt.a`, and starts the program at
   program sets `_console_toolbox` to 0 first because it has done that
   itself. When the program ends, the window stays until a key is
   pressed or it is clicked.
-- `malloc`, `calloc`, `realloc` and `free` over `NewPtr`, `SetPtrSize`
-  and `DisposePtr`, and `aligned_alloc`, `posix_memalign` and
-  `memalign`, which take a larger block when `NewPtr`'s is not aligned
-  enough. When the heap has no room for a block of 64 KB or more,
-  `malloc` takes it from temporary memory (`TempNewHandle`), on System 7
-  and later.
+- `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc`,
+  `posix_memalign` and `memalign` from a pool (`runtime/libc/pool.c`):
+  one block of the application heap, the heap's first, taken at
+  start-up and kept to the end. Blocks are 8-byte aligned. Past the
+  pool, `malloc` takes temporary memory (`TempNewHandle`, System 7 and
+  later; at most `overflow_max`, by default half of what was free at
+  launch, and only while an eighth (at least 1 MB) is left for other
+  programs). Only without temporary memory (the Plus, System 6) does it
+  take chunks of the application heap: locked handles moved to the
+  heap's top, and only while the heap keeps the Toolbox's reserve.
+  Chunks go back when they are empty. A block of 64 KB or more that
+  would take the pool below its low-water mark gets a block of its own
+  outside the pool. An MP task cannot call the Memory Manager: when
+  neither the pool nor a chunk has room it waits, blocked on its MP
+  semaphore, until the main thread has added memory, and then gets its
+  block. The main thread serves the waiting tasks at each wait it makes
+  inside the library (a lock, a condition variable, join, sleep,
+  `sched_yield`, a socket, reading the console) and at each turn of the
+  framework's event loop, which calls `sched_yield` once a turn. A task
+  that starts to wait wakes the main thread, so an event loop asleep in
+  `WaitNextEvent` serves it at once rather than when its sleep ends. The
+  same wake serves a task's request and a thread start the main thread
+  must make: one `WakeUpProcess` per turn of the main thread however many
+  tasks ask, made by a small task of the library's own (the waker), so
+  that the asking task is not held in it. In MP mode the library also patches `GetNextEvent`
+  and `WaitNextEvent` (patches of the application's own), and serves the
+  tasks there: an event loop that calls only the Toolbox, `ModalDialog`,
+  alerts and Standard File dialogs serve waiting tasks, routed calls and
+  thread starts within milliseconds. A main thread that computes, or
+  tracks the mouse in a loop of its own without an event call (a
+  `StillDown` loop), holds the waiting tasks until it next waits;
+  `MenuSelect` and `DragWindow` make event calls while they track on
+  Mac OS 9, and serve them. A `free` on another thread while a task waits hands the
+  memory to the waiter at once. The task gets `ENOMEM` (Rust: an
+  allocation failure) only when no memory can be had: at once with
+  `MEMC_NO_OVERFLOW` or a request larger than `overflow_max`; after the
+  wait when the main thread found none (temporary memory used up,
+  `overflow_max` reached). Measured on Mac OS 9 in QEMU (`pool.c` has the
+  runs): a waiting call returns after a median of about 0.2 ms when the
+  main thread sleeps in `WaitNextEvent` (15 or 120 ticks) with no other
+  thread busy, and of about 45 ms beside one compute-bound thread and 40
+  to 95 ms beside four, which take most of the processor. To make waits
+  rare, the main thread keeps free
+  memory ahead of the tasks, in `pthread_create` before a thread starts
+  and at each wait: the low-water mark (an eighth of the pool, at least
+  64 KB), raised to 512 KB for each running MP thread plus 64 KB, or to
+  twice the largest block a task asked for in the last 3 seconds (at
+  most half of `overflow_max`), and one free block holds 256 KB or that
+  request. This headroom is temporary memory, held
+  while the threads run. `__mac_pool_wait_info` counts the waits.
+
+  The plan (`<macmem.h>`, `struct __mac_memory_config`): the pool, the
+  least pool, the heap kept for the Toolbox, the threads and their
+  stacks, the Thread Manager proxies (PowerPC MP) and `overflow_max`.
+  Threads and proxies whose number the program gave (the linker sets
+  `MEMC_THREADS_SET`, `MEMC_PROXIES_SET`) are made at start-up; the
+  others when first needed, so a program that makes no thread keeps
+  their room for the Toolbox. An MP worker whose stack is bigger than
+  the default ends with its thread (MPLibrary reuses the stack), and
+  idle workers beyond the declared number end (MP: after 2 s idle;
+  cooperative: when their thread is joined), so their stacks go back to
+  the heap. The plan's thread stack is the default stack of a thread
+  only when the program declared its plan; otherwise it is 32 KB. A program may define the structure (Rust:
+  `mac_toolbox_core::mac_memory!`); the SDK linkers resolve it with
+  `--pool`, `--pool-min`, `--toolbox`, `--threads`, `--thread-stack`,
+  `--proxies`, `--overflow-max` and `--mem-flags` (or `MAC_POOL`, ...),
+  write the numbers back into it, and compute the SIZE resource from
+  them (`macres.memory_plan`; `tools/link/memory-vectors.json` holds
+  its test vectors, `tools/link/check-memory-vectors.py` checks them).
+  At start-up the C library fits the plan into the partition it got.
+  When the partition is bigger than the plan needs, a program that
+  declared its plan gives half of the extra to the pool; an undeclared
+  one leaves it in the heap, for thread stacks and the Toolbox (on 68k
+  its pool is 16 KB when there is temporary memory and at most an eighth
+  of the heap when there is not). A new thread's stack (cooperative or
+  MP) leaves the Toolbox reserve in the heap when the program declared
+  its plan; otherwise stacks take the heap until the Thread Manager or
+  MPLibrary has no room, as before. A
+  program that declared its plan and got less than the least it needs
+  shows an alert that says how much memory to give it in the Finder's
+  Get Info window, and quits (`MEMC_NO_ALERT`: it shrinks the pool
+  instead). `tools/meminfo.py` shows a program's SIZE and plan, and
+  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT` writes
+  it to `stderr` at exit). `__mac_temp_alloc` and `__mac_temp_free` give
+  a locked block of temporary memory outside the pool.
 - `time`, `gettimeofday` and `ftime` from `GetDateTime`, in UTC: the first call
   reads the time zone set in the Map control panel (`ReadLocation`)
   and, unless the environment has been set, sets `TZ` to that offset,
@@ -224,7 +316,20 @@ links both archives before `libmacrt.a`, and starts the program at
 - `getentropy`, for `arc4random` and `std::random_device`, from the
   jitter of the fine clock and the state of the Mac, mixed with SHA-256.
   See docs/posix.md.
-- `exit` and `_exit` through `ExitToShell`.
+- `exit` and `_exit` through `ExitToShell`. `exit` runs, on the main
+  thread whichever thread calls it, the functions given to `atexit`,
+  `on_exit` and `__cxa_atexit` (the last registered first; the list,
+  of 64 entries, is the C library's own, so it does not depend on the
+  linker), then the destructor table, last entry first, then closes
+  the sockets and the console. A `FILE` that is still open is flushed
+  (picolibc's `stdio-exit-flush`: a constructor puts the flush on that
+  list at start-up, so it runs after the functions `main` registered).
+  A hook that calls `exit` does not stop the hooks not yet run; each
+  runs once. In MP mode a task's `exit` is
+  made by the main thread at its next wait in the library or in an
+  event call (`WaitNextEvent`, `GetNextEvent`, so also inside a modal
+  dialog); a main thread that computes runs it when it next waits.
+  A second task that calls `exit` blocks until the program is gone.
 - `errno` from File Manager and Memory Manager errors.
 
 picolibc is built without debug information, since clang crashes writing it for XCOFF. The C library is

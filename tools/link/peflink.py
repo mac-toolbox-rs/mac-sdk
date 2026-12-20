@@ -58,6 +58,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from macres import (STACK_CONFIG, add_memory_arguments, cfrg,  # noqa: E402
                     check_memory, file_type, macbinary, patch_stack_config,
+                    MEM_CONFIG, apply_memory_plan, finish_memory_arguments,
                     resource_fork, size_res)
 import archive  # noqa: E402
 
@@ -394,23 +395,40 @@ def link(objs, imports, entry="main", gc=True):
                 found.append((prio, len(found), cs, off))
         return [(cs, off) for _, _, cs, off in sorted(found)]
     inits, finis = by_priority("__sinit"), by_priority("__sterm")
-    roots = [cs for cs, _ in inits + finis]
+    # A csect named .fini_array... (picolibc's .fini_array_onexit: one word,
+    # a pointer to the descriptor of the function that runs the atexit
+    # list) is a destructor table entry written as data. GNU linker scripts
+    # put such sections last in the destructor table, after the sorted
+    # ones, so that __libc_fini_array, which walks the table backwards,
+    # runs them first: the atexit functions before the static destructors.
+    # They are kept whenever their object is linked, and placed right after
+    # the table, as its last words.
+    fini_tail = [c for o in objs for c in o.csects
+                 if c.name.startswith(".fini_array") and c.smtyp == XTY_SD
+                 and c.smclas == XMC_RW and c.size % 4 == 0 and c.size]
+    roots = [cs for cs, _ in inits + finis] + fini_tail
     if entry in globals_:
         roots.append(globals_[entry][0])
     import_target = make_import_target(globals_, imports)
     collect_garbage(objs, globals_, roots, gc, import_target)
     tables = Csect(None, None, "__array_tables", 0,
                    4 * (len(inits) + len(finis)), XTY_SD, XMC_RW, 2, None)
+    for c in fini_tail:
+        c.align = 2               # the words follow the table without a gap
     ni, nf = 4 * len(inits), 4 * (len(inits) + len(finis))
+    nt = nf + sum(c.size for c in fini_tail)
     for name, off in (("preinit_array_start", 0), ("preinit_array_end", 0),
                       ("init_array_start", 0), ("init_array_end", ni),
                       ("bothinit_array_start", 0), ("bothinit_array_end", ni),
-                      ("fini_array_start", ni), ("fini_array_end", nf)):
+                      ("fini_array_start", ni), ("fini_array_end", nt)):
         globals_.setdefault(f"__{name}", (tables, off, C_EXT))
 
-    code, data_head, toc, bss = [], [tables], [], []
+    code, data_head, toc, bss = [], [tables] + fini_tail, [], []
+    tail_ids = {id(c) for c in fini_tail}
     for o in objs:
         for c in o.csects:
+            if id(c) in tail_ids:
+                continue
             if c.smtyp == XTY_CM or c.smclas in (XMC_BS, XMC_UC):
                 bss.append(c)
             elif c.smclas in CODE_CLASSES and c.sect["flags"] & STYP_TEXT:
@@ -689,9 +707,19 @@ def link(objs, imports, entry="main", gc=True):
         ccs, coff, _ = globals_[STACK_CONFIG]
         if ccs.out == "data":
             config = ccs.pos + coff
-    return dict(code=bytes(code_img), data=data_img,
+    # Where its memory configuration is (in data, or in code when a program
+    # defines it read-only), and whether the program can make threads.
+    mem = None
+    if MEM_CONFIG in globals_:
+        mcs2, moff2, _ = globals_[MEM_CONFIG]
+        if mcs2.live and mcs2.out in ("data", "code"):
+            mem = (mcs2.out, mcs2.pos + moff2)
+    threads = any(n in globals_ and globals_[n][0].live
+                  for n in ("pthread_create", ".pthread_create"))
+    return dict(code=code_img, data=data_img,
                 data_size=data_size, fixups=fixups, main=main_off,
-                toc=toc_base, stack_config=config)
+                toc=toc_base, stack_config=config, mem_config=mem,
+                threads=threads)
 
 
 # ---------------------------------------------------------------- PEF
@@ -849,6 +877,7 @@ def main():
     ap.add_argument("--no-gc-sections", dest="gc", action="store_false",
                     help="keep the csects that nothing refers to")
     a = ap.parse_args()
+    finish_memory_arguments(a)
 
     try:
         objs = read_inputs(a.inputs, a.entry)
@@ -860,7 +889,12 @@ def main():
         elif a.stack_paint:
             raise LinkError("--stack-paint needs the C library (its "
                             f"{STACK_CONFIG})")
+        if img["mem_config"] is not None:
+            where, at = img["mem_config"]
+            apply_memory_plan(a, "ppc", img[where], at, img["data_size"],
+                              img["threads"], "peflink")
         img["data"] = bytes(img["data"])
+        img["code"] = bytes(img["code"])
         pef = build_pef(img, imports)
     except (LinkError, archive.ArchiveError, ValueError) as e:
         sys.exit(f"peflink: error: {e}")

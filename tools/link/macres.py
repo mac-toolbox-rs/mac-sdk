@@ -68,9 +68,11 @@ def whole_number(text):
 def add_memory_arguments(ap, default_kb):
     """Add the options for the partition and the stack to an argparse
     parser (codelink.py, peflink.py)."""
-    ap.add_argument("--size", type=whole_number, default=default_kb,
+    ap.add_argument("--size", type=whole_number, default=None,
                     help=f"memory partition in KiB, the SIZE resource's "
-                    f"preferred size (default {default_kb})")
+                    f"preferred size (default: what the C library's memory "
+                    f"plan needs, at least {default_kb})")
+    ap.set_defaults(size_default=default_kb)
     ap.add_argument("--min-size", type=whole_number,
                     help="the SIZE resource's minimum partition in KiB "
                     "(default: --size)")
@@ -81,6 +83,268 @@ def add_memory_arguments(ap, default_kb):
     ap.add_argument("--stack-paint", action="store_true",
                     help="have the C library paint every stack at its "
                     "start, so that __mac_stack_peak can measure it")
+    add_pool_arguments(ap)
+
+
+def finish_memory_arguments(a):
+    """After parsing: note whether --size was given, and give it its
+    default when not."""
+    a.size_given = a.size is not None
+    if a.size is None:
+        a.size = a.size_default
+
+
+# The C library's memory configuration (runtime/libc/include/macmem.h):
+# struct __mac_memory_config, 48 bytes, big-endian.
+MEM_CONFIG = "__mac_memory_config"
+MEM_MAGIC = 0x4D454D43
+MEM_FORMAT = ">IHHIIIHHIIII8x"
+MEM_BYTES = 48
+MEMC_FLAGS = {"pool-fixed": 0x0001, "no-overflow": 0x0002,
+              "strict-threads": 0x0004, "no-alert": 0x0008, "report": 0x0010}
+# Written by the linker, not given: threads (proxies) was declared, so the
+# C library makes them at start-up. Without it they are made when first
+# needed, and the plan's count only reserves their room in the SIZE.
+MEMC_THREADS_SET = 0x0020
+MEMC_PROXIES_SET = 0x0040
+MEMC_DECLARED = 0x4000
+MEMC_LINKED = 0x8000
+MEMC_AUTO = 0xFFFF
+KIB = 1024
+
+# The defaults (bytes) and the costs the partition must cover, per CPU: the
+# reference for every linker (macres.py, mac_link.py and the toolchain's
+# driver only pass options through; the lld flavours compute the same).
+# sys: what the System takes of the partition before main; per_stack: a
+# thread stack's overhead beyond its size (MPLibrary about 2.9 KB, the
+# Thread Manager about 2 KB on PowerPC and 10 KB for 68k under Mac OS 9).
+MEM_DEFAULTS = {
+    "ppc": {"pool": 512 * KIB, "pool_min": 128 * KIB, "toolbox": 128 * KIB,
+            "threads": 4, "proxies": 2, "per_stack": 4096, "sys": 96 * KIB,
+            "size": 2048},
+    "68k": {"pool": 192 * KIB, "pool_min": 64 * KIB, "toolbox": 64 * KIB,
+            "threads": 2, "proxies": 0, "per_stack": 10240, "sys": 16 * KIB,
+            "size": 1024},
+}
+THREAD_STACK = 64 * KIB
+PROXY_COST = 51200
+MARGIN = 32 * KIB
+MAIN_STACK = 64 * KIB
+
+# (field, option, environment variable, unit): KiB for sizes, plain counts.
+MEM_OPTIONS = [
+    ("pool", "--pool", "MAC_POOL", KIB),
+    ("pool_min", "--pool-min", "MAC_POOL_MIN", KIB),
+    ("toolbox", "--toolbox", "MAC_TOOLBOX", KIB),
+    ("threads", "--threads", "MAC_THREADS", 1),
+    ("thread_stack", "--thread-stack", "MAC_THREAD_STACK", KIB),
+    ("proxies", "--proxies", "MAC_PROXIES", 1),
+    ("overflow_max", "--overflow-max", "MAC_OVERFLOW_MAX", KIB),
+]
+
+
+def add_pool_arguments(ap):
+    """Add the options of the C library's memory plan (macmem.h)."""
+    for field, opt, env, unit in MEM_OPTIONS:
+        what = "KiB" if unit == KIB else "count"
+        ap.add_argument(opt, dest="mem_" + field, type=whole_number,
+                        help=f"{field.replace('_', ' ')} ({what}; also "
+                        f"{env})")
+    ap.add_argument("--mem-flags", default=None,
+                    help="comma-separated: " + ", ".join(MEMC_FLAGS) +
+                    " (also MAC_MEM_FLAGS)")
+    ap.add_argument("--program-size", default=None,
+                    help=argparse_suppress())
+
+
+def argparse_suppress():
+    import argparse
+    return argparse.SUPPRESS
+
+
+def read_memory_config(image, at):
+    """Give the fields of the structure at offset at of image as a dict."""
+    (magic, version, flags, pool, pool_min, toolbox, threads, proxies,
+     thread_stack, overflow_max, size_kb, min_kb) = struct.unpack_from(
+         MEM_FORMAT, image, at)
+    if magic != MEM_MAGIC:
+        raise ValueError(f"{MEM_CONFIG} does not start with its magic number")
+    return dict(version=version, flags=flags, pool=pool, pool_min=pool_min,
+                toolbox=toolbox, threads=threads, proxies=proxies,
+                thread_stack=thread_stack, overflow_max=overflow_max,
+                size_kb=size_kb, min_kb=min_kb)
+
+
+def memory_config_bytes(m):
+    """The 48 bytes of a resolved plan (memory_plan's result)."""
+    return struct.pack(MEM_FORMAT, MEM_MAGIC, 1, m["flags"], m["pool"],
+                       m["pool_min"], m["toolbox"], m["threads"],
+                       m["proxies"], m["thread_stack"], m["overflow_max"],
+                       m["size_kb"], m["min_kb"])
+
+
+def _round16(n):
+    return align_up(n, 16 * KIB) // KIB
+
+
+def memory_plan(cpu, config, options, env, image_bytes, stack, has_threads,
+                size=None, min_size=None, program_size=None):
+    """Resolve the memory plan and the SIZE resource.
+
+    cpu: "ppc" or "68k". config: the program's structure (read_memory_config)
+    or None. options: {field: value in its unit} given on the command line;
+    env: the environment (a dict). image_bytes: what check_memory counts.
+    stack: --stack (0: the default). has_threads: pthread_create is in the
+    image. size, min_size: --size and --min-size in KiB, or None.
+    program_size: (preferred, minimum) KiB of a SIZE -1 resource that the
+    program defines itself, or None.
+
+    Gives a dict: the resolved fields, flags, size_kb and min_kb, need_kb and
+    need_min_kb, "notes" (a list of text) and "error" (text or None).
+    Precedence: option, then environment, then the program's structure,
+    then the defaults."""
+    d = MEM_DEFAULTS[cpu]
+    cfg = config or {}
+    flags = cfg.get("flags", 0) & ~(MEMC_LINKED | MEMC_THREADS_SET |
+                                    MEMC_PROXIES_SET)
+    declared = bool(flags & MEMC_DECLARED)
+    got = {}
+    for field, _opt, var, unit in MEM_OPTIONS:
+        v = options.get(field)
+        if v is None and env.get(var, "") != "":
+            try:
+                v = int(env[var])
+            except ValueError:
+                return {"error": f"{var}={env[var]!r}: give a whole number"}
+            if v < 0:
+                return {"error": f"{var}={env[var]!r}: give a whole number"}
+        if v is not None:
+            got[field] = v * unit
+            declared = True
+    for name in filter(None, (env.get("MAC_MEM_FLAGS", "") if
+                              options.get("mem_flags") is None else
+                              options.get("mem_flags")).split(",")):
+        name = name.strip()
+        if name not in MEMC_FLAGS:
+            return {"error": f"memory flag {name!r}: give "
+                    + ", ".join(MEMC_FLAGS)}
+        flags |= MEMC_FLAGS[name]
+
+    def pick(field, default, auto=0):
+        if field in got:
+            return got[field]
+        v = cfg.get(field, auto)
+        return default if v == auto else v
+
+    pool = pick("pool", d["pool"]) & ~7
+    toolbox = pick("toolbox", d["toolbox"])
+    thread_stack = pick("thread_stack", THREAD_STACK)
+    threads = pick("threads", d["threads"] if has_threads else 0, MEMC_AUTO)
+    if "threads" in got or cfg.get("threads", MEMC_AUTO) != MEMC_AUTO:
+        flags |= MEMC_THREADS_SET
+    if threads > 0xFFFE:
+        return {"error": f"--threads {threads}: at most 65534"}
+    proxies = pick("proxies", d["proxies"] if threads else 0, MEMC_AUTO)
+    if "proxies" in got or cfg.get("proxies", MEMC_AUTO) != MEMC_AUTO:
+        flags |= MEMC_PROXIES_SET
+    if cpu == "68k":
+        proxies = 0
+        flags &= ~MEMC_PROXIES_SET
+    if proxies > 0xFFFE:
+        return {"error": f"--proxies {proxies}: at most 65534"}
+    pool_min = pick("pool_min", 0)
+    if not pool_min:
+        pool_min = max(pool // 4, 64 * KIB)
+    pool_min = min(pool_min, pool) & ~7
+    overflow_max = pick("overflow_max", 0)
+    if overflow_max >= 0xFFFFFC00:
+        overflow_max = 0xFFFFFFFF
+    if thread_stack and thread_stack < 16 * KIB:
+        return {"error": f"--thread-stack {thread_stack // KIB}: at least 16 KiB"}
+    main_stack = stack or MAIN_STACK
+
+    def need(p):
+        return (d["sys"] + image_bytes + main_stack + p + toolbox +
+                threads * (thread_stack + d["per_stack"]) +
+                proxies * PROXY_COST + MARGIN)
+    need_kb, need_min_kb = _round16(need(pool)), _round16(need(pool_min))
+    notes, error = [], None
+    if declared:
+        flags |= MEMC_DECLARED
+        pref = size if size is not None else need_kb
+        least = min_size if min_size is not None else (
+            need_min_kb if size is None else min(need_min_kb, pref))
+        if size is not None and size < need_min_kb:
+            error = (f"--size {size}: the declared memory needs a partition "
+                     f"of at least {need_min_kb} KiB (pool "
+                     f"{pool_min // KIB} KiB at the least)")
+        elif min_size is not None and min_size < need_min_kb:
+            error = (f"--min-size {min_size}: the declared memory needs a "
+                     f"partition of at least {need_min_kb} KiB")
+    else:
+        pref = size if size is not None else max(need_kb, d["size"])
+        least = min_size if min_size is not None else pref
+        if least < need_min_kb:
+            notes.append(f"a partition of {least} KiB is below the "
+                         f"{need_min_kb} KiB the C library's pool of "
+                         f"{pool_min // KIB} KiB needs; the pool shrinks "
+                         "to fit")
+    if program_size is not None:
+        pref, least = program_size
+        if least < need_min_kb:
+            notes.append(f"the program's own SIZE resource asks for "
+                         f"{least} KiB, below the {need_min_kb} KiB its "
+                         "memory plan needs")
+        error = None
+    return dict(flags=flags | MEMC_LINKED, pool=pool, pool_min=pool_min,
+                toolbox=toolbox, threads=threads, proxies=proxies,
+                thread_stack=thread_stack, overflow_max=overflow_max,
+                size_kb=pref, min_kb=least, need_kb=need_kb,
+                need_min_kb=need_min_kb, notes=notes, error=error)
+
+
+def memory_options_of(a):
+    """The memory-plan options given on a linker's command line, as
+    memory_plan takes them."""
+    out = {}
+    for field, _opt, _env, _unit in MEM_OPTIONS:
+        v = getattr(a, "mem_" + field, None)
+        if v is not None:
+            out[field] = v
+    out["mem_flags"] = getattr(a, "mem_flags", None)
+    return out
+
+
+def parse_program_size(text):
+    """--program-size PREF,MIN (KiB) as a tuple, or None."""
+    if not text:
+        return None
+    p, _, m = text.partition(",")
+    return int(p), int(m or p)
+
+
+def apply_memory_plan(a, cpu, image, at, image_bytes, has_threads, tool):
+    """Resolve the plan for linker arguments a, write it into image (a
+    bytearray) at offset at (None: the program has no C library), and set
+    a.size and a.min_size to the SIZE resource's. Gives the plan, or raises
+    ValueError. Notes go to stderr."""
+    import sys
+    if at is None:
+        return None             # no C library: the SIZE stays as given
+    config = read_memory_config(image, at)
+    explicit_size = a.size if getattr(a, "size_given", True) else None
+    m = memory_plan(cpu, config, memory_options_of(a), dict(os.environ),
+                    image_bytes, a.stack, has_threads,
+                    size=explicit_size, min_size=a.min_size,
+                    program_size=parse_program_size(
+                        getattr(a, "program_size", None)))
+    if m.get("error"):
+        raise ValueError(m["error"])
+    for n in m["notes"]:
+        print(f"{tool}: note: {n}", file=sys.stderr)
+    image[at:at + MEM_BYTES] = memory_config_bytes(m)
+    a.size, a.min_size = m["size_kb"], m["min_kb"]
+    return m
 
 
 def check_memory(a, image_bytes, tool, what_image="the program"):
@@ -90,13 +354,17 @@ def check_memory(a, image_bytes, tool, what_image="the program"):
     image_bytes is what the program itself takes of the partition: on 68k
     the whole image (the CODE resources are loaded into the application
     heap), on PowerPC only the data section (codelink and peflink say
-    which). Measured under Mac OS 9.2.1: hello for PowerPC, 222 KB of code
-    and 56 KB of data, runs in a 160 KiB partition, and a 1024 KiB
-    partition gives a 1,148 KB heap: the Process Manager loads or maps the
-    code outside the SIZE partition. Whether the data section is inside it
-    was not measured; it is counted, to be safe. The default stack (no --stack) is not
-    counted: the C library's start-up takes at most a quarter of the room
-    for it, so it always fits."""
+    which). Measured under Mac OS 9.2.1 (QEMU): a PowerPC program's code
+    and data lie inside the application heap zone, and the Process Manager
+    enlarges the zone by about the container's size, so that the free
+    memory at entry is about the SIZE whatever the program's size (a 2048
+    KiB partition gave 2.0 to 2.05 MB free for containers of 82 to 569 KB;
+    hello, 222 KB of code and 56 KB of data, runs in 160 KiB). The data
+    section is still counted, to be safe on Systems not measured. The
+    default stack (no --stack) is not counted: the C library's start-up
+    takes at most a quarter of the room for it, so it always fits. The
+    memory plan (memory_plan) adds the pool and the rest and may make the
+    SIZE bigger; this check stays the hard limit."""
     if a.size <= 0:
         return f"--size {a.size}: the partition must be at least 1 KiB"
     if a.min_size is not None and not 0 < a.min_size <= a.size:

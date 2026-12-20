@@ -31,6 +31,7 @@
 #include <LowMem.h>
 #include <OSUtils.h>
 #include "macos.h"
+#include "mp.h"
 
 /* getentropy gives at most this many bytes in one call (as on OpenBSD
    and Linux). */
@@ -148,6 +149,12 @@ static void sha256_end(struct sha256 *c, uint8_t out[32]) {
 /* The pool, the count of calls, and 1 after the first call. */
 static uint8_t pool[32];
 static uint32_t calls;
+#if defined(__powerpc__)
+#include <Multiprocessing.h>
+#pragma clang diagnostic ignored "-Wuser-defined-warnings"
+/* In MP mode the pool is shared by tasks that run at once. */
+static volatile long pool_lock;
+#endif
 static int seeded;
 
 /* Adds n jitter samples to c. Each sample counts the turns of a loop
@@ -179,6 +186,16 @@ static void add_state(struct sha256 *c) {
   } s;
   memset(&s, 0, sizeof s);
   s.us = __mac_microseconds();
+  s.stack = &s;
+#if defined(__powerpc__)
+  /* An MP task may not call the Toolbox or read low memory: the fine clock
+     (above), the stack address and the task's ID. */
+  if (__mac_mp_on_task()) {
+    s.ticks = (unsigned long)MPCurrentTaskID();
+    sha256_add(c, &s, sizeof s);
+    return;
+  }
+#endif
   s.ticks = TickCount();
   GetDateTime(&s.date);
   s.mouse = LMGetRawMouseLocation();
@@ -239,6 +256,10 @@ int getentropy(void *buf, size_t len) {
     errno = EFAULT;
     return -1;
   }
+#if defined(__powerpc__)
+  if (__mac_mp)
+    __mac_ll_lock(&pool_lock);
+#endif
   calls++;
   stir();
   for (i = 0; len; i++) {
@@ -258,5 +279,19 @@ int getentropy(void *buf, size_t len) {
   sha256_add(&c, pool, sizeof pool);
   sha256_end(&c, pool);
   explicit_bzero(block, sizeof block);
+#if defined(__powerpc__)
+  if (__mac_mp)
+    __mac_ll_unlock(&pool_lock);
+#endif
   return 0;
 }
+
+#if defined(__powerpc__)
+/* MP mode: the first stir reads low memory, so it runs on the main thread
+   at start-up. */
+void __mac_entropy_init_mp(void) {
+  uint8_t b[16];
+  getentropy(b, sizeof b);
+  explicit_bzero(b, sizeof b);
+}
+#endif
