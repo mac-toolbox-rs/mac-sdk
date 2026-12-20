@@ -3,8 +3,8 @@
  * output, error and input go there, and so does its exit status. Without
  * either, nothing changes: the console is the file or the window.
  *
- * The agent's driver is ".RDbg" and takes Control calls (its agent.c has
- * the list). All that a program holds of it is this file.
+ * The agent's driver is ".RDbg" and takes Control calls (the toolchain's
+ * agent/src/control.rs has the list). All that a program holds of it is this file.
  *
  * Threads. The calls are synchronous Control calls of a device driver, which
  * only the main task may make on Mac OS 9: an MP task's write, read or exit
