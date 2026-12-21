@@ -26,6 +26,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -68,6 +69,40 @@ int open(const char *path, int flags, ...) {
     return x.r;
   }
   return __mac_blue_open(path, flags, mode);
+}
+
+/* openat (at.c) as open: the folder descriptor and the File Manager calls
+   are the task's own with __mac_mp_fm. */
+int __mac_blue_openat(int dirfd, const char *path, int flags, ...);
+struct openat_x {
+  int dirfd;
+  const char *path;
+  int flags;
+  mode_t mode;
+  int r;
+};
+static void openat_t(void *p) {
+  struct openat_x *x = p;
+  x->r = __mac_blue_openat(x->dirfd, x->path, x->flags, x->mode);
+}
+int openat(int dirfd, const char *path, int flags, ...) {
+  mode_t mode = 0;
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  if (__mac_mp_on_task() && !__mac_mp_fm) {
+    struct openat_x x;
+    x.dirfd = dirfd;
+    x.path = path;
+    x.flags = flags;
+    x.mode = mode;
+    __mac_blue_call_wait(openat_t, &x);
+    return x.r;
+  }
+  return __mac_blue_openat(dirfd, path, flags, mode);
 }
 
 int __mac_blue_fcntl(int fd, int cmd, ...);

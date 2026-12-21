@@ -87,4 +87,11 @@
 #define shm_open __mac_blue_shm_open
 #define shm_unlink __mac_blue_shm_unlink
 #define mprotect __mac_blue_mprotect
+#define openat __mac_blue_openat
+#define unlinkat __mac_blue_unlinkat
+#define fchmodat __mac_blue_fchmodat
+#define fdopendir __mac_blue_fdopendir
+#define truncate __mac_blue_truncate
+#define utimes __mac_blue_utimes
+#define statvfs __mac_blue_statvfs
 #endif

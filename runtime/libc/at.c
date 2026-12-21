@@ -24,6 +24,7 @@
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include "macos.h"
+#include "mp.h"
 
 #define ATTR_DIR 0x10
 
@@ -60,9 +61,16 @@ static long dir_nread(void *obj) {
   return 0;
 }
 
+/* An MP task may use a folder descriptor itself when it makes its own File
+   Manager calls (mp.h): the descriptor holds only a path. */
+static int dir_direct(void *obj) {
+  (void)obj;
+  return __mac_mp_fm;
+}
+
 static const struct __mac_fd_ops dir_ops = {
   dir_read, dir_write, dir_ready, dir_close, dir_nread, S_IFDIR,
-  NULL, NULL, NULL,
+  dir_direct, NULL, NULL,
 };
 
 int __mac_dir_open(const char *path, int flags) {
@@ -92,33 +100,41 @@ int __mac_dir_open(const char *path, int flags) {
   return fd;
 }
 
+/* Takes the folder path of descriptor fd, and keeps it (another thread may
+   close fd meanwhile) until __mac_fd_put(*h). Gives NULL with errno set:
+   EBADF when fd is not open, ENOTDIR when it is not a folder: a file, a
+   pipe, a socket or the console. */
+static const char *folder_get(int fd, void **h) {
+  const char *dir = __mac_fd_get(fd, &dir_ops, NULL, h);
+  if (!dir && errno == ENOTSOCK)
+    errno = ENOTDIR;
+  return dir;
+}
+
 /* Puts in buf the path of name relative to the folder of descriptor
    dirfd: name itself for AT_FDCWD or a full path ("/..."), else the
-   folder's path, "/" and name. Gives buf, or NULL with errno set:
-   EBADF when dirfd is not open, ENOTDIR when it is not a folder. */
+   folder's path, "/" and name. Gives the path, or NULL with errno set as
+   folder_get does. */
 static const char *at_path(int dirfd, const char *name, char *buf) {
   const char *dir;
   size_t d, n;
+  void *h;
   if (dirfd == AT_FDCWD || name[0] == '/')
     return name;
-  dir = __mac_fd_obj(dirfd, &dir_ops, NULL);
-  if (!dir) {
-    /* A file, a pipe, a socket or the console (ENOTDIR), or not open
-       (fstat sets EBADF). */
-    struct stat st;
-    if (fstat(dirfd, &st) == 0)
-      errno = ENOTDIR;
+  dir = folder_get(dirfd, &h);
+  if (!dir)
     return NULL;
-  }
   d = strlen(dir);
   n = strlen(name);
   if (d + 1 + n >= PATH_MAX) {
+    __mac_fd_put(h);
     errno = ENAMETOOLONG;
     return NULL;
   }
   memcpy(buf, dir, d);
   buf[d] = '/';
   memcpy(buf + d + 1, name, n + 1);
+  __mac_fd_put(h);
   return buf;
 }
 
@@ -162,22 +178,31 @@ int fchmodat(int dirfd, const char *name, mode_t mode, int flags) {
 
 /* Starts a listing of the folder of descriptor fd. closedir closes fd. */
 DIR *fdopendir(int fd) {
-  const char *dir = __mac_fd_obj(fd, &dir_ops, NULL);
+  void *h;
+  const char *dir = folder_get(fd, &h);
   DIR *d;
-  if (!dir) {
-    if (errno == ENOTSOCK)
-      errno = ENOTDIR;
+  if (!dir)
     return NULL;
-  }
   d = opendir(dir);
+  __mac_fd_put(h);
   if (d)
     __mac_dir_set_fd(d, fd);
   return d;
 }
 
-/* Sets the length of the file at path. */
+/* Sets the length of the file at path. A named pipe has none, and open
+   would wait for a reader of it (on an MP task the close after it would
+   also be the task's own, which a pipe does not allow). */
 int truncate(const char *path, off_t length) {
-  int fd = open(path, O_WRONLY), r, e;
+  CInfoPBRec pb;
+  Str255 name;
+  int fd, r, e;
+  if (__mac_cat_info(path, &pb, name) == noErr && !(pb.hFileInfo.ioFlAttrib & ATTR_DIR) &&
+      pb.hFileInfo.ioFlFndrInfo.fdType == 'fifo') {
+    errno = EINVAL;
+    return -1;
+  }
+  fd = open(path, O_WRONLY);
   if (fd < 0)
     return -1;
   r = ftruncate(fd, length);
@@ -209,7 +234,7 @@ int statvfs(const char *restrict path, struct statvfs *restrict st) {
   if (err == noErr) {
     memset(&vp, 0, sizeof vp);
     vp.volumeParam.ioVRefNum = pb.hFileInfo.ioVRefNum;
-    err = PBHGetVInfoSync(&vp);
+    err = FMPB(PBHGetVInfoSync, &vp);
   }
   if (err != noErr) {
     errno = __mac_errno(err);

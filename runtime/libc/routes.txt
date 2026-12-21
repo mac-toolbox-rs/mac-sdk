@@ -92,3 +92,10 @@ mkdtemp|char *|char *|fm
 shm_open|int|const char *,int,mode_t|wait
 shm_unlink|int|const char *
 mprotect|int|void *,size_t,int
+openat|int|VARARGS|wait
+unlinkat|int|int,const char *,int|fm
+fchmodat|int|int,const char *,mode_t,int|fm
+fdopendir|DIR *|int|fm
+truncate|int|const char *,off_t|wait,fm
+utimes|int|const char *,const struct timeval *|fm
+statvfs|int|const char *,struct statvfs *|fm

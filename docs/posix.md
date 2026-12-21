@@ -13,7 +13,7 @@ have the function. A program can find the failure and continue.
 | `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
 | `openat`, `unlinkat`, `fchmodat` | See [Folder descriptors](#folder-descriptors). |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
-| `truncate` | It sets the length of a file (`open`, then `ftruncate`). |
+| `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |
 | `statvfs` | It gives the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. |
 | `pread`, `pwrite` | They read and write at an offset. The mark does not change. |
@@ -90,7 +90,9 @@ Manager. The functions above work the same from any thread:
   `lseek`, `pread`, `pwrite`, `fsync`, `close`, `stat`, `fstat`,
   `unlink`, `rename`, `mkdir`, `rmdir`, the directory calls, `getcwd`,
   `realpath`, `access`, `chmod`, `fchmod`, `chown`, `fchown`, `flock`,
-  `futimens`, `mkdtemp`, `fcntl` on such a descriptor, and the others on
+  `futimens`, `mkdtemp`, `openat`, `unlinkat`, `fchmodat`, `fdopendir`,
+  `truncate`, `utimes`, `statvfs`, `fcntl` on such a descriptor or on a
+  folder descriptor, and the others on
   paths and file descriptors) where Gestalt says that the File Manager
   is MP-safe (Mac OS 9). The C library copies each call's parameter
   block and names into memory of the thread's own, because the system

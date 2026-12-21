@@ -590,3 +590,51 @@ int mprotect(void * a0, size_t a1, int a2) {
   if (__mac_mp_on_task()) { struct mprotect_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(mprotect_t, &x); return x.r; }
   return __mac_blue_mprotect(a0, a1, a2);
 }
+
+int __mac_blue_unlinkat(int, const char *, int);
+struct unlinkat_x { int a0; const char * a1; int a2; int r; };
+static void unlinkat_t(void *p) { struct unlinkat_x *x = p; x->r = __mac_blue_unlinkat(x->a0, x->a1, x->a2); }
+int unlinkat(int a0, const char * a1, int a2) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct unlinkat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(unlinkat_t, &x); return x.r; }
+  return __mac_blue_unlinkat(a0, a1, a2);
+}
+
+int __mac_blue_fchmodat(int, const char *, mode_t, int);
+struct fchmodat_x { int a0; const char * a1; mode_t a2; int a3; int r; };
+static void fchmodat_t(void *p) { struct fchmodat_x *x = p; x->r = __mac_blue_fchmodat(x->a0, x->a1, x->a2, x->a3); }
+int fchmodat(int a0, const char * a1, mode_t a2, int a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct fchmodat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(fchmodat_t, &x); return x.r; }
+  return __mac_blue_fchmodat(a0, a1, a2, a3);
+}
+
+DIR * __mac_blue_fdopendir(int);
+struct fdopendir_x { int a0; DIR * r; };
+static void fdopendir_t(void *p) { struct fdopendir_x *x = p; x->r = __mac_blue_fdopendir(x->a0); }
+DIR * fdopendir(int a0) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct fdopendir_x x; x.a0 = a0; __mac_blue_call(fdopendir_t, &x); return x.r; }
+  return __mac_blue_fdopendir(a0);
+}
+
+int __mac_blue_truncate(const char *, off_t);
+struct truncate_x { const char * a0; off_t a1; int r; };
+static void truncate_t(void *p) { struct truncate_x *x = p; x->r = __mac_blue_truncate(x->a0, x->a1); }
+int truncate(const char * a0, off_t a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct truncate_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call_wait(truncate_t, &x); return x.r; }
+  return __mac_blue_truncate(a0, a1);
+}
+
+int __mac_blue_utimes(const char *, const struct timeval *);
+struct utimes_x { const char * a0; const struct timeval * a1; int r; };
+static void utimes_t(void *p) { struct utimes_x *x = p; x->r = __mac_blue_utimes(x->a0, x->a1); }
+int utimes(const char * a0, const struct timeval * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct utimes_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(utimes_t, &x); return x.r; }
+  return __mac_blue_utimes(a0, a1);
+}
+
+int __mac_blue_statvfs(const char *, struct statvfs *);
+struct statvfs_x { const char * a0; struct statvfs * a1; int r; };
+static void statvfs_t(void *p) { struct statvfs_x *x = p; x->r = __mac_blue_statvfs(x->a0, x->a1); }
+int statvfs(const char * a0, struct statvfs * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct statvfs_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(statvfs_t, &x); return x.r; }
+  return __mac_blue_statvfs(a0, a1);
+}
