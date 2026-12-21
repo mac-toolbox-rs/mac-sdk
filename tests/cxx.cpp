@@ -1,7 +1,7 @@
 /* Checks the C++ runtime (runtime/build-libstdcxx.sh): static
  * constructors and destructors, exceptions (thrown through frames with
  * destructors, caught by type, by base class, by pointer, by catch (...),
- * rethrown, past a handler of another type,
+ * rethrown, past handlers of other types,
  * from the library, and out of a nested function with saved registers),
  * RTTI (typeid, dynamic_cast), virtual functions, new and delete, and the
  * standard library: string, vector, map, unique_ptr, shared_ptr, sort,
@@ -89,6 +89,42 @@ __attribute__((noinline)) static int keep_registers(int a, int b) {
   return -1;
 }
 
+/// Throw an exception of one of five types.
+__attribute__((noinline)) static void throw_kind(int kind) {
+  switch (kind) {
+  case 0: throw Base();
+  case 1: throw 1.5;
+  case 2: throw Derived(8);
+  case 3: throw 'x';
+  default: throw std::runtime_error("kind");
+  }
+}
+
+/// Catch the exceptions of throw_kind, each behind the clauses of other
+/// types, and give the number of the clause that took it.
+__attribute__((noinline)) static int catch_kind(int kind) {
+  try {
+    try {
+      throw_kind(kind);
+    } catch (int) {
+      return 10;
+    } catch (const Derived &d) {
+      return d.code == 8 ? 2 : 11;
+    } catch (const Base &) {
+      return 0;
+    }
+  } catch (const Base *) {
+    return 12;
+  } catch (double d) {
+    return d == 1.5 ? 1 : 13;
+  } catch (const std::exception &e) {
+    return std::strcmp(e.what(), "kind") == 0 ? 4 : 14;
+  } catch (...) {
+    return 3;
+  }
+  return 15;
+}
+
 /// Throw an int, to catch it with catch (...) and rethrow it.
 __attribute__((noinline)) static void throw_int() { throw 7; }
 
@@ -114,6 +150,23 @@ int main() {
     int a = 2, b = 3;   /* x = 6, y = 15: 7 + 17 + 90 - 9 + 7 */
     check("registers restored", keep_registers(a, b) == 112);
   }
+
+  for (int kind = 0; kind < 5; kind++) {
+    char what[40];
+    int got = catch_kind(kind);
+    std::snprintf(what, sizeof what, "catch only by type %d: %d", kind, got);
+    check(what, got == kind);
+  }
+
+#ifdef __powerpc__
+  {
+    // An exception table names a type by the offset of its TOC entry from
+    // r2, and 0 is catch (...): the linker leaves the word at r2 empty.
+    void *const *toc;
+    __asm__("mr %0, 2" : "=r"(toc));
+    check("no TOC entry at r2", *toc == nullptr);
+  }
+#endif
 
   int caught = 0;
   try {

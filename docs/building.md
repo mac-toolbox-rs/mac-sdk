@@ -58,7 +58,9 @@ The linkers it runs are in `tools/link/` and can be used on their own:
   in the data fork). Each imported call gets a glue stub that restores
   the TOC. The linker merges the TOC entries that hold the same address,
   and the TOC can be up to 64 KiB: when it is larger than 32 KiB, r2
-  points 32 KiB into it. It finds which shared library exports each name in
+  points 32 KiB into it. The word at r2 stays empty: a TOC entry there
+  would have the offset 0, which means `catch (...)` in the table of the
+  types that a function catches. It finds which shared library exports each name in
   `imports.json` (from Retro68's import libraries, by `gen-imports.py`;
   `macos-exports.py` makes one from a real System Folder and ROM).
   InterfaceLib wins a name that other libraries also export. These

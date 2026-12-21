@@ -47,7 +47,9 @@ The TOC holds each address only once: the linker merges the TOC entries
 of all objects that hold the same word. The TOC can be up to 64 KiB.
 When it is larger than 32 KiB, r2 (the TOC anchor, which the function
 descriptors give) points 32 KiB into it, because the 16-bit TOC offsets
-are signed.
+are signed. The word that r2 points to is not used: an exception table
+names a type by the offset of its TOC entry from r2, and the offset 0
+there means catch (...).
 """
 import argparse
 import json
@@ -75,6 +77,7 @@ R_BA, R_BR, R_RBA, R_RBR = 0x08, 0x0A, 0x18, 0x1A
 
 CODE_CLASSES = {XMC_PR, XMC_RO, XMC_DB, XMC_GL, XMC_XO, XMC_SV}
 TOC_CLASSES = {XMC_TC, XMC_TD, XMC_TC0, XMC_TE}
+TOC_BIAS = 0x8000   # how far r2 points into a TOC that is larger than this
 
 NOP = 0x60000000
 LWZ_R2_20_R1 = 0x80410014
@@ -631,6 +634,11 @@ def link(objs, imports, entry="main", gc=True):
     toc = merged
     toc.sort(key=lambda c: c.smclas != XMC_TC0)
     for c in toc:
+        # No entry has the offset 0 from r2, which is the start of the TOC
+        # or 32 KiB into it (toc_bias, below): the exception table gives a
+        # type by the offset of its TOC entry, and 0 there is catch (...).
+        if c.smclas != XMC_TC0 and pos - toc_base in (0, TOC_BIAS):
+            pos += 4
         c.out, c.pos = "data", pos
         pos += c.size
     for o in objs:
@@ -656,7 +664,7 @@ def link(objs, imports, entry="main", gc=True):
     # r2 points to the TOC anchor. The 16-bit TOC offsets are signed: when
     # the TOC is larger than 32 KiB, the anchor goes 32 KiB into it, so
     # that the offsets from -32 KiB to +32 KiB reach 64 KiB of TOC.
-    toc_bias = 0x8000 if pos - toc_base > 0x8000 else 0
+    toc_bias = TOC_BIAS if pos - toc_base > TOC_BIAS else 0
     if pos - toc_base > 0x10000:
         raise LinkError(f"TOC is larger than 64 KiB "
                         f"({pos - toc_base} bytes)")

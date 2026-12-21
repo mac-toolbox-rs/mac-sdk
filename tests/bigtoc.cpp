@@ -2,7 +2,8 @@
  * makes the C file with the globals). peflink.py then sets the TOC anchor
  * (r2) 32 KiB into the TOC. The test reads every global through the TOC,
  * and throws a C++ exception through the C function, which the unwinder
- * finds through the TOC. tests/run.sh runs the PowerPC build in
+ * finds through the TOC. It also checks that no TOC entry has the offset
+ * 0, in the middle of the TOC. tests/run.sh runs the PowerPC build in
  * tools/simppc.py and checks the console output: "all ok" at the end.
  *
  * Copyright (C) clang-retro contributors.
@@ -26,7 +27,7 @@ static int raise(int s)
   throw std::runtime_error("sum " + std::to_string(s));
 }
 
-/* Runs the two checks and prints one line for each, then "all ok". */
+/* Runs the checks and prints one line for each, then "all ok". */
 int main()
 {
   int bad = 0;
@@ -43,6 +44,11 @@ int main()
     std::printf("%s exception %s\n", same ? "ok" : "FAILED", e.what());
     bad += !same;
   }
+  // The word at r2 is no TOC entry (see tests/cxx.cpp).
+  void *const *toc;
+  __asm__("mr %0, 2" : "=r"(toc));
+  std::printf("%s no TOC entry at r2\n", *toc ? "FAILED" : "ok");
+  bad += *toc != nullptr;
   if (!bad)
     std::printf("all ok\n");
   return 0;
