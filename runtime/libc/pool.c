@@ -138,6 +138,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <Gestalt.h>
+#include <LowMem.h>
 #include <MacMemory.h>
 #include <Events.h>
 #include <SegLoad.h>
@@ -564,6 +565,30 @@ static unsigned long ticks(void) {
   return (unsigned long)TickCount();
 }
 
+/* The size of the biggest block that the heap can give now: MaxBlock. The
+   64K ROM of the Mac 128K and 512K does not have it (nor MoveHHi and
+   MaxApplZone). There the heap still grows up to its limit when a block
+   asks for it, and the space up to there is one block at least; 1 KB of it
+   stays for the block's header and the zone's trailer. */
+static unsigned long max_block(void) {
+#if TARGET_CPU_68K
+  if (!TrapAvailable(0xA061 /* _MaxBlock */)) {
+    unsigned long end = (unsigned long)LMGetHeapEnd(), limit = (unsigned long)LMGetApplLimit();
+    return limit > end + 1024 ? limit - end - 1024 : 0;
+  }
+#endif
+  return (unsigned long)MaxBlock();
+}
+
+/* Moves an unlocked block to the top of the heap, where the ROM can. */
+static void move_high(Handle h) {
+#if TARGET_CPU_68K
+  if (!TrapAvailable(0xA064 /* _MoveHHi */))
+    return;
+#endif
+  MoveHHi(h);
+}
+
 static unsigned long temp_free(void) {
   return have_temp ? (unsigned long)TempFreeMem() : 0;
 }
@@ -606,13 +631,13 @@ static Handle heap_take(unsigned long n) {
   Handle h;
   if (have_temp || !cap_ok(n))
     return NULL;
-  mb = (unsigned long)MaxBlock();
+  mb = max_block();
   if (mb < n || mb - n < toolbox_reserve)
     return NULL;
   h = NewHandle((Size)n);
   if (!h)
     return NULL;
-  MoveHHi(h);
+  move_high(h);
   HLock(h);
   return h;
 }
@@ -1071,7 +1096,7 @@ void __mac_pool_service(void) {
   }
   if (now - sampled >= 60) {
     sampled = now;
-    mb = (unsigned long)MaxBlock();
+    mb = max_block();
     if (mb < info.toolbox_low)
       info.toolbox_low = mb;
   }
@@ -1428,11 +1453,11 @@ void *__mac_temp_alloc(size_t n, void **out_handle) {
       h = NULL;
   }
   if (!h) {
-    unsigned long mb = (unsigned long)MaxBlock();
+    unsigned long mb = max_block();
     if (mb >= n && mb - n >= toolbox_reserve) {
       h = NewHandle((Size)n);
       if (h)
-        MoveHHi(h); /* locked at the heap's top: no island */
+        move_high(h); /* locked at the heap's top: no island */
     }
   }
   if (!h) {
@@ -1528,7 +1553,7 @@ void __mac_mem_plan(void) {
   if (__mac_gestalt(gestaltAddressingModeAttr, &attr) != noErr || !(attr & (1L << gestalt32BitAddressing)))
     addr_mask = 0x00FFFFFFUL;
 #endif
-  room = (unsigned long)MaxBlock();
+  room = max_block();
   info.room = room;
   info.toolbox_low = room;
   /* 68k, no plan given: the pool only spares main the Memory Manager's
@@ -1644,7 +1669,7 @@ void __mac_pool_init(void) {
   info.overflow_max = overflow_max;
   /* MP mode needs a pool and room for one task stack beside it */
   mp_ok = info.pool >= MP_POOL_MIN &&
-          (unsigned long)MaxBlock() >= plan_stack + PER_STACK;
+          max_block() >= plan_stack + PER_STACK;
 }
 
 /* For mp.c: MP mode is possible with this pool. */
