@@ -17,6 +17,10 @@ int main(void) {
   printf("Hello, %s", buf);
   for (i = 0; i < 30; i++)          /* more than the window's rows */
     printf("line %d\tend\n", i);
+  printf("caf\xC3\xA9 \xE2\x82");         /* UTF-8, with a character in two writes */
+  fflush(stdout);
+  printf("\xAC \x8E\n");              /* a byte that is not UTF-8 is drawn as it is */
+  printf("prompt\xC9");               /* MacRoman: drawn before the wait for input */
   ok = ok && !fgets(buf, sizeof buf, stdin) && feof(stdin);
   printf(ok ? "console ok\n" : "console FAILED\n");
   return 0;

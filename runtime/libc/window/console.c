@@ -353,6 +353,7 @@ long __mac_console_read(void *buf, size_t n) {
     return 0;
   if (given == have && !eof) {
     have = given = 0;
+    put_unfinished();           /* a prompt can end in a MacRoman character */
     for (;;) {
       int c = next_key();
       if (c < 0) {

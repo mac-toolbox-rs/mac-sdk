@@ -280,17 +280,22 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "OpenGL on PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
-    # The console window: typed keys in, the text it draws out.
+    # The console window: typed keys in, the text it draws out (UTF-8, a
+    # MacRoman byte, and one at the end of a prompt).
+    consoletext() {
+      for text in "café " "€ é" "…" "console ok"; do
+        grep -q "DrawText('$text')" "$APPS/sim.txt" || {
+          echo "console window on $1: no \"$text\""; cat "$APPS/sim.txt"; exit 1; }
+      done
+    }
     for c in 68000 68020; do
       python3 tools/sim68k.py --cpu $c --os --exit-anywhere --keys "Ada\n" \
         "$APPS/console-68k.bin" >"$APPS/sim.txt" 2>&1 || { cat "$APPS/sim.txt"; exit 1; }
-      grep -q "DrawText('console ok')" "$APPS/sim.txt" ||
-        { echo "console window on a $c:"; cat "$APPS/sim.txt"; exit 1; }
+      consoletext "a $c"
     done
     python3 tools/simppc.py --keys "Ada\n" "$APPS/console-ppc.bin" \
       >"$APPS/sim.txt" 2>&1 || { cat "$APPS/sim.txt"; exit 1; }
-    grep -q "DrawText('console ok')" "$APPS/sim.txt" ||
-      { echo "console window on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
+    consoletext PowerPC
     echo "libc: ok"
   else
     echo "libc: linked (install unicorn to run it)"
