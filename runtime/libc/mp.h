@@ -171,9 +171,9 @@ int __mac_mp_pace(int fm); /* fm: 1 a File Manager call, 0 a socket call, 2 a re
 void __mac_mp_pace_done(void);
 void __mac_mp_blue_hold(int on);
 
-/* Folder listings against changes of the folder tree (mp.c): a create,
-   delete, rename or move is made between __mac_cat_change_begin and _end
-   (never nested), a listing's reading between __mac_cat_list_begin and
+/* Folder listings against changes of the folder tree (mp.c): a delete, a
+   rename or a create (with __mac_create_begin, below) is made between
+   __mac_cat_change_begin and _end (never nested), a listing's reading between __mac_cat_list_begin and
    _end, which waits for the changes in progress and keeps new ones out.
    Nothing outside MP mode. */
 void __mac_cat_change_begin(void);
@@ -181,14 +181,20 @@ void __mac_cat_change_end(void);
 void __mac_cat_list_begin(void);
 void __mac_cat_list_end(void);
 /* Renames against lookups (mp.c): rename makes its steps between
-   __mac_replace_lock(1) and (0); a lookup that finds no file (fnfErr)
-   after reading g = __mac_replace_gen() before it calls
-   __mac_replace_overlap(g): 1 means a rename overlapped, and the caller
-   looks again and then calls __mac_replace_lock(0). Nothing outside MP
-   mode. */
+   __mac_replace_lock(1) and (0); a lookup, or a delete or another call by
+   path, that finds no file (fnfErr) after reading g = __mac_replace_gen()
+   before it calls __mac_replace_overlap(g): 1 means a rename overlapped,
+   and the caller makes the call again and then calls __mac_replace_lock(0).
+   Who needs both locks takes this one before __mac_cat_change_begin.
+   Nothing outside MP mode. */
 void __mac_replace_lock(int on);
 unsigned long __mac_replace_gen(void);
 int __mac_replace_overlap(unsigned long g);
+/* A create (of a file or a folder) is made between these two, not while a
+   rename is in progress: between two steps of the rename nothing is at the
+   new path, and an item made there would stop it. */
+void __mac_create_begin(void);
+void __mac_create_end(void);
 
 /* 1 when the caller is an MP task (not the main thread). */
 int __mac_mp_task_running(void);
@@ -273,6 +279,8 @@ static __inline__ void __mac_cwd(short *vref, long *dir) {
 #define __mac_replace_lock(on) ((void)0)
 #define __mac_replace_gen() 0UL
 #define __mac_replace_overlap(g) ((void)(g), 0)
+#define __mac_create_begin() ((void)0)
+#define __mac_create_end() ((void)0)
 static __inline__ void __mac_cwd_set(short vref, long dir) {
   (void)vref;
   (void)dir;

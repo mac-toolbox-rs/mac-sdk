@@ -28,6 +28,7 @@
 #include <Gestalt.h>
 #include <PPCToolbox.h>
 #include "macos.h"
+#include "mp.h"
 #include "socket.h"
 
 /* The PPC Toolbox's results, which the headers do not name. */
@@ -529,7 +530,9 @@ int mkfifo(const char *path, mode_t mode) {
   (void)mode;
   if (__mac_path(path, name) < 0)
     return -1;
+  __mac_create_begin(); /* not inside a listing or a rename (mp.h) */
   err = Create(name, 0, 'ttxt', 'fifo');
+  __mac_create_end();
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;

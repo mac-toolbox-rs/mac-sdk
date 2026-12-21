@@ -73,7 +73,9 @@ folder) thus:
 When a step fails, `rename` undoes the steps before it. Then it gives
 the error, and both items are where they were. If the program or the Mac
 stops between two steps, both items are still on the disk, and one of
-them can have the free name.
+them can have the free name. The same occurs if a Toolbox call (such as
+`FSpCreate`) of another thread makes an item at the new path between two
+steps; the calls of the C library wait for the `rename`.
 
 - `rename` of a missing file fails with `ENOENT` and changes nothing.
 - `rename` of an item to its own path changes nothing. If only the letter
@@ -132,10 +134,13 @@ Manager. The functions above work the same from any thread:
   or renames anything (a create, `unlink`, `rename`, `mkdir` or `rmdir`
   waits for the listing, and a listing for the changes in progress;
   they take turns), so it gives each item once. `rename` onto an
-  existing file takes more than one step (see [rename](#rename)); in
-  MP mode renames are made one at a time, and an `open` or `stat` that
-  finds no file while a rename was in progress looks again after it, so
-  other threads never find the path missing.
+  existing file takes more than one step (see [rename](#rename)). In
+  MP mode renames are made one at a time. A call that makes an item
+  (`open` with `O_CREAT`, `mkdir`, `mkfifo`) waits until no rename is in
+  progress. An `open`, `stat`, `access`, `unlink`, `rmdir`, `chmod` or
+  `utime` that finds no item while a rename was in progress looks again
+  after it. So other threads never find the path missing.
+  `tests/renamethread.c` checks this.
 - A thread makes its own `AF_INET` socket calls where the Device
   Manager and deferred tasks are MP-safe (Mac OS 9), and its own `poll`
   and `select` when every descriptor is a file or such a socket.

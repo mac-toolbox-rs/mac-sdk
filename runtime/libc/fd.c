@@ -328,9 +328,9 @@ int open(const char *path, int flags, ...) {
     }
   }
   if (flags & O_CREAT) {
-    __mac_cat_change_begin(); /* not inside a listing (mp.h) */
+    __mac_create_begin(); /* not inside a listing or a rename (mp.h) */
     err = new_file(name);
-    __mac_cat_change_end();
+    __mac_create_end();
     if (err == dupFNErr) {
       if (flags & O_EXCL)
         return fail(err);

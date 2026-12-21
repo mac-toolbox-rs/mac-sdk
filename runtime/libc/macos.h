@@ -80,6 +80,9 @@ long __mac_gmt_delta(void);
    Returns noErr or the File Manager's error. */
 OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name);
 
+/* Deletes the file or the empty folder at a Mac path (files.c). */
+OSErr __mac_delete(StringPtr name);
+
 /* PBGetFCBInfo of the open file ref into fcb, with the file's name in
    name. An MFS volume (400K disks) does not return the name, so then the
    file is looked up by its number among the volume's files. Returns noErr

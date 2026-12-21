@@ -1038,8 +1038,8 @@ void __mac_cat_list_end(void) {
 }
 
 /* ---- renames against lookups (mp.h) ----
-   rename over an existing file deletes it and then renames the new one in
-   its place; a thread that looked the name up in between found nothing
+   rename over an existing file puts it aside and then renames the new one
+   to its place; a thread that looked the name up in between found nothing
    (a-files runs S3-atomic2: readers missed the target 4 times in 2300
    opens), and two renames onto one name mixed their steps (ENOENT). So
    renames are made one at a time (repl_lock, a mutex: any thread, the main
@@ -1073,6 +1073,24 @@ int __mac_replace_overlap(unsigned long g) {
     return 0;
   mlock(&repl_lock, NULL, 0); /* the rename is done: look again, none starts meanwhile */
   return 1;
+}
+
+/* A create without this came between two steps of a rename: the old item
+   was already aside and the new one not yet in its place, so the rename
+   failed with EEXIST, and the old item stayed under the name ~renameN (75
+   of 1500 renames beside a thread that opened the path with O_CREAT). */
+void __mac_create_begin(void) {
+  if (!__mac_mp)
+    return;
+  mlock(&repl_lock, NULL, 0);
+  __mac_cat_change_begin();
+}
+
+void __mac_create_end(void) {
+  if (!__mac_mp)
+    return;
+  __mac_cat_change_end();
+  __mac_replace_lock(0); /* repl_gen has not changed: no lookup looks again */
 }
 
 /* The calls the calling task made through its slots (tests). */

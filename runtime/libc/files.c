@@ -22,14 +22,28 @@ static OSErr h_delete(StringPtr name) {
   return FMPB(PBHDeleteSync, &pb);
 }
 
+OSErr __mac_delete(StringPtr name) {
+  unsigned long g = __mac_replace_gen();
+  OSErr err;
+  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
+  err = h_delete(name);
+  __mac_cat_change_end();
+  if (err == fnfErr && __mac_replace_overlap(g)) {
+    /* a rename replaced the item meanwhile (mp.h) */
+    __mac_cat_change_begin();
+    err = h_delete(name);
+    __mac_cat_change_end();
+    __mac_replace_lock(0);
+  }
+  return err;
+}
+
 int unlink(const char *path) {
   Str255 name;
   OSErr err;
   if (__mac_path(path, name) < 0)
     return -1;
-  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
-  err = h_delete(name);
-  __mac_cat_change_end();
+  err = __mac_delete(name);
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
@@ -298,18 +312,19 @@ static OSErr delete_item(struct place *p) {
    In MP mode other threads must not see the moment between, and two
    renames onto one path must not mix their steps (a-files runs S3-atomic2:
    readers found the target missing, and renames failed with ENOENT):
-   renames are made one at a time under the replace lock, and an open or
-   stat that finds no file while a rename was in progress waits for it and
-   looks again (mp.h, __mac_replace_overlap). So the steps here must not use
+   renames are made one at a time under the replace lock, a create waits
+   for the lock (__mac_create_begin), and an open, stat or unlink that finds
+   no file while a rename was in progress waits for it and looks again
+   (mp.h, __mac_replace_overlap). So the steps here must not use
    __mac_cat_info, which would wait for this rename. */
 static int rename_locked(const char *from, const char *to);
 int rename(const char *from, const char *to) {
   int r;
-  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
   __mac_replace_lock(1);
+  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
   r = rename_locked(from, to);
-  __mac_replace_lock(0);
   __mac_cat_change_end();
+  __mac_replace_lock(0);
   return r;
 }
 
@@ -418,6 +433,10 @@ static int rename_locked(const char *from, const char *to) {
   first = src;
   old = dst;
   err = there ? name_aside(&old) : noErr;
+  if (err == fnfErr) { /* another thread has just deleted it */
+    there = 0;
+    err = noErr;
+  }
   if (err != noErr)
     return fail(err);
   err = bring(&src, &dst);

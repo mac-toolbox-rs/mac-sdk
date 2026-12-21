@@ -269,9 +269,9 @@ int mkdir(const char *path, mode_t mode) {
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
-  __mac_cat_change_begin(); /* not inside a listing (mp.h) */
+  __mac_create_begin(); /* not inside a listing or a rename (mp.h) */
   err = __mac_has_hfs() ? FMPB(PBDirCreateSync, &pb) : wrgVolTypeErr;   /* the 64K ROM has no folders */
-  __mac_cat_change_end();
+  __mac_create_end();
   if (err == dupFNErr) {
     errno = EEXIST;
     return -1;
@@ -292,15 +292,7 @@ int rmdir(const char *path) {
   }
   if (__mac_path(path, name) < 0)
     return -1;
-  {
-    HParamBlockRec hp;
-    memset(&hp, 0, sizeof hp);
-    hp.fileParam.ioNamePtr = name;
-    __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
-    __mac_cat_change_begin();
-    err = FMPB(PBHDeleteSync, &hp);
-    __mac_cat_change_end();
-  }
+  err = __mac_delete(name);
   if (err == fBsyErr) {
     errno = ENOTEMPTY;
     return -1;
@@ -315,7 +307,7 @@ int rmdir(const char *path) {
 int utime(const char *path, const struct utimbuf *times) {
   CInfoPBRec pb;
   Str255 name;
-  unsigned long date;
+  unsigned long date, g = __mac_replace_gen();
   OSErr err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
@@ -340,6 +332,11 @@ int utime(const char *path, const struct utimbuf *times) {
   }
   pb.hFileInfo.ioFDirIndex = 0;
   err = __mac_has_hfs() ? FMPB(PBSetCatInfoSync, &pb) : __mac_unimpErr;   /* not in the 64K ROM */
+  if (err == fnfErr && __mac_replace_overlap(g)) {
+    /* a rename replaced the item meanwhile (mp.h) */
+    err = FMPB(PBSetCatInfoSync, &pb);
+    __mac_replace_lock(0);
+  }
   return err == noErr ? 0 : fail(err);
 }
 
@@ -363,6 +360,7 @@ int access(const char *path, int mode) {
 int chmod(const char *path, mode_t mode) {
   CInfoPBRec pb;
   Str255 name;
+  unsigned long g = __mac_replace_gen();
   OSErr err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
@@ -376,6 +374,11 @@ int chmod(const char *path, mode_t mode) {
     hp.fileParam.ioNamePtr = name;
     __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
     err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
+    if (err == fnfErr && __mac_replace_overlap(g)) {
+      /* a rename replaced the file meanwhile (mp.h) */
+      err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
+      __mac_replace_lock(0);
+    }
   }
   return err == noErr ? 0 : fail(err);
 }
