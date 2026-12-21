@@ -97,10 +97,11 @@ that a program puts there itself, as in ELF) is part of its table on
 PowerPC too, ordered among the `__sinit` and `__sterm` functions as
 `codelink.py` orders the same sections: `.init_array.N` by N, an
 unnumbered one at the default priority. Both put a section whose name
-only begins with the table's (picolibc's `.fini_array_onexit`, the one
-word that names its atexit runner) at the end of the destructor table,
-where a GNU linker script puts it, and in the data even when it is
-read-only. The order is the same as lld's `pef-ld` and `code-ld`. Not done
+only begins with the table's (`.fini_array_onexit`, where picolibc had
+the one word that names its atexit runner until December 2026; it is in
+`.fini_array` now) at the end of the destructor table, where a GNU
+linker script puts it. A table section goes in the data even when it is
+read-only, as that word is. The order is the same as lld's `pef-ld` and `code-ld`. Not done
 yet in them: shared libraries (exports), and pattern-compressed PEF
 data.
 
@@ -343,10 +344,12 @@ links both archives before `libmacrt.a`, and starts the program at
   thread whichever thread calls it, the functions given to `atexit`,
   `on_exit` and `__cxa_atexit` (the last registered first; the list,
   of 64 entries, is the C library's own, so it does not depend on the
-  linker), then the destructor table, last entry first, then closes
-  the sockets and the console. A `FILE` that is still open is flushed
-  (picolibc's `stdio-exit-flush`: a constructor puts the flush on that
-  list at start-up, so it runs after the functions `main` registered).
+  linker; C++ static destructors are on it, on both CPUs), then the
+  destructor table, last entry first (the functions with
+  `__attribute__((destructor))`: those without a priority, then from the
+  highest priority number to the lowest), then flushes each `FILE` that
+  is still open (picolibc's `stdio-exit-flush`), then closes the sockets
+  and the console. `tests/exit.c` checks this order.
   A hook that calls `exit` does not stop the hooks not yet run; each
   runs once. In MP mode a task's `exit` is
   made by the main thread at its next wait in the library or in an

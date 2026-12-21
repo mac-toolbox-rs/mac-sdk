@@ -31,14 +31,17 @@ trap 'rm -rf "$work"' EXIT
 for cpu in m68k ppc; do
   case $cpu in
     # picolibc's exit is renamed __picolibc_exit on both CPUs: the Mac layer's
-    # exit (exit.c) runs it on the main thread whichever thread calls exit.
-    m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', '-Dexit=__picolibc_exit', "
+    # exit (exit.c) runs the exit hooks itself, on the main thread whichever
+    # thread calls exit. picolibc's atexit is renamed __picolibc_atexit, which
+    # exit.c has too: picolibc's only call of it registers the flush of the
+    # open FILEs, and exit.c runs that after everything else.
+    m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', '-Dexit=__picolibc_exit', '-Datexit=__picolibc_atexit', "
       mflags="-mcmodel=large"; errno="-Dnewlib-global-errno=true"; route=""; single=true ;;
     # PowerPC: errno is a function (mp.c), one errno per MP task, and the Mac
     # layer's POSIX entry points are routed to the main thread (route.h, route.c).
     # picolibc has its locks there (stdio FILEs, its global lock: libc/lock.c),
     # since the threads may be preemptive; on 68k it is single-threaded.
-    ppc) target=powerpc-apple-macos9; family=powerpc; cpuname=ppc; flags="'-Dexit=__picolibc_exit', "; mflags=""
+    ppc) target=powerpc-apple-macos9; family=powerpc; cpuname=ppc; flags="'-Dexit=__picolibc_exit', '-Datexit=__picolibc_atexit', "; mflags=""
       errno="-Dnewlib-global-errno=false -Derrno-function=__mac_errno_location"
       route="-include $here/libc/route.h"; single="false -Dstdio-locking=true" ;;
   esac

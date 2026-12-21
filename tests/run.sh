@@ -152,6 +152,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+      -o "$APPS/exit-$cpu.bin" -- -Wall -Werror tests/exit.c >/dev/null
+    CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
       tests/console.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
@@ -192,6 +194,16 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "libc on a NuBus PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # What exit runs, in order: tests/exit.c numbers its lines. They are in
+    # the file that the program leaves open and in the console output.
+    for sim in "sim68k.py --os --exit-anywhere" simppc.py; do
+      case $sim in sim68k*) app=exit-68k ;; *) app=exit-ppc ;; esac
+      code=0
+      python3 tools/$sim --files --exit-status "$APPS/$app.bin" >"$APPS/sim.txt" || code=$?
+      got=$(sed -n 's/^\([0-9]\) .*/\1/p' "$APPS/sim.txt" | tr -d '\n')
+      [ "$got" = 1234567812345678 ] && [ $code = 3 ] || {
+        echo "exit ($sim): status $code, order $got"; cat "$APPS/sim.txt"; exit 1; }
+    done
     # rename: as on Mac OS 7.6.1 and later, and where Rename does not change
     # the letter case of a name (--rename-dup). Then once for each change of
     # a name that the test makes, with an I/O error in that one: no file may

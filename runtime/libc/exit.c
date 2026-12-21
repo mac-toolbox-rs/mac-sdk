@@ -60,25 +60,36 @@ void __crt_main(void) {
    thread calls it: hooks may call the Toolbox, which only the main thread
    may. The hooks, in this order:
      1. the functions given to atexit, on_exit and __cxa_atexit, the last
-        registered first (this file keeps that list: see below);
+        registered first (this file keeps that list: see below). The C++
+        static destructors are among them: on both CPUs clang registers
+        them with __cxa_atexit when the object is made;
      2. the destructor table (__fini_array_start to __fini_array_end, last
-        entry first): the static destructors, among them mac-toolbox-rs's
-        processes::at_exit hooks and a Rust program's own.
-   This is picolibc's order (its list runs from the end of the destructor
-   table). picolibc's exit is renamed __picolibc_exit (build-libc.sh), so
-   that this exit comes first; it is no longer called.
+        entry first): the functions with __attribute__((destructor)), those
+        without a priority first and then from the highest priority number
+        to the lowest. mac-toolbox-rs's processes::at_exit hooks and a Rust
+        program's own are here. picolibc's flush of stdout and stderr has
+        the priority 101, so it comes after them;
+     3. the flush of the open FILEs (picolibc's _bufio_exit_flush), so that
+        what any of the hooks wrote gets to its file. ISO C asks for it
+        after the atexit functions. picolibc registers it with atexit from a
+        constructor of libc.a, which would run it before the destructors of
+        the objects that the program's constructors made, and it forgets
+        each FILE that it has flushed: what they wrote after it was lost. So
+        build-libc.sh gives picolibc another name for atexit
+        (__picolibc_atexit, below), and the flush runs last.
+   picolibc's exit is renamed __picolibc_exit (build-libc.sh), so that this
+   exit comes first; it is not called.
 
-   Why the list is here. picolibc keeps its atexit list's runner in a
-   section .fini_array_onexit that a GNU linker script puts at the end of
-   the destructor table. The SDK's linkers placed only the sorted tables
-   (.fini_array and .fini_array.N on 68k; the __sterm functions on
-   PowerPC), so the runner was never called: the atexit functions did not
-   run, on either CPU (peflink.py and codelink.py now place the section,
-   but lld's flavours and older linkers do not). The list here does not
-   depend on the linker, takes registrations from MP tasks under a lock
-   (picolibc is built single-threaded), and lets a hook call exit (below).
-   A program that names picolibc's own _on_exit still gets picolibc's list,
-   which runs where the linker puts it.
+   Why the list is here. picolibc's own list is run by a pointer in the
+   destructor table: in a section .fini_array_onexit until December 2026,
+   and since then in .fini_array, among the functions without a priority.
+   Older versions of the SDK's linkers dropped that pointer, so the atexit
+   functions never ran; the linkers place both kinds now. The list here
+   does not depend on them, takes registrations from MP tasks, runs before
+   the whole table wherever libc.a is on the command line, and lets a hook
+   call exit (below). A program that calls picolibc's own _on_exit still
+   gets picolibc's list as well: it runs in step 2, before the program's
+   own destructors when libc.a comes last on the command line.
 
    - MP mode: an MP task's exit is a request (__mac_blue_call) that the main
      thread runs at its next wait in the library: a lock, a join, a sleep,
@@ -176,6 +187,19 @@ int atexit(void (*fn)(void)) {
   return at_add(fn, 0, AT_PLAIN);
 }
 
+/* picolibc's own atexit calls come here (build-libc.sh). It has one: a
+   constructor gives the flush of the open FILEs, in a program that has
+   FILEs. run_hooks calls it last. */
+static void (*flush_files)(void);
+
+int __picolibc_atexit(void (*fn)(void));
+int __picolibc_atexit(void (*fn)(void)) {
+  if (flush_files)
+    return atexit(fn);
+  flush_files = fn;
+  return 0;
+}
+
 int on_exit(void (*fn)(int, void *), void *arg) {
   return at_add((void (*)(void))fn, arg, AT_ONEXIT);
 }
@@ -220,6 +244,8 @@ static void run_hooks(void) {
       __fini_array_start[n - fini_done]();
     }
   }
+  if (flush_files)
+    flush_files();
 }
 
 /* The main thread's exit. */
