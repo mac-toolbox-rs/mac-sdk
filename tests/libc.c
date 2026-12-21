@@ -279,7 +279,20 @@ int main(int argc, char **argv) {
   check("rename into a folder", rename("b.txt", "sub/c.txt") == 0 && !fopen("b.txt", "r") &&
                                     (f = fopen("sub/c.txt", "r")) != NULL);
   fclose(f);
-  remove("sub/c.txt");
+  /* A rename that fails, or that changes nothing, deletes nothing. */
+  check("rename to itself", rename("sub/c.txt", "sub/c.txt") == 0 &&
+                                (f = fopen("sub/c.txt", "r")) != NULL &&
+                                fgets(buf, sizeof buf, f) && strcmp(buf, "moved\n") == 0);
+  fclose(f);
+  check("rename of a missing file", rename("none.txt", "sub/c.txt") != 0 && errno == ENOENT &&
+                                        rename("sub/none.txt", "sub/c.txt") != 0 &&
+                                        errno == ENOENT && access("sub/c.txt", F_OK) == 0);
+  fclose(fopen("d.txt", "w"));
+  check("rename replaces", rename("sub/c.txt", "d.txt") == 0 && access("sub/c.txt", F_OK) != 0 &&
+                               (f = fopen("d.txt", "r")) != NULL &&
+                               fgets(buf, sizeof buf, f) && strcmp(buf, "moved\n") == 0);
+  fclose(f);
+  remove("d.txt");
   remove("sub/keep.txt");
   {
     struct stat st;

@@ -138,7 +138,8 @@ fi
 # The C library, when PICOLIBC_SRC names a clang-retro/picolibc checkout
 # too: build it, link tests/libc.c for both CPUs, and run the 68k build in
 # tools/sim68k.py with its Memory and File Managers, and the PowerPC one
-# in tools/simppc.py, checking the console output file each leaves, and tests/console.c
+# in tools/simppc.py, checking the console output file each leaves,
+# tests/rename.c the same way, and tests/console.c
 # with the console window, typing into it, tests/thread.c with the
 # simulators' fake Thread Manager, tests/net.c with their fake MacTCP
 # and PPC Toolbox, tests/ot.c (68k) with the fake MacTCP, and tests/gl.c with the PowerPC simulator's fake
@@ -148,6 +149,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
   for cpu in 68k ppc; do
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/libc-$cpu.bin" -- -Wall -Werror tests/libc.c >/dev/null
+    CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+      -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
       tests/console.c >/dev/null
@@ -189,6 +192,30 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "libc on a NuBus PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # rename: as on Mac OS 7.6.1 and later, and where Rename does not change
+    # the letter case of a name (--rename-dup). Then once for each change of
+    # a name that the test makes, with an I/O error in that one: no file may
+    # be lost.
+    for sim in "sim68k.py --os --exit-anywhere" simppc.py; do
+      case $sim in sim68k*) app=rename-68k ;; *) app=rename-ppc ;; esac
+      for opt in "" --rename-dup; do
+        python3 tools/$sim --files $opt "$APPS/$app.bin" >"$APPS/sim.txt" ||
+          { cat "$APPS/sim.txt"; exit 1; }
+        if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt" ||
+          ! grep -q "^0 not renamed" "$APPS/sim.txt"; then
+          echo "rename ($sim $opt):"; cat "$APPS/sim.txt"; exit 1
+        fi
+      done
+    done
+    n=0
+    until [ $n -gt 0 ] && grep -q "none failed" "$APPS/sim.txt"; do
+      n=$((n + 1))
+      python3 tools/simppc.py --files --fail $n --input "fault\n" \
+        "$APPS/rename-ppc.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+      if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
+        echo "rename, error $n:"; cat "$APPS/sim.txt"; exit 1
+      fi
+    done
     # The threads, over the simulators' fake Thread Manager.
     for c in 68000 68020; do
       python3 tools/sim68k.py --cpu $c --os --files --exit-anywhere \

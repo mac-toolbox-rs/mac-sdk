@@ -105,6 +105,19 @@ static void check_files(void) {
                      chmod("old.txt", 0644) == 0 && access("old.txt", W_OK) == 0);
   check("stat of a missing file", stat("none.txt", &st) != 0 && errno == ENOENT);
   check("rename", rename("old.txt", "new.txt") == 0 && access("new.txt", F_OK) == 0);
+  {
+    /* Onto a file; from a missing file; to itself. */
+    FILE *f = fopen("old.txt", "w");
+    fputs("other", f);
+    fclose(f);
+    check("rename onto a file", rename("new.txt", "old.txt") == 0 && access("new.txt", F_OK) != 0 &&
+                                    stat("old.txt", &st) == 0 && st.st_size == 10);
+    check("rename of a missing file", rename("none.txt", "old.txt") != 0 && errno == ENOENT &&
+                                          access("old.txt", F_OK) == 0);
+    check("rename to itself", rename("old.txt", "old.txt") == 0 && access("old.txt", F_OK) == 0);
+    check("rename, letter case", rename("old.txt", "Old.txt") == 0 && access("Old.txt", F_OK) == 0);
+    check("rename back", rename("old.txt", "new.txt") == 0 && access("new.txt", F_OK) == 0);
+  }
   check("stat of the folder", hfs_call(hfs, stat(".", &st) == 0));
   check("getcwd", hfs_call(hfs, getcwd(buf, sizeof buf) != NULL));
   d = opendir(".");

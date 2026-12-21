@@ -22,17 +22,6 @@ static OSErr h_delete(StringPtr name) {
   return FMPB(PBHDeleteSync, &pb);
 }
 
-static OSErr h_rename(StringPtr from, StringPtr to) {
-  HParamBlockRec pb;
-  if (!__mac_has_hfs())
-    return Rename(from, 0, to);
-  memset(&pb, 0, sizeof pb);
-  pb.ioParam.ioNamePtr = from;
-  pb.ioParam.ioMisc = (Ptr)to;
-  __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
-  return FMPB2(PBHRenameSync, &pb);
-}
-
 int unlink(const char *path) {
   Str255 name;
   OSErr err;
@@ -107,44 +96,212 @@ static int names_volume(const unsigned char *path) {
   return 0;
 }
 
-/* Moves path into the folder dir (same volume only). A path that names its
-   volume is moved on that volume: with the current folder's vRefNum the
-   File Manager took dir as a folder of the current folder's volume and
-   failed (-127 when the current folder was on another volume; a-e2e
-   rename_x, T-rnx). */
-static OSErr move(unsigned char *path, long dir) {
-  CMovePBRec pb;
+/* The real vRefNum of the current folder's volume. Outside MP mode the File
+   Manager knows it by the number 0. */
+static OSErr current_volume(short *vref) {
+  WDPBRec pb;
+  long dir;
+  OSErr err;
+  __mac_cwd(vref, &dir);
+  if (*vref)
+    return noErr;
   memset(&pb, 0, sizeof pb);
-  pb.ioNamePtr = path;
-  if (names_volume(path)) {
-    OSErr err = volume_of(path, &pb.ioVRefNum);
-    if (err != noErr)
-      return err;
-    pb.ioDirID = 0;
-  } else {
-    __mac_cwd(&pb.ioVRefNum, &pb.ioDirID);
-  }
-  pb.ioNewName = NULL;
-  pb.ioNewDirID = dir;
-  return FMPB2(PBCatMoveSync, &pb);
+  err = PBHGetVolSync(&pb);
+  *vref = pb.ioWDVRefNum;
+  return err;
 }
 
 static int fail(OSErr err) {
-  errno = err == badMovErr ? EXDEV : __mac_errno(err);
+  errno = __mac_errno(err);
   return -1;
+}
+
+/* ---- rename ---- */
+
+/* Where an item is: a folder (a volume and a directory ID) and a name in
+   it. The name may start with a path from that folder, keep bytes long, so
+   that a rename in one folder needs no folder ID (the 64K ROM and MFS
+   disks have none). */
+struct place {
+  short vref;
+  long dir;
+  unsigned keep;
+  Str255 name;
+};
+
+/* What is at a place: a file's number or a folder's ID, and how many items
+   the folder has. */
+struct item {
+  long id;
+  int folder;
+  unsigned items;
+};
+
+static unsigned leaf_len(const struct place *p) {
+  return p->name[0] - p->keep;
+}
+
+static int same_leaf(const struct place *a, const struct place *b) {
+  return leaf_len(a) == leaf_len(b) && memcmp(a->name + 1 + a->keep, b->name + 1 + b->keep, leaf_len(a)) == 0;
+}
+
+/* Changes a place that has a whole path as its name to the path's folder
+   and the item's own name. */
+static OSErr find_folder(struct place *p) {
+  unsigned n = leaf_len(p);
+  OSErr err = folder_id(p->name, p->keep, &p->dir);
+  if (err == noErr)
+    err = names_volume(p->name) ? volume_of(p->name, &p->vref) : current_volume(&p->vref);
+  memmove(p->name + 1, p->name + 1 + p->keep, n);
+  p->name[0] = (unsigned char)n;
+  p->keep = 0;
+  return err;
+}
+
+static OSErr look(struct place *p, struct item *it) {
+  CInfoPBRec pb;
+  OSErr err;
+  memset(&pb, 0, sizeof pb);
+  pb.hFileInfo.ioNamePtr = p->name;
+  pb.hFileInfo.ioVRefNum = p->vref;
+  if (__mac_has_hfs()) {
+    pb.hFileInfo.ioDirID = p->dir;
+    err = FMPB(PBGetCatInfoSync, &pb);
+  } else {
+    err = FMSYNC(PBGetFInfoSync((ParmBlkPtr)&pb)); /* the same fields, for a file */
+  }
+  it->folder = (pb.hFileInfo.ioFlAttrib & 0x10) != 0;
+  it->id = it->folder ? pb.dirInfo.ioDrDirID : pb.hFileInfo.ioDirID;
+  it->items = it->folder ? pb.dirInfo.ioDrNmFls : 0;
+  return err;
+}
+
+/* Gives the item at p the name of n bytes at leaf, in its folder. p is
+   then the item's new place. */
+static OSErr name_item(struct place *p, const unsigned char *leaf, unsigned n) {
+  HParamBlockRec pb;
+  Str255 to;
+  OSErr err;
+  if (p->keep + n > 255)
+    return bdNamErr;
+  memcpy(to, p->name, p->keep + 1);
+  memcpy(to + 1 + p->keep, leaf, n);
+  to[0] = (unsigned char)(p->keep + n);
+  if (__mac_has_hfs()) {
+    memset(&pb, 0, sizeof pb);
+    pb.ioParam.ioNamePtr = p->name;
+    pb.ioParam.ioMisc = (Ptr)to;
+    pb.fileParam.ioVRefNum = p->vref;
+    pb.fileParam.ioDirID = p->dir;
+    err = FMPB2(PBHRenameSync, &pb);
+  } else {
+    err = Rename(p->name, 0, to);
+  }
+  if (err == noErr)
+    memcpy(p->name, to, (size_t)to[0] + 1);
+  return err;
+}
+
+static OSErr name_as(struct place *p, const struct place *like) {
+  return name_item(p, like->name + 1 + like->keep, leaf_len(like));
+}
+
+/* Gives the item at p a name that no other item in its folder has:
+   "~rename0", "~rename1", ... (one rename runs at a time, so next needs no
+   lock). */
+static OSErr name_aside(struct place *p) {
+  static const char base[] = "~rename";
+  enum { base_len = sizeof base - 1 };
+  static unsigned next;
+  unsigned tries;
+  OSErr err = dupFNErr;
+  for (tries = 0; err == dupFNErr && tries < 1000; tries++) {
+    unsigned char leaf[12];
+    unsigned v = next++ % 10000, n = base_len, i;
+    memcpy(leaf, base, base_len);
+    for (i = v; i >= 10; i /= 10)
+      n++;
+    for (i = n; i >= base_len; i--) {
+      leaf[i] = (unsigned char)('0' + v % 10);
+      v /= 10;
+    }
+    err = name_item(p, leaf, n + 1);
+  }
+  return err;
+}
+
+/* Moves the item at p into the folder dir of its volume. */
+static OSErr move(struct place *p, long dir) {
+  CMovePBRec pb;
+  OSErr err;
+  memset(&pb, 0, sizeof pb);
+  pb.ioNamePtr = p->name;
+  pb.ioVRefNum = p->vref;
+  pb.ioDirID = p->dir;
+  pb.ioNewName = NULL;
+  pb.ioNewDirID = dir;
+  err = FMPB2(PBCatMoveSync, &pb);
+  if (err == noErr)
+    p->dir = dir;
+  return err;
+}
+
+/* Brings the item at p to the place to, where nothing is. p is always where
+   the item is: after an error the item can be under another name or in the
+   other folder, and the same call with its first place brings it back. */
+static OSErr bring(struct place *p, const struct place *to) {
+  OSErr err = noErr;
+  unsigned tries;
+  if (p->dir == to->dir)
+    return same_leaf(p, to) ? noErr : name_as(p, to);
+  /* CatMove keeps the name. The item gets its new name in the folder where
+     it is, or a free one when another item there has that name. */
+  if (!same_leaf(p, to))
+    err = name_as(p, to);
+  for (tries = 0; tries < 100; tries++) {
+    if (err == noErr)
+      err = move(p, to->dir);
+    if (err != dupFNErr)
+      break;
+    err = name_aside(p);
+  }
+  if (err == noErr && !same_leaf(p, to))
+    err = name_as(p, to);
+  return err;
+}
+
+static OSErr delete_item(struct place *p) {
+  HParamBlockRec pb;
+  if (!__mac_has_hfs())
+    return FSDelete(p->name, 0);
+  memset(&pb, 0, sizeof pb);
+  pb.fileParam.ioNamePtr = p->name;
+  pb.fileParam.ioVRefNum = p->vref;
+  pb.fileParam.ioDirID = p->dir;
+  return FMPB(PBHDeleteSync, &pb);
 }
 
 /* Within a folder this is the File Manager's Rename. Into another folder
    it is Rename and CatMove (HFS volumes; EXDEV across volumes). As in
-   POSIX, a file already at the new path is replaced: deleted, then the
-   file renamed in its place. In MP mode other threads must not see the
-   moment between, and two renames onto one path must not mix their steps
-   (a-files runs S3-atomic2: readers found the target missing, and renames
-   failed with ENOENT): renames are made one at a time under the replace
-   lock, and an open or stat that finds no file while a rename was in
-   progress waits for it and looks again (mp.h, __mac_replace_overlap).
-   Mac OS has no call that replaces a file in one step (PBExchangeFiles
-   swaps the contents of two files that both stay). */
+   POSIX, an item already at the new path is replaced (a file by a file, an
+   empty folder by a folder).
+
+   Mac OS has no call that replaces an item in one step (PBExchangeFiles
+   swaps the contents of two files that both stay). So the old item at the
+   new path first gets a free name in its folder ("~rename0"), then the
+   renamed item takes its place, and only then the old item is deleted.
+   When a step fails, the steps before it are undone, and both items are
+   again where they were. If that fails too, or the program or the Mac
+   stops between two steps, both items are still on the disk, one of them
+   perhaps under the free name.
+
+   In MP mode other threads must not see the moment between, and two
+   renames onto one path must not mix their steps (a-files runs S3-atomic2:
+   readers found the target missing, and renames failed with ENOENT):
+   renames are made one at a time under the replace lock, and an open or
+   stat that finds no file while a rename was in progress waits for it and
+   looks again (mp.h, __mac_replace_overlap). So the steps here must not use
+   __mac_cat_info, which would wait for this rename. */
 static int rename_locked(const char *from, const char *to);
 int rename(const char *from, const char *to) {
   int r;
@@ -156,69 +313,124 @@ int rename(const char *from, const char *to) {
   return r;
 }
 
-static int rename_locked(const char *from, const char *to) {
-  Str255 a, b, mid;
-  OSErr err;
-  long dir;
-  unsigned i, sa = 0, sb = 0, same;
-  if (__mac_path(from, a) < 0 || __mac_path(to, b) < 0)
+/* The place that a POSIX path names, by its Mac path from the current
+   folder. Gives -1 with errno set when it names no item in a folder: an
+   empty path, a volume, or a path that ends in "..". */
+static int place_of(const char *path, struct place *p) {
+  unsigned i;
+  if (__mac_path(path, p->name) < 0)
     return -1;
-  for (i = 1; i <= a[0]; i++)
-    if (a[i] == ':')
-      sa = i;
-  for (i = 1; i <= b[0]; i++)
-    if (b[i] == ':')
-      sb = i;
-  same = sa == sb;
-  for (i = 1; same && i <= sa; i++)
-    same = a[i] == b[i];
-  if (same) {
-    err = h_rename(a, b);
-    if (err == dupFNErr) {
-      err = h_delete(b);
-      if (err == noErr)
-        err = h_rename(a, b);
-    }
-    return err == noErr ? 0 : fail(err);
+  if (p->name[0] == 0) {
+    errno = ENOENT;
+    return -1;
   }
-  err = folder_id(b, sb, &dir);
+  p->keep = 0;
+  for (i = 1; i <= p->name[0]; i++)
+    if (p->name[i] == ':')
+      p->keep = i;
+  if (p->keep == p->name[0]) {
+    errno = EINVAL;
+    return -1;
+  }
+  __mac_cwd(&p->vref, &p->dir);
+  return 0;
+}
+
+/* Renames the item at p to the place to in the same folder, where an item
+   with the same number is. That is probably the item itself, and the names
+   differ in letter case. Rename then changes the case, or gives dupFNErr.
+   But a volume of another file system may give two files one number: so
+   after dupFNErr the item gets a free name, and an item that is still at
+   the new place is another one. Then *two is 1 and nothing has changed. */
+static OSErr change_case(struct place *p, struct place *to, int *two) {
+  struct place first = *p;
+  struct item it;
+  OSErr err = name_as(p, to);
+  *two = 0;
+  if (err != dupFNErr)
+    return err;
+  err = name_aside(p);
   if (err != noErr)
-    return fail(err);
-  if (sb && (names_volume(a) || names_volume(b))) {
-    short va, vb;
-    unsigned char folder[257];
-    memcpy(folder + 1, b + 1, sb);
-    folder[0] = (unsigned char)sb;
-    if (volume_of(a, &va) == noErr && volume_of(folder, &vb) == noErr && va != vb) {
-      errno = EXDEV;
-      return -1;
-    }
+    return err;
+  err = look(to, &it);
+  if (err == noErr) {
+    *two = 1;
+    return name_as(p, &first);
   }
-  err = h_delete(b);
-  if (err != noErr && err != fnfErr)
-    return fail(err);
-  /* Give the file its new name in its old folder, then move it. */
-  if (sa + b[0] - sb > 255) {
-    errno = ENAMETOOLONG;
+  if (err == fnfErr)
+    err = name_as(p, to);
+  if (err != noErr)
+    name_as(p, &first);
+  return err;
+}
+
+static int rename_locked(const char *from, const char *to) {
+  struct place src, dst, first, old;
+  struct item si, di;
+  OSErr err;
+  int there;
+  if (place_of(from, &src) < 0 || place_of(to, &dst) < 0)
     return -1;
-  }
-  for (i = 1; i <= sa; i++)
-    mid[i] = a[i];
-  for (i = sb + 1; i <= b[0]; i++)
-    mid[sa + i - sb] = b[i];
-  mid[0] = (unsigned char)(sa + b[0] - sb);
-  same = a[0] - sa == b[0] - sb;
-  for (i = 1; same && i <= a[0] - sa; i++)
-    same = a[sa + i] == b[sb + i];
-  if (!same) {
-    err = h_rename(a, mid);
+  if (src.keep == dst.keep && memcmp(src.name + 1, dst.name + 1, src.keep) == 0) {
+    /* In one folder. Rename gives dupFNErr when an item has the new name.
+       It changes nothing then. */
+    err = name_as(&src, &dst);
+    if (err != dupFNErr)
+      return err == noErr ? 0 : fail(err);
+  } else {
+    err = find_folder(&src);
+    if (err == noErr)
+      err = find_folder(&dst);
     if (err != noErr)
       return fail(err);
   }
-  err = move(mid, dir);
+  err = look(&src, &si);
+  if (err != noErr)
+    return fail(err);
+  if (src.vref != dst.vref) {
+    errno = EXDEV;
+    return -1;
+  }
+  err = look(&dst, &di);
+  if (err != noErr && err != fnfErr)
+    return fail(err);
+  there = err == noErr;
+  if (there && src.dir == dst.dir) {
+    if (same_leaf(&src, &dst))
+      return 0; /* one item, one name: nothing to do */
+    if (si.folder == di.folder && si.id == di.id) {
+      int two;
+      err = change_case(&src, &dst, &two);
+      if (err != noErr)
+        return fail(err);
+      if (!two)
+        return 0;
+    }
+  }
+  if (there && di.folder != si.folder) {
+    errno = di.folder ? EISDIR : ENOTDIR;
+    return -1;
+  }
+  if (there && di.items) {
+    errno = ENOTEMPTY;
+    return -1;
+  }
+  first = src;
+  old = dst;
+  err = there ? name_aside(&old) : noErr;
+  if (err != noErr)
+    return fail(err);
+  err = bring(&src, &dst);
+  if (err == noErr && there)
+    err = delete_item(&old);
   if (err != noErr) {
-    if (!same)
-      h_rename(mid, a);
+    bring(&src, &first);
+    if (there)
+      name_as(&old, &dst);
+    if (err == badMovErr) { /* a folder into a folder inside it */
+      errno = EINVAL;
+      return -1;
+    }
     return fail(err);
   }
   return 0;

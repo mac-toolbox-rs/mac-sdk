@@ -59,6 +59,33 @@ have the function. A program can find the failure and continue.
 `cfmakeraw` and the `cfget*speed` and `cfset*speed` functions change
 only the `struct termios`.
 
+## rename
+
+Mac OS has no call that puts a file in the place of another one in one
+step. `rename` onto an existing file (or of a folder onto an empty
+folder) thus:
+
+1. gives the old item at the new path a free name in its folder
+   (`~rename0`, `~rename1`, ...);
+2. renames the item, and moves it if the folders are not the same;
+3. deletes the old item.
+
+When a step fails, `rename` undoes the steps before it. Then it gives
+the error, and both items are where they were. If the program or the Mac
+stops between two steps, both items are still on the disk, and one of
+them can have the free name.
+
+- `rename` of a missing file fails with `ENOENT` and changes nothing.
+- `rename` of an item to its own path changes nothing. If only the letter
+  case of the name is not the same, the name gets the new letter case.
+- An open file cannot be replaced (`EBUSY`), nor a locked one (`EACCES`).
+- `rename` to another volume fails with `EXDEV`.
+- A file onto a folder gives `EISDIR`, a folder onto a file `ENOTDIR`, a
+  folder onto a folder with items `ENOTEMPTY`, and a folder into itself
+  `EINVAL`.
+
+`tests/rename.c` checks this, also with an error at each step.
+
 ## Folder descriptors
 
 `open` of a folder gives a folder descriptor. The descriptor keeps the
@@ -105,7 +132,7 @@ Manager. The functions above work the same from any thread:
   or renames anything (a create, `unlink`, `rename`, `mkdir` or `rmdir`
   waits for the listing, and a listing for the changes in progress;
   they take turns), so it gives each item once. `rename` onto an
-  existing file deletes it and then renames the file in its place; in
+  existing file takes more than one step (see [rename](#rename)); in
   MP mode renames are made one at a time, and an `open` or `stat` that
   finds no file while a rename was in progress looks again after it, so
   other threads never find the path missing.
