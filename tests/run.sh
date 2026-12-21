@@ -207,7 +207,7 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
       code=0
       python3 tools/$sim --files --exit-status "$APPS/$app.bin" >"$APPS/sim.txt" || code=$?
       got=$(sed -n 's/^\([0-9]\) .*/\1/p' "$APPS/sim.txt" | tr -d '\n')
-      [ "$got" = 1234567812345678 ] && [ $code = 3 ] || {
+      [ "$got" = 012345678012345678 ] && [ $code = 3 ] || {
         echo "exit ($sim): status $code, order $got"; cat "$APPS/sim.txt"; exit 1; }
     done
     # rename: as on Mac OS 7.6.1 and later, and where Rename does not change

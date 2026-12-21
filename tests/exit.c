@@ -3,7 +3,8 @@
  * registers C++ static destructors), the last registered first; the
  * functions with __attribute__((destructor)), those without a priority
  * before the others and a high priority number before a low one; then the
- * flush of the files that are still open. tests/run.sh compares the lines
+ * flush of the files that are still open, also of one that fflush(NULL)
+ * flushed before. tests/run.sh compares the lines
  * in "exit.out" with the order below, and those in the console output.
  *
  * Copyright (C) clang-retro contributors.
@@ -48,5 +49,8 @@ int main(void) {
   on_exit(with_status, &out);
   atexit(plain);
   atexit(first);
+  /* After this the file must still be flushed at exit. */
+  line("0 main");
+  fflush(NULL);
   return 3;
 }
