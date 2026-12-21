@@ -2,7 +2,8 @@
  * the Thread Manager: create and join, results, detached threads,
  * mutexes (normal, recursive, trylock), a condition variable between a
  * producer and a consumer, keys with destructors, pthread_once,
- * pthread_exit, sched_yield, usleep and _Thread_local variables.
+ * pthread_exit, sched_yield, usleep, _Thread_local variables and malloc
+ * in a thread.
  * tests/run.sh runs it in tools/sim68k.py --os and tools/simppc.py, which
  * fake the Thread Manager, and checks the console output: one "ok" line
  * per check, then "all ok".
@@ -14,6 +15,7 @@
 #include <stdint.h>
 #include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -134,10 +136,47 @@ static void *detached(void *arg) {
   return NULL;
 }
 
+/* Allocates 256 KB in blocks of 8 KB, and gives the number of blocks. */
+static void *allocate(void *arg) {
+  void *block[32];
+  intptr_t i, n = 0;
+  (void)arg;
+  for (i = 0; i < 32; i++)
+    n += (block[i] = malloc(8192)) != NULL;
+  for (i = 0; i < 32; i++)
+    free(block[i]);
+  return (void *)n;
+}
+
+/* More keys than fit in the first tables, set in two threads. */
+#define KEYS 100
+static pthread_key_t many[KEYS];
+static int many_destroyed;
+
+/* The destructor of the "many" keys: counts its calls. */
+static void destroy_many(void *v) {
+  (void)v;
+  many_destroyed++;
+}
+
+/* Sets a value for each second key, highest first, yields, and gives the
+   number of keys whose value is right. */
+static void *use_many(void *arg) {
+  char *base = arg;
+  intptr_t i, right = 0;
+  for (i = KEYS - 1; i >= 0; i -= 2)
+    pthread_setspecific(many[i], base + i);
+  sched_yield();
+  for (i = 0; i < KEYS; i++)
+    right += pthread_getspecific(many[i]) == (i % 2 ? base + i : NULL);
+  return (void *)right;
+}
+
 int main(void) {
   pthread_t t[3];
   void *res[3];
   static const char names[] = "abc";
+  static char bases[2][KEYS];
   int i, ok, one = 1, two = 2;
   pthread_mutex_t rec;
   pthread_mutexattr_t ma;
@@ -181,11 +220,31 @@ int main(void) {
                                pthread_getspecific(key) == &one);
   check("destructor", destroyed == 3);
 
+  ok = 1;
+  for (i = 0; i < KEYS; i++)
+    ok &= pthread_key_create(&many[i], destroy_many) == 0;
+  pthread_create(&t[0], NULL, use_many, bases[0]);
+  pthread_create(&t[1], NULL, use_many, bases[1]);
+  pthread_join(t[0], &res[0]);
+  pthread_join(t[1], &res[1]);
+  check("many keys", ok && res[0] == (void *)KEYS && res[1] == (void *)KEYS &&
+                         many_destroyed == KEYS);
+  for (i = 0; i < KEYS; i++)
+    ok &= pthread_key_delete(many[i]) == 0;
+  check("key delete", ok && pthread_key_delete(many[0]) == EINVAL &&
+                          pthread_setspecific(many[0], &one) == EINVAL &&
+                          pthread_getspecific(key) == &one);
+
   pthread_create(&t[0], NULL, local, (void *)10);
   pthread_create(&t[1], NULL, local, (void *)20);
   pthread_join(t[0], &res[0]);
   pthread_join(t[1], &res[1]);
   check("thread_local", res[0] == (void *)15 && res[1] == (void *)25 && own == 5);
+
+  /* The heap must grow while a thread runs. */
+  pthread_create(&t[0], NULL, allocate, NULL);
+  pthread_join(t[0], &res[0]);
+  check("malloc in a thread", res[0] == (void *)32);
 
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);

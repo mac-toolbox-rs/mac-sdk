@@ -18,12 +18,14 @@ at the program's next trap, which first runs its completion routine as
 an interrupt would.
 
     python3 sim68k.py Hello68.bin [--clicks N] [--cpu 68020] [--system6]
-        [--os] [--files] [--exit-anywhere]
+        [--rom64k] [--os] [--files] [--exit-anywhere]
 
 It runs as a 68000 unless --cpu says otherwise. --system6 makes
-_FlushCodeCache and _Microseconds unimplemented, as on System 6 on a Mac
-Plus or SE. Otherwise _Microseconds gives a clock that moves forward
-50 microseconds at each call.
+_FlushCodeCache, _Microseconds and _Gestalt unimplemented, as on System
+6.0 to 6.0.3 on a Mac Plus or SE. --rom64k is a Mac 512K: also without
+the Operating System traps from 0xA050 up, such as the HFS calls, which
+are not in its ROM. Otherwise _Microseconds gives a clock that moves
+forward 50 microseconds at each call.
 
 Needs the "unicorn" Python package.
 """
@@ -94,6 +96,7 @@ TRAPS = {
     0xA884: ("DrawString", 4, 0), 0xA974: ("Button", 0, 2),
     0xA9F4: ("ExitToShell", 0, 0), 0xA032: ("FlushEvents", None, 0),
     0xA0BD: ("FlushCodeCache", None, 0),
+    0xA146: ("GetTrapAddress", None, 0),
     0xA746: ("GetToolTrapAddress", None, 0),
     0xA346: ("GetOSTrapAddress", None, 0),
     # What the C library's console window uses.
@@ -145,28 +148,49 @@ HEAP_AT, HEAP_END = 0x200000, 0x3E0000
 # Open, Close, Read, Write, GetVolInfo, Create, Delete, Rename, GetFileInfo,
 # SetFileInfo, GetEOF, SetEOF, FlushVol, GetFPos, SetFPos.
 FILE_TRAPS = {0xA000, 0xA001, 0xA002, 0xA003, 0xA007, 0xA008, 0xA009, 0xA00A, 0xA00B,
-              0xA00C, 0xA00D, 0xA011, 0xA012, 0xA013, 0xA015, 0xA018,
+              0xA00C, 0xA00D, 0xA011, 0xA012, 0xA013, 0xA014, 0xA015, 0xA018,
               0xA041, 0xA042, 0xA044, 0xA045}
 
 
 class FakeThreads:
     """The Thread Manager's cooperative threads. A thread that does not run
     is a saved set of registers. save() gives the registers of the CPU, and
-    load() puts a set back. The application is thread 1."""
+    load() puts a set back. The application is thread 2: 0 and 1 are
+    kNoThreadID and kCurrentThreadID."""
 
     def __init__(self, save, load):
         self.save, self.load = save, load
-        self.cur = 1
+        self.cur = 2
         self.ready = {}         # thread ID -> registers, of threads not running
-        self.next_id = 2
+        self.stopped = {}       # the same, of stopped threads
+        self.stacks = {}        # thread ID -> the lowest address of its stack
+        self.next_id = 3
 
-    def new(self, regs):
-        """Adds a ready thread that starts with the registers regs, and
-        gives its ID."""
+    def new(self, regs, stack=0):
+        """Adds a ready thread that starts with the registers regs and has
+        its stack from the address stack up, and gives its ID."""
         i = self.next_id
         self.next_id += 1
         self.ready[i] = regs
+        self.stacks[i] = stack
         return i
+
+    def set_state(self, i, stop, want=0):
+        """SetThreadState: makes thread i ready (1: the running one) or
+        stops it; want is the thread that runs next when the running one
+        stops. Gives the result code."""
+        if i in (1, self.cur):
+            if stop:
+                if not self.ready:
+                    return -619                 # threadProtocolErr
+                self.switch(want)
+                self.stopped[self.last] = self.ready.pop(self.last)
+            return 0
+        a, b = (self.ready, self.stopped) if stop else \
+            (self.stopped, self.ready)
+        if i in a:
+            b[i] = a.pop(i)
+        return 0 if i in b else -618            # threadNotFoundErr
 
     def pick(self, want=0):
         """Gives the ID of the next thread to run: want if it is ready,
@@ -182,6 +206,7 @@ class FakeThreads:
         if not self.ready:
             return
         nxt = self.pick(want)
+        self.last = self.cur
         self.ready[self.cur] = self.save()
         self.cur = nxt
         self.load(self.ready.pop(nxt))
@@ -200,7 +225,8 @@ class FakeThreads:
     def dispose(self, i):
         """Deletes a thread that does not run. Gives False if there is no
         such thread."""
-        return self.ready.pop(i, None) is not None
+        return (self.ready.pop(i, None) or
+                self.stopped.pop(i, None)) is not None
 
 
 class FakeScreen:
@@ -708,9 +734,19 @@ class FakeOS:
         self.blocks = {}        # address -> size
         self.top = HEAP_AT
         self.heap_end = HEAP_END
+        self.zone_end = 0       # how far the heap grew (see room)
+        self.threads = None     # FakeThreads
         self.wakeup = (bytes(4), 0)  # wakeup time, enabled
         self.sound = []         # asynchronous Sound Driver writes, oldest first
         self.dirs = {"": 2}     # folder name -> directory ID
+
+    def start(self, a, stack_top):
+        """Sets the options of the command line and the low memory that a
+        program finds."""
+        self.fail, self.rename_dup = a.fail, a.rename_dup
+        self.w32(0x908, stack_top)              # CurStackBase
+        self.w32(0x130, self.heap_end)          # ApplLimit
+        self.w32(0x114, self.top + 0x4000)      # HeapEnd
 
     # The registers the calls use: A0 and D0 here; tools/simppc.py, which
     # calls these for InterfaceLib's functions, keeps its own.
@@ -741,26 +777,44 @@ class FakeOS:
     def r32(self, a):
         return struct.unpack(">I", self.rd(a, 4))[0]
 
-    def name(self, ptr):
-        """Gives the file name at ptr (a Pascal string) relative to the
-        volume's root: without a leading ":" (a partial path), or without
-        "Sim:" (a full path on the only volume, "Sim")."""
+    def name(self, ptr, folder=""):
+        """Gives the item that the Pascal string at ptr names, as its path
+        from the root of the only volume, "Sim". A name without ":" or
+        with a leading ":" starts at folder, and each more ":" goes to the
+        parent folder. The names of items that exist keep their letter
+        case, because the File Manager does not tell "a" from "A"."""
         n = self.rd(ptr, 1)[0]
         name = self.rd(ptr + 1, n).decode("mac_roman")
         vol, colon, rest = name.partition(":")
         if colon and vol.lower() == "sim":
-            return rest
-        return name.lstrip(":")
+            folder = ""
+        elif colon and vol:
+            return name                         # no such volume
+        else:
+            rest = rest if colon else name
+        parts = rest.split(":")
+        if parts[-1] == "":
+            parts.pop()                         # "a:" is the folder a
+        at = folder
+        for part in parts:
+            if part == "":
+                at = self.folder_of(at)
+                continue
+            new = at + ":" + part if at else part
+            at = next((k for k in self.children(at)
+                       if k.lower() == new.lower()), new)
+        return at
 
     # Temporary memory (TempNewHandle): a region of its own, outside the
     # heap, as the Process Manager's free memory is outside the
     # partition. map_temp maps it.
-    TEMP_SIZE = 8 << 20
+    TEMP_SIZE = 16 << 20
 
     def map_temp(self, at):
         """Map the temporary memory region at address at."""
         self.uc.mem_map(at, self.TEMP_SIZE)
         self.temp_top, self.temp_end = at, at + self.TEMP_SIZE
+        self.temp_at, self.temps = at, {}       # handle -> end of its block
 
     def temp_new_handle(self, size):
         """TempNewHandle: give a handle to size bytes of temporary memory,
@@ -776,13 +830,24 @@ class FakeOS:
         self.temp_top += size
         self.uc.mem_write(p, bytes(size))
         self.w32(h, p)
+        self.temps[h] = self.temp_top
         return h, 0
+
+    def room(self, size):
+        """Tells if the heap has size more bytes. As on a Mac, the heap
+        grows as far as heap_end, but not while a thread other than the
+        main one runs. MaxApplZone makes it grow all at once."""
+        if not self.threads or self.threads.cur == 2:
+            self.zone_end = max(self.zone_end,
+                                min(self.heap_end, self.top + size + 0x1000))
+            self.w32(0x114, self.zone_end)      # HeapEnd
+        return self.top + size <= min(self.zone_end, self.heap_end)
 
     def alloc(self, size):
         """Takes size bytes from the heap, as NewPtr does, for a thread's
         stack. Gives the address, or 0 when the heap is full."""
         size = (size + 3) & ~3
-        if self.top + size > self.heap_end:
+        if not self.room(size):
             return 0
         p = self.top
         self.top += size
@@ -798,7 +863,7 @@ class FakeOS:
         err = 0
         if op == 0xA11E:                        # NewPtr
             size = (d0 + 3) & ~3
-            if self.top + size > self.heap_end:
+            if not self.room(size):
                 self.set_a0(0)
                 err = -108
             else:
@@ -817,8 +882,13 @@ class FakeOS:
                 uc.mem_write(p, bytes(d0))
                 uc.mem_write(h, struct.pack(">I", p))
                 self.set_a0(h)
-        elif op in (0xA023, 0xA029, 0xA02A):    # DisposeHandle, HLock, HUnlock
+        elif op in (0xA029, 0xA02A):            # HLock, HUnlock
             pass
+        elif op == 0xA023:                      # DisposeHandle
+            # The temporary memory after the last block is free again.
+            if a0 in self.temps:
+                del self.temps[a0]
+                self.temp_top = max(self.temps.values(), default=self.temp_at)
         elif op == 0xA01F:                      # DisposePtr
             if self.blocks.pop(a0, None) is None:
                 err = -111
@@ -832,6 +902,22 @@ class FakeOS:
                 self.blocks[a0] = d0
             else:
                 err = -108                      # cannot grow in place
+        elif op == 0xA063:                      # MaxApplZone
+            self.zone_end = self.heap_end
+            self.w32(0x114, self.zone_end)      # HeapEnd
+        elif word == 0xA02D:                    # SetApplLimit
+            self.heap_end = a0
+            self.w32(0x130, a0)                 # ApplLimit
+        elif word == 0xA036:                    # MoreMasters
+            pass
+        elif word == 0xA064:                    # MoveHHi
+            pass
+        elif word in (0xA061, 0xA01C):          # MaxBlock, FreeMem
+            self.set_d0(self.heap_end - self.top)
+            return True
+        elif word == 0xA025:                    # GetHandleSize
+            self.set_d0(self.blocks.get(self.r32(a0), -111))
+            return True
         elif op == 0xA021:                      # GetPtrSize
             if a0 in self.blocks:
                 self.set_d0(self.blocks[a0])
@@ -959,11 +1045,10 @@ class FakeOS:
             # The item a call names: its name, relative to the folder whose
             # ID is at dir_off (0: the current folder).
             ptr = self.r32(pb + 18)
-            n = self.name(ptr).rstrip(":") if ptr else ""
             base = self.by_id(self.r32(pb + dir_off))
             if base is None:
                 return None
-            return (base + ":" + n if base and n else base or n)
+            return self.name(ptr, base) if ptr else base
 
         if sel == 9:                            # GetCatInfo
             ptr, index = self.r32(pb + 18), self.r16(pb + 28)
@@ -1032,25 +1117,60 @@ class FakeOS:
                 self.w16(pb + 52, -1)
                 self.w32(pb + 58, self.dir_id(parent) if parent else 2)
         else:                                   # CatMove
-            n = self.name(self.r32(pb + 18))
+            n = named(48)
             dest = self.by_id(self.r32(pb + 36))
             if self.r32(pb + 28):
                 err = -50                       # ioNewName: not faked
-            elif n not in self.files:
-                err = -43
-            elif dest is None:
+            elif n is None or dest is None:
                 err = -120                      # dirNFErr
+            elif n not in self.files and not self.is_dir(n):
+                err = -43
+            elif (dest + ":").startswith(n + ":"):
+                err = -122                      # badMovErr
             else:
                 new = (dest + ":" if dest else "") + n.rsplit(":", 1)[-1]
-                if new in self.files:
+                if self.exists(new):
                     err = -48
                 else:
-                    self.files[new] = self.files.pop(n)
-                    if n in self.forks:
-                        self.forks[new] = self.forks.pop(n)
+                    err = self.fault() or self.rename_item(n, new)
         self.w16(pb + 16, err)
         self.set_d0(err)
         return True
+
+    def exists(self, n):
+        """Tells if there is a file or a folder n, in any letter case."""
+        return any(k.lower() == n.lower()
+                   for k in self.children(self.folder_of(n)))
+
+    def rename_item(self, n, new):
+        """Gives the file or folder n the path new, with all that is known
+        of it and of the items in it. Gives the result code."""
+        def path(k):
+            return new + k[len(n):] if (k + ":").startswith(n + ":") else k
+
+        for table in ("files", "forks", "types", "dirs", "file_ids", "dates"):
+            t = getattr(self, table, {})
+            old = dict(t)
+            t.clear()
+            t.update((path(k), v) for k, v in old.items())
+        if "locked" in self.__dict__:
+            self.locked = {path(k) for k in self.locked}
+        for f in self.open.values():
+            f[0] = path(f[0])
+        return 0
+
+    # --fail N: the Nth Delete, Rename or CatMove that would work gives
+    # ioErr, and changes nothing.
+    fail = 0
+
+    def fault(self):
+        """Gives the result code of --fail for the next change of a name."""
+        self.fail -= 1
+        return -36 if self.fail == 0 else 0
+
+    # --rename-dup: Rename does not change the letter case of a name, and
+    # gives dupFNErr for an item's own name.
+    rename_dup = False
 
     def fork_of(self, f):
         """The bytes of the fork that the open file f ([name, mark,
@@ -1068,8 +1188,10 @@ class FakeOS:
         index = struct.unpack(">h", self.rd(pb + 28, 2))[0]
         ptr = self.r32(pb + 18)
         if index < 0:
+            # The volume that a path names, or else the one of ioVRefNum.
             raw = self.rd(ptr + 1, self.rd(ptr, 1)[0]) if ptr else b""
-            if raw.decode("mac_roman").rstrip(":").lower() != "sim":
+            vol, colon, _ = raw.decode("mac_roman").partition(":")
+            if colon and vol and vol.lower() != "sim":
                 return -35                      # nsvErr
         elif index > 1 or (index == 0 and
                            struct.unpack(">h", self.rd(pb + 22, 2))[0] not in (0, -1)):
@@ -1098,19 +1220,34 @@ class FakeOS:
         ref = self.r16(pb + 24)
         err = 0
         f = self.open.get(ref)
+        # The H calls (bit 9) have a directory ID; the others name items
+        # from the current folder, the root.
+        base = self.by_id(self.r32(pb + 48)) if word & 0x0200 else ""
+
+        def named(off=18):
+            return self.name(self.r32(pb + off), base)
+
         if op in (0xA001, 0xA002, 0xA003, 0xA011, 0xA012, 0xA018,
                   0xA044, 0xA045) and f is None:
             err = -51                           # rfNumErr
         elif op == 0xA007:                      # GetVolInfo, HGetVInfo
             err = self.vol_info(pb)
+        elif op == 0xA014:                      # GetVol, HGetVol
+            self.w16(pb + 22, -1)
+            if word & 0x0200:
+                self.w32(pb + 28, 0)
+                self.w16(pb + 32, -1)           # ioWDVRefNum
+                self.w32(pb + 48, 2)            # ioWDDirID: the root
+        elif base is None:
+            err = -120                          # dirNFErr
         elif op == 0xA008:                      # Create
-            n = self.name(self.r32(pb + 18))
+            n = named()
             if n in self.files:
                 err = -48
             else:
                 self.files[n] = bytearray()
         elif op in (0xA000, 0xA00A):            # Open, OpenRF
-            n = self.name(self.r32(pb + 18))
+            n = named()
             if n not in self.files:
                 err = -43
             else:
@@ -1172,45 +1309,64 @@ class FakeOS:
                 f[1] = base + off
             self.w32(pb + 46, f[1])
         elif op == 0xA009:                      # Delete
-            n = self.name(self.r32(pb + 18)).rstrip(":")
-            if n not in self.files and n in self.dirs:
+            n = named()
+            if n in self.__dict__.get("locked", ()):
+                err = -45                       # fLckdErr
+            elif n not in self.files and n in self.dirs:
                 if self.children(n):
                     err = -47                   # fBsyErr: not empty
                 else:
-                    del self.dirs[n]
+                    err = self.fault()
+                    if not err:
+                        del self.dirs[n]
             elif n not in self.files:
                 err = -43
             elif any(o[0] == n for o in self.open.values()):
                 err = -47
             else:
-                del self.files[n]
-                self.forks.pop(n, None)
+                err = self.fault()
+                if not err:
+                    del self.files[n]
+                    self.forks.pop(n, None)
+                    self.__dict__.get("file_ids", {}).pop(n, None)
         elif op == 0xA00B:                      # Rename
-            n = self.name(self.r32(pb + 18))
-            new = self.name(self.r32(pb + 28))
-            if n not in self.files:
+            n = named()
+            new = named(28)
+            # The letter case that the program wants, not the item's.
+            raw = self.rd(self.r32(pb + 28), 256)
+            leaf = raw[1:1 + raw[0]].decode("mac_roman").rsplit(":", 1)[-1]
+            if n in self.__dict__.get("locked", ()):
+                err = -45                       # fLckdErr
+            elif n not in self.files and not self.is_dir(n):
                 err = -43
-            elif new in self.files:
+            elif self.exists(new) and (n != new or self.rename_dup):
                 err = -48
             else:
-                self.files[new] = self.files.pop(n)
-                if n in self.forks:
-                    self.forks[new] = self.forks.pop(n)
+                folder = self.folder_of(new)
+                err = self.fault() or self.rename_item(
+                    n, folder + ":" + leaf if folder else leaf)
         elif op == 0xA00C:                      # GetFileInfo
-            n = self.name(self.r32(pb + 18))
+            n = named()
             if n not in self.files:
                 err = -43
             else:
                 self.uc.mem_write(pb + 32, bytes(48))
+                locked = n in self.__dict__.get("locked", ())
+                self.uc.mem_write(pb + 30, b"\1" if locked else b"\0")
                 self.uc.mem_write(pb + 32, self.types.get(n, bytes(8)))
+                self.w32(pb + 48, self.file_id(n))
+                self.w32(pb + 54, len(self.files[n]))
+                self.w32(pb + 58, (len(self.files[n]) + 511) & ~511)
+                self.w32(pb + 72, self.r32(0x20C))
+                self.w32(pb + 76, self.r32(0x20C))
         elif op == 0xA00D:                      # SetFileInfo: the type
-            n = self.name(self.r32(pb + 18))
+            n = named()
             if n not in self.files:
                 err = -43
             else:
                 self.types[n] = self.rd(pb + 32, 8)
         elif op in (0xA041, 0xA042):            # SetFilLock, RstFilLock
-            n = self.name(self.r32(pb + 18))
+            n = named()
             locked = self.__dict__.setdefault("locked", set())
             if n not in self.files:
                 err = -43
@@ -1242,7 +1398,10 @@ def main():
                     help="how many times Button() says no first")
     ap.add_argument("--cpu", choices=sorted(CPUS), default="68000")
     ap.add_argument("--system6", action="store_true",
-                    help="no _FlushCodeCache, as on System 6 on a 68000")
+                    help="no _FlushCodeCache, _Microseconds and _Gestalt, as "
+                    "on System 6.0 to 6.0.3 on a 68000")
+    ap.add_argument("--rom64k", action="store_true",
+                    help="--system6, and no HFS calls, as on a Mac 512K")
     ap.add_argument("--os", action="store_true",
                     help="fake the Memory Manager, the File Manager, "
                     "_PMgrOp and the Sound Driver")
@@ -1260,12 +1419,19 @@ def main():
     ap.add_argument("--mem", type=int, default=4, metavar="MB",
                     help="the Mac's memory (default 4 MB); the heap is "
                     "what the code and the stack leave")
+    ap.add_argument("--fail", type=int, default=0, metavar="N",
+                    help="with --os, the Nth Delete, Rename or CatMove that "
+                    "would work gives ioErr")
+    ap.add_argument("--rename-dup", action="store_true",
+                    help="with --os, Rename to the item's own name, also in "
+                    "another letter case, gives dupFNErr")
     ap.add_argument("--exit-status", action="store_true",
                     help="exit with the status that the program gave to "
                     "_exit (the C library writes it to ApplScratch)")
     ap.add_argument("--steps", type=int, default=2_000_000,
                     help="the most instructions to run (default 2000000)")
     a = ap.parse_args()
+    a.system6 = a.system6 or a.rom64k
 
     code = resources(read_macbinary(a.app), b"CODE")
     code0, code1 = code[0], code[1]
@@ -1293,8 +1459,11 @@ def main():
     fake = FakeOS(uc) if a.os else None
     if fake:
         fake.map_temp(MEM_BASE + MEM_SIZE)
+        fake.start(a, STACK_TOP)
     screen = FakeScreen(fake) if fake else None
     net = FakeNet(fake) if fake else None
+    if a.rom64k:
+        uc.mem_write(0x28E, b"\xFF\xFF")    # ROM85: the 64K ROM
     if fake and a.cpu != "68000":
         GESTALT[b"qd  "] = 0x0230           # 32-bit Color QuickDraw 1.3
     # CurApName (0x910): the application's name, from the MacBinary header.
@@ -1327,6 +1496,8 @@ def main():
             uc.reg_write(r, v)
 
     threads = FakeThreads(save, load) if fake else None
+    if fake:
+        fake.threads = threads
 
     def thread_call(pc):
         """_ThreadDispatch: the Pascal arguments are on the stack, the
@@ -1336,7 +1507,7 @@ def main():
         call, size = d0 & 0xFF, 2 * ((d0 >> 8) & 0xFF)
         sp = uc.reg_read(UC_M68K_REG_A7)
         args = rd(sp, size)
-        err, switch, end = 0, None, False
+        err, switch, end, state_of = 0, None, False, None
         if call == 3:                           # NewThread
             made, _, _, stack, param, entry, _ = struct.unpack(">7I", args)
             stack = stack or THREAD_STACK
@@ -1350,7 +1521,7 @@ def main():
                 regs[REGS.index(UC_M68K_REG_PC)] = entry
                 regs[REGS.index(UC_M68K_REG_A7)] = top
                 if made:
-                    uc.mem_write(made, struct.pack(">I", threads.new(regs)))
+                    uc.mem_write(made, struct.pack(">I", threads.new(regs, base)))
         elif call == 4:                         # DisposeThread
             tid = struct.unpack(">I", args[:4])[0]
             if tid == threads.cur:
@@ -1362,6 +1533,12 @@ def main():
         elif call == 6:                         # GetCurrentThread
             uc.mem_write(struct.unpack(">I", args)[0],
                          struct.pack(">I", threads.cur))
+        elif call == 0x14:                      # ThreadCurrentStackSpace
+            free, tid = struct.unpack(">II", args)
+            uc.mem_write(free, struct.pack(">I", sp - threads.stacks.get(
+                threads.cur if tid == 1 else tid, fake.heap_end)))
+        elif call == 8:                         # SetThreadState
+            state_of = struct.unpack(">IHI", args)
         elif call not in (0x0B, 0x0C):          # Begin/EndCritical
             print(f"Thread Manager call {call:#x} is not faked")
             uc.emu_stop()
@@ -1375,6 +1552,11 @@ def main():
             uc.emu_stop()
         elif switch is not None:
             threads.switch(switch)
+        elif state_of:
+            want, new, tid = state_of
+            err = threads.set_state(tid, new == 1, want)
+            if err:
+                uc.mem_write(sp, struct.pack(">h", err))
 
     def on_code(uc, pc, size, _):
         if pc == THREAD_END and threads:
@@ -1411,6 +1593,11 @@ def main():
                 uc.reg_write(UC_M68K_REG_D0, 0)
                 uc.reg_write(UC_M68K_REG_PC, done)
                 return
+        if a.rom64k and word & 0x0800 == 0 and word & 0xFF >= 0x50:
+            print(f"trap {word:04X} is not in the 64K ROM "
+                  f"(at {pc - seg_start:#x})")
+            uc.emu_stop()
+            return
         if net and word & 0x0800 == 0:
             net.pump()
             pb = uc.reg_read(UC_M68K_REG_A0)
@@ -1436,6 +1623,11 @@ def main():
         if word == 0xABF2 and threads:
             thread_call(pc)
             return
+        if word == 0xA1AD and a.system6:
+            print(f"_Gestalt is unimplemented on System 6.0.3 "
+                  f"(at {pc - seg_start:#x})")
+            uc.emu_stop()
+            return
         if word == 0xA1AD and fake:
             # Gestalt: the selector in D0; the answer in A0, the result in D0.
             sel = struct.pack(">I", uc.reg_read(UC_M68K_REG_D0) & 0xFFFFFFFF)
@@ -1456,6 +1648,25 @@ def main():
             uc.reg_write(UC_M68K_REG_A7, sp + 10)
             uc.reg_write(UC_M68K_REG_PC, pc + 2)
             return
+        if word == 0xA88F and fake and fake.r16(
+                uc.reg_read(UC_M68K_REG_A7)) == 0x18:
+            # TempFreeMem(): the selector, popped; the result under it.
+            sp = uc.reg_read(UC_M68K_REG_A7) & 0xFFFFFFFF
+            fake.w32(sp + 2, fake.temp_end - fake.temp_top)
+            uc.reg_write(UC_M68K_REG_A7, sp + 2)
+            uc.reg_write(UC_M68K_REG_PC, pc + 2)
+            return
+        if word == 0xA9E3 and fake:
+            # PtrToHand: the bytes at A0, D0 of them, to a new handle in A0.
+            size = uc.reg_read(UC_M68K_REG_D0) & 0xFFFFFFFF
+            h, err = fake.temp_new_handle(size)
+            if h:
+                uc.mem_write(fake.r32(h),
+                             rd(uc.reg_read(UC_M68K_REG_A0), size))
+            uc.reg_write(UC_M68K_REG_A0, h)
+            uc.reg_write(UC_M68K_REG_D0, err & 0xFFFFFFFF)
+            uc.reg_write(UC_M68K_REG_PC, pc + 2)
+            return
         if word == 0xA193 and not a.system6:
             # Microseconds: the high half in A0, the low half in D0.
             state["us"] += 50
@@ -1473,11 +1684,12 @@ def main():
                   f"(at {pc - seg_start:#x})")
             uc.emu_stop()
             return
-        if name in ("GetToolTrapAddress", "GetOSTrapAddress"):
+        if name in ("GetTrapAddress", "GetToolTrapAddress",
+                    "GetOSTrapAddress"):
             num = uc.reg_read(UC_M68K_REG_D0) & 0x3FF
-            missing = (name == "GetToolTrapAddress" and num == 0x9F) or \
-                (name == "GetOSTrapAddress" and num in (0xBD, 0x93) and
-                 a.system6)
+            missing = (name != "GetOSTrapAddress" and num == 0x9F) or \
+                (name == "GetOSTrapAddress" and a.system6 and
+                 num & 0xFF in (0xBD, 0x93, 0xAD))
             addr = UNIMPL_ADDR if missing else 0x00F00000 + 4 * num
             uc.reg_write(UC_M68K_REG_A0, addr)
             print(f"{name}({num:#x}) = {addr:#x}")
@@ -1597,6 +1809,8 @@ def main():
         for n, data in sorted(fake.files.items()):
             text = bytes(data).replace(b"\r", b"\n").decode("mac_roman")
             print(f"file {n!r}:\n{text}", end="" if text.endswith("\n") else "\n")
+    if fake and fake.fail > 0:
+        print(f"--fail: {a.fail - fake.fail} changes of names, none failed")
     if not state["done"]:
         if screen:
             screen.summary()

@@ -103,7 +103,11 @@ def pef_of(path):
     return blob[128:128 + dl]
 
 
-def load(uc, pef):
+def load(uc, pef, absent=()):
+    """Puts the sections of a PEF container in memory. Gives the imports
+    [(name, class)], the main function and its TOC. The weak imports from
+    the libraries in absent are 0, as the Code Fragment Manager leaves
+    them on a Mac that has no such library."""
     if pef[:12] != b"Joy!peffpwpc":
         sys.exit("simppc: not a PowerPC PEF container")
     n = struct.unpack_from(">H", pef, 32)[0]
@@ -137,6 +141,12 @@ def load(uc, pef):
         imports.append((string(w & 0xFFFFFF), (w >> 24) & 0x0F))
     # Each import is a transition vector whose code is a "blr" the hook
     # catches; data imports are not faked.
+    missing = set()
+    for i in range(nlibs):
+        lib, _, _, count, first = struct.unpack_from(">5I", loader,
+                                                     56 + 24 * i)
+        if string(lib) in absent:
+            missing.update(range(first, first + count))
     for i, (name, cls) in enumerate(imports):
         uc.mem_write(STUBS + 4 * i, struct.pack(">I", 0x4E800020))
         uc.mem_write(TVECS + 8 * i, struct.pack(">II", STUBS + 4 * i, 0))
@@ -146,14 +156,15 @@ def load(uc, pef):
                                                  rel_at + 12 * r)
         relocate(uc, loader[rel_off + 2 * first:rel_off + 2 * (first +
                                                                count)],
-                 bases[sec], bases, imports)
+                 bases[sec], bases, missing)
     tv = bases[main_sec] + main_off
     code, toc = struct.unpack(">II", bytes(uc.mem_read(tv, 8)))
     return imports, code, toc
 
 
-def relocate(uc, instrs, at, bases, imports):
-    """The PEF relocation instructions that peflink.py writes."""
+def relocate(uc, instrs, at, bases, missing):
+    """The PEF relocation instructions that peflink.py writes. missing has
+    the numbers of the imports that are 0."""
     code_base = bases.get(0, 0)
     data_base = bases.get(1, 0)
     words = struct.unpack(f">{len(instrs) // 2}H", instrs)
@@ -176,7 +187,8 @@ def relocate(uc, instrs, at, bases, imports):
                 add(at, base)
                 at += 4
         elif w & 0xFE00 == 0x6000:              # RelocSmByImport
-            add(at, TVECS + 8 * (w & 0x01FF))
+            if w & 0x01FF not in missing:
+                add(at, TVECS + 8 * (w & 0x01FF))
             at += 4
         else:
             sys.exit(f"simppc: relocation instruction {w:04X} is not "
@@ -198,6 +210,12 @@ def main():
     ap.add_argument("--nubus", action="store_true",
                     help="no DriverServicesLib (a NuBus Power Mac before "
                     "Mac OS 7.5.2): no UpTime")
+    ap.add_argument("--fail", type=int, default=0, metavar="N",
+                    help="the Nth Delete, Rename or CatMove that would work "
+                    "gives ioErr")
+    ap.add_argument("--rename-dup", action="store_true",
+                    help="Rename to the item's own name, also in another "
+                    "letter case, gives dupFNErr")
     ap.add_argument("--exit-status", action="store_true",
                     help="exit with the status that the program gave to "
                     "_exit (the C library writes it to ApplScratch)")
@@ -209,7 +227,11 @@ def main():
     uc.mem_map(0, MEM_SIZE)
     os_ = PpcOS(uc)
     os_.map_temp(MEM_SIZE)
-    imports, entry, toc = load(uc, pef_of(a.app))
+    # Multiprocessing Services is not there, thus the C library's threads
+    # are the Thread Manager's.
+    absent = {"MPLibrary"} | ({"DriverServicesLib"} if a.nubus else set())
+    imports, entry, toc = load(uc, pef_of(a.app), absent)
+    os_.start(a, STACK_TOP)
     screen = FakeScreen(os_)
     net = FakeNet(os_)
     GESTALT[b"qd  "] = 0x0230               # 32-bit Color QuickDraw 1.3
@@ -314,7 +336,7 @@ def main():
         for r, v in zip(CONTEXT, regs):
             uc.reg_write(r, v)
 
-    threads = FakeThreads(save_regs, load_regs)
+    threads = os_.threads = FakeThreads(save_regs, load_regs)
     state["ticks"] = 1000
 
     def tick_count():
@@ -363,7 +385,7 @@ def main():
                        (LR, THREAD_END), (PC, code)):
             regs[CONTEXT.index(reg)] = v
         if arg(6):
-            uc.mem_write(arg(6), struct.pack(">I", threads.new(regs)))
+            uc.mem_write(arg(6), struct.pack(">I", threads.new(regs, base)))
         ret(0)
 
     def yield_to(want):
@@ -371,6 +393,22 @@ def main():
         ret(0)
         uc.reg_write(PC, uc.reg_read(LR))
         threads.switch(want)
+
+    def thread_stack_space():
+        base = threads.stacks.get(threads.cur if arg(0) == 1 else arg(0),
+                                  os_.heap_end)
+        uc.mem_write(arg(1), struct.pack(">I", uc.reg_read(R["r1"]) - base))
+        ret(0)
+
+    def set_thread_state():
+        # SetThreadState(thread, state, next): the same return as yield_to.
+        tid, stop, want = arg(0), arg(1) & 0xFFFF == 1, arg(2)
+        if tid in (1, threads.cur) and stop:
+            ret(0)
+            uc.reg_write(PC, uc.reg_read(LR))
+            threads.set_state(tid, True, want)
+        else:
+            ret(threads.set_state(tid, stop, want))
 
     def dispose_thread():
         if arg(0) == threads.cur:
@@ -408,6 +446,16 @@ def main():
     funcs.update({
         "DrawString": draw,
         "ExitToShell": exit_to_shell,
+        "MaxApplZone": lambda: memory(0xA063),
+        "MoreMasters": lambda: memory(0xA036),
+        "SetApplLimit": lambda: memory(0xA02D),
+        "MaxBlock": lambda: ret(memory(0xA061)[1]),
+        "GetHandleSize": lambda: ret(memory(0xA025)[1]),
+        "MoveHHi": lambda: memory(0xA064),
+        "TempFreeMem": lambda: ret(os_.temp_end - os_.temp_top),
+        # No trap is _Unimplemented here.
+        "NGetTrapAddress": lambda: ret(0x00F00000 + 4 * arg(0)),
+        "GetToolTrapAddress": lambda: ret(0x00F00000 + 4 * arg(0)),
         "NewPtr": lambda: ret(memory(0xA11E)[0]),
         "NewPtrClear": lambda: ret(memory(0xA31E)[0]),
         "DisposePtr": lambda: memory(0xA01F),
@@ -431,6 +479,20 @@ def main():
         "Rename": lambda: ret(file_call(0xA00B, [(18, ">I", arg(0)),
                                                  (22, ">h", sarg(1)),
                                                  (28, ">I", arg(2))])),
+        "PBHOpenSync": lambda: ret(os_.call("file", 0xA200, arg(0))[1]),
+        "PBHOpenRFSync": lambda: ret(os_.call("file", 0xA20A, arg(0))[1]),
+        "PBHCreateSync": lambda: ret(os_.call("file", 0xA208, arg(0))[1]),
+        "PBHGetFInfoSync": lambda: ret(os_.call("file", 0xA20C, arg(0))[1]),
+        "PBHSetFInfoSync": lambda: ret(os_.call("file", 0xA20D, arg(0))[1]),
+        "PBHDeleteSync": lambda: ret(os_.call("file", 0xA209, arg(0))[1]),
+        "PBHRenameSync": lambda: ret(os_.call("file", 0xA20B, arg(0))[1]),
+        "PBHGetVolSync": lambda: ret(os_.call("file", 0xA214, arg(0))[1]),
+        "PBCloseSync": lambda: ret(os_.call("file", 0xA001, arg(0))[1]),
+        "PBReadSync": lambda: ret(os_.call("file", 0xA002, arg(0))[1]),
+        "PBWriteSync": lambda: ret(os_.call("file", 0xA003, arg(0))[1]),
+        "PBGetEOFSync": lambda: ret(os_.call("file", 0xA011, arg(0))[1]),
+        "PBSetEOFSync": lambda: ret(os_.call("file", 0xA012, arg(0))[1]),
+        "PBFlushVolSync": lambda: ret(os_.call("file", 0xA013, arg(0))[1]),
         "PBOpenSync": lambda: ret(os_.call("file", 0xA000, arg(0))[1]),
         "PBOpenRFSync": lambda: ret(os_.call("file", 0xA00A, arg(0))[1]),
         "PBFlushFileSync": lambda: ret(os_.call("file", 0xA045, arg(0))[1]),
@@ -525,6 +587,8 @@ def main():
         "NewThread": new_thread,
         "YieldToAnyThread": lambda: yield_to(0),
         "YieldToThread": lambda: yield_to(arg(0)),
+        "ThreadCurrentStackSpace": thread_stack_space,
+        "SetThreadState": set_thread_state,
         "GetCurrentThread": lambda: (
             uc.mem_write(arg(0), struct.pack(">I", threads.cur)), ret(0)),
         "DisposeThread": dispose_thread,
@@ -646,6 +710,8 @@ def main():
             text = bytes(data).replace(b"\r", b"\n").decode("mac_roman")
             print(f"file {n!r}:\n{text}",
                   end="" if text.endswith("\n") else "\n")
+    if os_.fail > 0:
+        print(f"--fail: {a.fail - os_.fail} changes of names, none failed")
     gl.summary()
     if not state["done"]:
         screen.summary()

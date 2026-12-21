@@ -6,8 +6,8 @@
  * and the functions that fail), the folder descriptors (openat,
  * fdopendir, unlinkat, fchmodat) and truncate, utimes and statvfs, malloc, realloc and the aligned allocations, setjmp, qsort, strtod,
  * printf's conversions, the time zone, the fine clock (CLOCK_MONOTONIC
- * and usleep), getentropy and arc4random, and static constructors. It is
- * over 32 KB of 68k code, so tools/macapp.py builds it with
+ * and usleep), getentropy and arc4random, static constructors and
+ * atexit. It is over 32 KB of 68k code, so tools/macapp.py builds it with
  * -mcmodel=large. tests/run.sh runs the 68k build in tools/sim68k.py
  * --os, which keeps the files in memory, and checks the console output
  * it leaves ("libc-68k Output"): one "ok" line per check, then "all ok".
@@ -227,6 +227,10 @@ static int cmp(const void *a, const void *b) {
 static volatile int constructed;   /* volatile: clang may not fold the constructor away */
 __attribute__((constructor)) static void construct(void) { constructed = 42; }
 
+/* The last line of the output, from an atexit function: tests/run.sh looks
+   for "all ok", so a program whose atexit functions do not run fails. */
+static void report(void) { printf(failures ? "FAILED\n" : "all ok\n"); }
+
 int main(int argc, char **argv) {
   char buf[64];
   FILE *f;
@@ -263,6 +267,7 @@ int main(int argc, char **argv) {
   check("rename", rename("data.txt", "moved.txt") == 0 && !fopen("data.txt", "r"));
   check("enoent", fopen("nothing", "r") == NULL && errno == ENOENT);
   check("remove", remove("moved.txt") == 0 && remove("moved.txt") != 0);
+  mkdir("sub", 0755);
   f = fopen("sub/a.txt", "w");
   fputs("moved\n", f);
   fclose(f);
@@ -422,6 +427,6 @@ int main(int argc, char **argv) {
     check("arc4random", r1 != r2 && arc4random_uniform(10) < 10);
   }
   fprintf(stderr, "stderr too\n");
-  printf(failures ? "FAILED\n" : "all ok\n");
+  check("atexit", atexit(report) == 0);
   return 0;
 }

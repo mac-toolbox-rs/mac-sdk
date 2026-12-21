@@ -85,8 +85,8 @@ _, ftype, _, data, rsrc = read_macbinary(open(sys.argv[1], "rb").read())
 res = read_resource_fork(rsrc)
 assert ftype == b"TeSt" and not data, ftype
 assert [(t, i) for t, i, _ in res] == [(b"TEST", 128)], res
-# start-coderes.S comes first: movem.l d0-d2/a0-a1,-(sp)
-assert res[0][2][:4] == bytes.fromhex("48e7e0c0"), res[0][2][:4].hex()
+# start-coderes.S comes first: movem.l d0-d3/a0-a2,-(sp)
+assert res[0][2][:4] == bytes.fromhex("48e7f0e0"), res[0][2][:4].hex()
 _, ftype, _, _, rsrc = read_macbinary(open(sys.argv[2], "rb").read())
 size = [b for t, _, b in read_resource_fork(rsrc) if t == b"SIZE"][0]
 assert ftype == b"appe" and size[0] & 0x04, (ftype, size.hex())
@@ -163,6 +163,9 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
         --console window -o "$APPS/$(basename "$ex" .c)-$cpu.bin" -- -Wall -Werror "$ex" >/dev/null
     done
   done
+  # The C library on an old System is 68k only.
+  CLANG="$CLANG" python3 tools/macapp.py --cpu 68k --lib "$APPS/lib" \
+    -o "$APPS/oldsys-68k.bin" -- -Wall -Werror tests/oldsys.c >/dev/null
   # OpenGL is PowerPC only.
   CLANG="$CLANG" python3 tools/macapp.py --cpu ppc --lib "$APPS/lib" \
     -o "$APPS/gl-ppc.bin" -- -Wall -Werror tests/gl.c >/dev/null
@@ -199,6 +202,15 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "threads on PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # The C library on a System without Gestalt, on the 64K ROM, which
+    # has no HFS calls either, and on a System that has them.
+    for sys in "" --system6 --rom64k; do
+      python3 tools/sim68k.py $sys --os --files --exit-anywhere \
+        "$APPS/oldsys-68k.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+      if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
+        echo "old System ($sys):"; cat "$APPS/sim.txt"; exit 1
+      fi
+    done
     # Pipes and sockets, over the simulators' fake MacTCP (the host's
     # loopback network) and fake PPC Toolbox.
     for c in 68000 68020; do
