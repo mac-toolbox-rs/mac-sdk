@@ -70,10 +70,12 @@ The linkers it runs are in `tools/link/` and can be used on their own:
   Power Macs). A program also starts on a System without a weak library.
   Then the address of each function of the library is 0
   (`kUnresolvedCFragSymbolAddress`), and the program must examine it
-  before the first call. When a header does not declare the function
-  with `__attribute__((weak))`, as for MPLibrary and DriverServicesLib,
-  clang removes a test such as `UpTime != NULL`: it takes the address of a
-  function to be never 0. MPLibrary needs one more test: Apple's
+  before the first call: `if (UpTime != NULL)`. `Multiprocessing.h`,
+  `DriverServices.h` and the OpenGL headers declare their functions with
+  `__attribute__((weak))` on PowerPC for that. For the other libraries
+  the headers do not, and clang removes such a test, because it takes the
+  address of a function to be never 0: ask Gestalt instead. MPLibrary
+  needs one more test: Apple's
   `MPLibraryIsLoaded` also calls `_MPIsFullyInitialized`, because the
   library can be loaded and yet be unusable. On PowerPC the
   headers give each Toolbox call the symbol `__imp_` and its name

@@ -138,231 +138,231 @@ enum {
 
 // Multiprocessing Services (MPLibrary; check MPLibraryIsLoaded() before calling)
 #if !TARGET_CPU_68K
-UInt32 MPProcessors(void) MAC_IMPORT(MPProcessors);
+UInt32 MPProcessors(void) MAC_IMPORT_WEAK(MPProcessors);
 #endif
 
 #if !TARGET_CPU_68K
-ItemCount MPProcessorsScheduled(void) MAC_IMPORT(MPProcessorsScheduled);
+ItemCount MPProcessorsScheduled(void) MAC_IMPORT_WEAK(MPProcessorsScheduled);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateTask(TaskProc entryPoint, void *parameter, ByteCount stackSize, MPQueueID notifyQueue, void *terminationParameter1, void *terminationParameter2, MPTaskOptions options, MPTaskID *task) MAC_IMPORT(MPCreateTask);
+OSStatus MPCreateTask(TaskProc entryPoint, void *parameter, ByteCount stackSize, MPQueueID notifyQueue, void *terminationParameter1, void *terminationParameter2, MPTaskOptions options, MPTaskID *task) MAC_IMPORT_WEAK(MPCreateTask);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPTerminateTask(MPTaskID task, OSStatus terminationStatus) MAC_IMPORT(MPTerminateTask);
+OSStatus MPTerminateTask(MPTaskID task, OSStatus terminationStatus) MAC_IMPORT_WEAK(MPTerminateTask);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetTaskWeight(MPTaskID task, MPTaskWeight weight) MAC_IMPORT(MPSetTaskWeight);
+OSStatus MPSetTaskWeight(MPTaskID task, MPTaskWeight weight) MAC_IMPORT_WEAK(MPSetTaskWeight);
 #endif
 
 #if !TARGET_CPU_68K
-Boolean MPTaskIsPreemptive(MPTaskID taskID) MAC_IMPORT(MPTaskIsPreemptive);
+Boolean MPTaskIsPreemptive(MPTaskID taskID) MAC_IMPORT_WEAK(MPTaskIsPreemptive);
 #endif
 
 #if !TARGET_CPU_68K
-void MPExit(OSStatus status) MAC_IMPORT(MPExit);
+void MPExit(OSStatus status) MAC_IMPORT_WEAK(MPExit);
 #endif
 
 #if !TARGET_CPU_68K
-void MPYield(void) MAC_IMPORT(MPYield);
+void MPYield(void) MAC_IMPORT_WEAK(MPYield);
 #endif
 
 #if !TARGET_CPU_68K
-MPTaskID MPCurrentTaskID(void) MAC_IMPORT(MPCurrentTaskID);
+MPTaskID MPCurrentTaskID(void) MAC_IMPORT_WEAK(MPCurrentTaskID);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetTaskType(MPTaskID task, OSType taskType) MAC_IMPORT(MPSetTaskType);
+OSStatus MPSetTaskType(MPTaskID task, OSType taskType) MAC_IMPORT_WEAK(MPSetTaskType);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPAllocateTaskStorageIndex(TaskStorageIndex *index) MAC_IMPORT(MPAllocateTaskStorageIndex);
+OSStatus MPAllocateTaskStorageIndex(TaskStorageIndex *index) MAC_IMPORT_WEAK(MPAllocateTaskStorageIndex);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeallocateTaskStorageIndex(TaskStorageIndex index) MAC_IMPORT(MPDeallocateTaskStorageIndex);
+OSStatus MPDeallocateTaskStorageIndex(TaskStorageIndex index) MAC_IMPORT_WEAK(MPDeallocateTaskStorageIndex);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetTaskStorageValue(TaskStorageIndex index, TaskStorageValue value) MAC_IMPORT(MPSetTaskStorageValue);
+OSStatus MPSetTaskStorageValue(TaskStorageIndex index, TaskStorageValue value) MAC_IMPORT_WEAK(MPSetTaskStorageValue);
 #endif
 
 #if !TARGET_CPU_68K
-TaskStorageValue MPGetTaskStorageValue(TaskStorageIndex index) MAC_IMPORT(MPGetTaskStorageValue);
+TaskStorageValue MPGetTaskStorageValue(TaskStorageIndex index) MAC_IMPORT_WEAK(MPGetTaskStorageValue);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateQueue(MPQueueID *queue) MAC_IMPORT(MPCreateQueue);
+OSStatus MPCreateQueue(MPQueueID *queue) MAC_IMPORT_WEAK(MPCreateQueue);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeleteQueue(MPQueueID queue) MAC_IMPORT(MPDeleteQueue);
+OSStatus MPDeleteQueue(MPQueueID queue) MAC_IMPORT_WEAK(MPDeleteQueue);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPNotifyQueue(MPQueueID queue, void *param1, void *param2, void *param3) MAC_IMPORT(MPNotifyQueue);
+OSStatus MPNotifyQueue(MPQueueID queue, void *param1, void *param2, void *param3) MAC_IMPORT_WEAK(MPNotifyQueue);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPWaitOnQueue(MPQueueID queue, void **param1, void **param2, void **param3, Duration timeout) MAC_IMPORT(MPWaitOnQueue);
+OSStatus MPWaitOnQueue(MPQueueID queue, void **param1, void **param2, void **param3, Duration timeout) MAC_IMPORT_WEAK(MPWaitOnQueue);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetQueueReserve(MPQueueID queue, ItemCount count) MAC_IMPORT(MPSetQueueReserve);
+OSStatus MPSetQueueReserve(MPQueueID queue, ItemCount count) MAC_IMPORT_WEAK(MPSetQueueReserve);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateSemaphore(MPSemaphoreCount maximumValue, MPSemaphoreCount initialValue, MPSemaphoreID *semaphore) MAC_IMPORT(MPCreateSemaphore);
+OSStatus MPCreateSemaphore(MPSemaphoreCount maximumValue, MPSemaphoreCount initialValue, MPSemaphoreID *semaphore) MAC_IMPORT_WEAK(MPCreateSemaphore);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeleteSemaphore(MPSemaphoreID semaphore) MAC_IMPORT(MPDeleteSemaphore);
+OSStatus MPDeleteSemaphore(MPSemaphoreID semaphore) MAC_IMPORT_WEAK(MPDeleteSemaphore);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSignalSemaphore(MPSemaphoreID semaphore) MAC_IMPORT(MPSignalSemaphore);
+OSStatus MPSignalSemaphore(MPSemaphoreID semaphore) MAC_IMPORT_WEAK(MPSignalSemaphore);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPWaitOnSemaphore(MPSemaphoreID semaphore, Duration timeout) MAC_IMPORT(MPWaitOnSemaphore);
+OSStatus MPWaitOnSemaphore(MPSemaphoreID semaphore, Duration timeout) MAC_IMPORT_WEAK(MPWaitOnSemaphore);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateCriticalRegion(MPCriticalRegionID *criticalRegion) MAC_IMPORT(MPCreateCriticalRegion);
+OSStatus MPCreateCriticalRegion(MPCriticalRegionID *criticalRegion) MAC_IMPORT_WEAK(MPCreateCriticalRegion);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeleteCriticalRegion(MPCriticalRegionID criticalRegion) MAC_IMPORT(MPDeleteCriticalRegion);
+OSStatus MPDeleteCriticalRegion(MPCriticalRegionID criticalRegion) MAC_IMPORT_WEAK(MPDeleteCriticalRegion);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPEnterCriticalRegion(MPCriticalRegionID criticalRegion, Duration timeout) MAC_IMPORT(MPEnterCriticalRegion);
+OSStatus MPEnterCriticalRegion(MPCriticalRegionID criticalRegion, Duration timeout) MAC_IMPORT_WEAK(MPEnterCriticalRegion);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPExitCriticalRegion(MPCriticalRegionID criticalRegion) MAC_IMPORT(MPExitCriticalRegion);
+OSStatus MPExitCriticalRegion(MPCriticalRegionID criticalRegion) MAC_IMPORT_WEAK(MPExitCriticalRegion);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateEvent(MPEventID *event) MAC_IMPORT(MPCreateEvent);
+OSStatus MPCreateEvent(MPEventID *event) MAC_IMPORT_WEAK(MPCreateEvent);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeleteEvent(MPEventID event) MAC_IMPORT(MPDeleteEvent);
+OSStatus MPDeleteEvent(MPEventID event) MAC_IMPORT_WEAK(MPDeleteEvent);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetEvent(MPEventID event, MPEventFlags flags) MAC_IMPORT(MPSetEvent);
+OSStatus MPSetEvent(MPEventID event, MPEventFlags flags) MAC_IMPORT_WEAK(MPSetEvent);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPWaitForEvent(MPEventID event, MPEventFlags *flags, Duration timeout) MAC_IMPORT(MPWaitForEvent);
+OSStatus MPWaitForEvent(MPEventID event, MPEventFlags *flags, Duration timeout) MAC_IMPORT_WEAK(MPWaitForEvent);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateNotification(MPNotificationID *notificationID) MAC_IMPORT(MPCreateNotification);
+OSStatus MPCreateNotification(MPNotificationID *notificationID) MAC_IMPORT_WEAK(MPCreateNotification);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeleteNotification(MPNotificationID notificationID) MAC_IMPORT(MPDeleteNotification);
+OSStatus MPDeleteNotification(MPNotificationID notificationID) MAC_IMPORT_WEAK(MPDeleteNotification);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPModifyNotification(MPNotificationID notificationID, MPOpaqueID anID, void *notifyParam1, void *notifyParam2, void *notifyParam3) MAC_IMPORT(MPModifyNotification);
+OSStatus MPModifyNotification(MPNotificationID notificationID, MPOpaqueID anID, void *notifyParam1, void *notifyParam2, void *notifyParam3) MAC_IMPORT_WEAK(MPModifyNotification);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPModifyNotificationParameters(MPNotificationID notificationID, MPOpaqueIDClass kind, void *notifyParam1, void *notifyParam2, void *notifyParam3) MAC_IMPORT(MPModifyNotificationParameters);
+OSStatus MPModifyNotificationParameters(MPNotificationID notificationID, MPOpaqueIDClass kind, void *notifyParam1, void *notifyParam2, void *notifyParam3) MAC_IMPORT_WEAK(MPModifyNotificationParameters);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCauseNotification(MPNotificationID notificationID) MAC_IMPORT(MPCauseNotification);
+OSStatus MPCauseNotification(MPNotificationID notificationID) MAC_IMPORT_WEAK(MPCauseNotification);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDelayUntil(AbsoluteTime *expirationTime) MAC_IMPORT(MPDelayUntil);
+OSStatus MPDelayUntil(AbsoluteTime *expirationTime) MAC_IMPORT_WEAK(MPDelayUntil);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCreateTimer(MPTimerID *timerID) MAC_IMPORT(MPCreateTimer);
+OSStatus MPCreateTimer(MPTimerID *timerID) MAC_IMPORT_WEAK(MPCreateTimer);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDeleteTimer(MPTimerID timerID) MAC_IMPORT(MPDeleteTimer);
+OSStatus MPDeleteTimer(MPTimerID timerID) MAC_IMPORT_WEAK(MPDeleteTimer);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetTimerNotify(MPTimerID timerID, MPOpaqueID anID, void *notifyParam1, void *notifyParam2, void *notifyParam3) MAC_IMPORT(MPSetTimerNotify);
+OSStatus MPSetTimerNotify(MPTimerID timerID, MPOpaqueID anID, void *notifyParam1, void *notifyParam2, void *notifyParam3) MAC_IMPORT_WEAK(MPSetTimerNotify);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPArmTimer(MPTimerID timerID, AbsoluteTime *expirationTime, OptionBits options) MAC_IMPORT(MPArmTimer);
+OSStatus MPArmTimer(MPTimerID timerID, AbsoluteTime *expirationTime, OptionBits options) MAC_IMPORT_WEAK(MPArmTimer);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPCancelTimer(MPTimerID timerID, AbsoluteTime *timeRemaining) MAC_IMPORT(MPCancelTimer);
+OSStatus MPCancelTimer(MPTimerID timerID, AbsoluteTime *timeRemaining) MAC_IMPORT_WEAK(MPCancelTimer);
 #endif
 
 #if !TARGET_CPU_68K
-LogicalAddress MPAllocateAligned(ByteCount size, UInt8 alignment, OptionBits options) MAC_IMPORT(MPAllocateAligned);
+LogicalAddress MPAllocateAligned(ByteCount size, UInt8 alignment, OptionBits options) MAC_IMPORT_WEAK(MPAllocateAligned);
 #endif
 
 #if !TARGET_CPU_68K
-LogicalAddress MPAllocate(ByteCount size) MAC_IMPORT(MPAllocate);
+LogicalAddress MPAllocate(ByteCount size) MAC_IMPORT_WEAK(MPAllocate);
 #endif
 
 #if !TARGET_CPU_68K
-void MPFree(LogicalAddress object) MAC_IMPORT(MPFree);
+void MPFree(LogicalAddress object) MAC_IMPORT_WEAK(MPFree);
 #endif
 
 #if !TARGET_CPU_68K
-ByteCount MPGetAllocatedBlockSize(LogicalAddress object) MAC_IMPORT(MPGetAllocatedBlockSize);
+ByteCount MPGetAllocatedBlockSize(LogicalAddress object) MAC_IMPORT_WEAK(MPGetAllocatedBlockSize);
 #endif
 
 #if !TARGET_CPU_68K
-void MPBlockCopy(LogicalAddress source, LogicalAddress destination, ByteCount size) MAC_IMPORT(MPBlockCopy);
+void MPBlockCopy(LogicalAddress source, LogicalAddress destination, ByteCount size) MAC_IMPORT_WEAK(MPBlockCopy);
 #endif
 
 #if !TARGET_CPU_68K
-void MPBlockClear(LogicalAddress address, ByteCount size) MAC_IMPORT(MPBlockClear);
+void MPBlockClear(LogicalAddress address, ByteCount size) MAC_IMPORT_WEAK(MPBlockClear);
 #endif
 
 #if !TARGET_CPU_68K
-void MPDataToCode(LogicalAddress address, ByteCount size) MAC_IMPORT(MPDataToCode);
+void MPDataToCode(LogicalAddress address, ByteCount size) MAC_IMPORT_WEAK(MPDataToCode);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetExceptionHandler(MPTaskID task, MPQueueID exceptionQ) MAC_IMPORT(MPSetExceptionHandler);
+OSStatus MPSetExceptionHandler(MPTaskID task, MPQueueID exceptionQ) MAC_IMPORT_WEAK(MPSetExceptionHandler);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPDisposeTaskException(MPTaskID task, OptionBits action) MAC_IMPORT(MPDisposeTaskException);
+OSStatus MPDisposeTaskException(MPTaskID task, OptionBits action) MAC_IMPORT_WEAK(MPDisposeTaskException);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPThrowException(MPTaskID task, MPExceptionKind kind) MAC_IMPORT(MPThrowException);
+OSStatus MPThrowException(MPTaskID task, MPExceptionKind kind) MAC_IMPORT_WEAK(MPThrowException);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPRegisterDebugger(MPQueueID queue, MPDebuggerLevel level) MAC_IMPORT(MPRegisterDebugger);
+OSStatus MPRegisterDebugger(MPQueueID queue, MPDebuggerLevel level) MAC_IMPORT_WEAK(MPRegisterDebugger);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPUnregisterDebugger(MPQueueID queue) MAC_IMPORT(MPUnregisterDebugger);
+OSStatus MPUnregisterDebugger(MPQueueID queue) MAC_IMPORT_WEAK(MPUnregisterDebugger);
 #endif
 
 #if !TARGET_CPU_68K
-void* MPRemoteCall(MPRemoteProcedure remoteProc, void *parameter, MPRemoteContext context) MAC_IMPORT(MPRemoteCall);
+void* MPRemoteCall(MPRemoteProcedure remoteProc, void *parameter, MPRemoteContext context) MAC_IMPORT_WEAK(MPRemoteCall);
 #endif
 
 #if !TARGET_CPU_68K
-Boolean _MPIsFullyInitialized(void) MAC_IMPORT(_MPIsFullyInitialized);
+Boolean _MPIsFullyInitialized(void) MAC_IMPORT_WEAK(_MPIsFullyInitialized);
 #endif
 
 #if !TARGET_CPU_68K
-Duration AbsoluteToDuration(AbsoluteTime absoluteTime) MAC_IMPORT(AbsoluteToDuration);
+Duration AbsoluteToDuration(AbsoluteTime absoluteTime) MAC_IMPORT_WEAK(AbsoluteToDuration);
 #endif
 
 typedef UInt32 MPTaskStateKind;
@@ -409,19 +409,19 @@ struct MPTaskInfo {
 };
 
 #if !TARGET_CPU_68K
-OSStatus MPExtractTaskState(MPTaskID task, MPTaskStateKind kind, void *info) MAC_IMPORT(MPExtractTaskState);
+OSStatus MPExtractTaskState(MPTaskID task, MPTaskStateKind kind, void *info) MAC_IMPORT_WEAK(MPExtractTaskState);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPSetTaskState(MPTaskID task, MPTaskStateKind kind, void *info) MAC_IMPORT(MPSetTaskState);
+OSStatus MPSetTaskState(MPTaskID task, MPTaskStateKind kind, void *info) MAC_IMPORT_WEAK(MPSetTaskState);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPGetNextTaskID(MPProcessID owningProcessID, MPTaskID *taskID) MAC_IMPORT(MPGetNextTaskID);
+OSStatus MPGetNextTaskID(MPProcessID owningProcessID, MPTaskID *taskID) MAC_IMPORT_WEAK(MPGetNextTaskID);
 #endif
 
 #if !TARGET_CPU_68K
-OSStatus MPGetNextCpuID(MPCoherenceID owningCoherenceID, MPCpuID *cpuID) MAC_IMPORT(MPGetNextCpuID);
+OSStatus MPGetNextCpuID(MPCoherenceID owningCoherenceID, MPCpuID *cpuID) MAC_IMPORT_WEAK(MPGetNextCpuID);
 #endif
 
 typedef UInt32 MPPageSizeClass;
@@ -496,87 +496,87 @@ struct MPSemaphoreInfo {
 };
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPDelayUntilSys(AbsoluteTime *expirationTime) MAC_IMPORT(MPDelayUntilSys);
+pascal OSStatus MPDelayUntilSys(AbsoluteTime *expirationTime) MAC_IMPORT_WEAK(MPDelayUntilSys);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetAddressSpaceInfo(MPAddressSpaceID id, PBVersion version, MPAddressSpaceInfo *info_o) MAC_IMPORT(MPGetAddressSpaceInfo);
+pascal OSStatus MPGetAddressSpaceInfo(MPAddressSpaceID id, PBVersion version, MPAddressSpaceInfo *info_o) MAC_IMPORT_WEAK(MPGetAddressSpaceInfo);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetCriticalRegionInfo(MPCriticalRegionID id, PBVersion version, MPCriticalRegionInfo *info_o) MAC_IMPORT(MPGetCriticalRegionInfo);
+pascal OSStatus MPGetCriticalRegionInfo(MPCriticalRegionID id, PBVersion version, MPCriticalRegionInfo *info_o) MAC_IMPORT_WEAK(MPGetCriticalRegionInfo);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetEventInfo(MPEventID id, PBVersion version, MPEventInfo *info_o) MAC_IMPORT(MPGetEventInfo);
+pascal OSStatus MPGetEventInfo(MPEventID id, PBVersion version, MPEventInfo *info_o) MAC_IMPORT_WEAK(MPGetEventInfo);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextAddressSpaceID(MPProcessID owningProcessID, MPAddressSpaceID *addressSpaceID) MAC_IMPORT(MPGetNextAddressSpaceID);
+pascal OSStatus MPGetNextAddressSpaceID(MPProcessID owningProcessID, MPAddressSpaceID *addressSpaceID) MAC_IMPORT_WEAK(MPGetNextAddressSpaceID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextAreaID(MPAddressSpaceID owningSpaceID, MPAreaID *areaID) MAC_IMPORT(MPGetNextAreaID);
+pascal OSStatus MPGetNextAreaID(MPAddressSpaceID owningSpaceID, MPAreaID *areaID) MAC_IMPORT_WEAK(MPGetNextAreaID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextCoherenceID(MPCoherenceID *coherenceID) MAC_IMPORT(MPGetNextCoherenceID);
+pascal OSStatus MPGetNextCoherenceID(MPCoherenceID *coherenceID) MAC_IMPORT_WEAK(MPGetNextCoherenceID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextConsoleID(MPConsoleID *consoleID) MAC_IMPORT(MPGetNextConsoleID);
+pascal OSStatus MPGetNextConsoleID(MPConsoleID *consoleID) MAC_IMPORT_WEAK(MPGetNextConsoleID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextCriticalRegionID(MPProcessID owningProcessID, MPCriticalRegionID *criticalRegionID) MAC_IMPORT(MPGetNextCriticalRegionID);
+pascal OSStatus MPGetNextCriticalRegionID(MPProcessID owningProcessID, MPCriticalRegionID *criticalRegionID) MAC_IMPORT_WEAK(MPGetNextCriticalRegionID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextEventID(MPProcessID owningProcessID, MPEventID *eventID) MAC_IMPORT(MPGetNextEventID);
+pascal OSStatus MPGetNextEventID(MPProcessID owningProcessID, MPEventID *eventID) MAC_IMPORT_WEAK(MPGetNextEventID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextID(MPOpaqueIDClass kind, MPOpaqueID *id) MAC_IMPORT(MPGetNextID);
+pascal OSStatus MPGetNextID(MPOpaqueIDClass kind, MPOpaqueID *id) MAC_IMPORT_WEAK(MPGetNextID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextNotificationID(MPProcessID owningProcessID, MPNotificationID *notificationID) MAC_IMPORT(MPGetNextNotificationID);
+pascal OSStatus MPGetNextNotificationID(MPProcessID owningProcessID, MPNotificationID *notificationID) MAC_IMPORT_WEAK(MPGetNextNotificationID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextProcessID(MPProcessID *processID) MAC_IMPORT(MPGetNextProcessID);
+pascal OSStatus MPGetNextProcessID(MPProcessID *processID) MAC_IMPORT_WEAK(MPGetNextProcessID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextQueueID(MPProcessID owningProcessID, MPQueueID *queueID) MAC_IMPORT(MPGetNextQueueID);
+pascal OSStatus MPGetNextQueueID(MPProcessID owningProcessID, MPQueueID *queueID) MAC_IMPORT_WEAK(MPGetNextQueueID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextSemaphoreID(MPProcessID owningProcessID, MPSemaphoreID *semaphoreID) MAC_IMPORT(MPGetNextSemaphoreID);
+pascal OSStatus MPGetNextSemaphoreID(MPProcessID owningProcessID, MPSemaphoreID *semaphoreID) MAC_IMPORT_WEAK(MPGetNextSemaphoreID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNextTimerID(MPProcessID owningProcessID, MPTimerID *timerID) MAC_IMPORT(MPGetNextTimerID);
+pascal OSStatus MPGetNextTimerID(MPProcessID owningProcessID, MPTimerID *timerID) MAC_IMPORT_WEAK(MPGetNextTimerID);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetNotificationInfo(MPNotificationID id, PBVersion version, MPNotificationInfo *info_o) MAC_IMPORT(MPGetNotificationInfo);
+pascal OSStatus MPGetNotificationInfo(MPNotificationID id, PBVersion version, MPNotificationInfo *info_o) MAC_IMPORT_WEAK(MPGetNotificationInfo);
 #endif
 
 #if !TARGET_CPU_68K
-pascal ByteCount MPGetPageSize(MPPageSizeClass pageClass) MAC_IMPORT(MPGetPageSize);
+pascal ByteCount MPGetPageSize(MPPageSizeClass pageClass) MAC_IMPORT_WEAK(MPGetPageSize);
 #endif
 
 #if !TARGET_CPU_68K
-pascal MPPageSizeClass MPGetPageSizeClasses(void) MAC_IMPORT(MPGetPageSizeClasses);
+pascal MPPageSizeClass MPGetPageSizeClasses(void) MAC_IMPORT_WEAK(MPGetPageSizeClasses);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetQueueInfo(MPQueueID id, PBVersion version, MPQueueInfo *info_o) MAC_IMPORT(MPGetQueueInfo);
+pascal OSStatus MPGetQueueInfo(MPQueueID id, PBVersion version, MPQueueInfo *info_o) MAC_IMPORT_WEAK(MPGetQueueInfo);
 #endif
 
 #if !TARGET_CPU_68K
-pascal OSStatus MPGetSemaphoreInfo(MPSemaphoreID id, PBVersion version, MPSemaphoreInfo *info_o) MAC_IMPORT(MPGetSemaphoreInfo);
+pascal OSStatus MPGetSemaphoreInfo(MPSemaphoreID id, PBVersion version, MPSemaphoreInfo *info_o) MAC_IMPORT_WEAK(MPGetSemaphoreInfo);
 #endif
 
 #ifdef __cplusplus

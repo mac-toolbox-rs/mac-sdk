@@ -8,8 +8,8 @@
  *    and initialised (_MPIsFullyInitialized, the test Apple's
  *    MPLibraryIsLoaded makes), and DriverServicesLib's clock. The library is
  *    imported weakly, so each function's address is tested first; the test
- *    goes through a volatile, because the headers do not declare the
- *    functions weak and clang would fold it to true.
+ *    goes through a volatile, so that clang cannot fold it to true also
+ *    where a header does not declare the function weak.
  *  - The thread record (struct mp_thread): errno, the pthread key values,
  *    the stack bounds, the join state and a binary semaphore the task
  *    sleeps on. A task finds its record in a task storage slot. The main

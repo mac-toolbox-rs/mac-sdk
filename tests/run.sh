@@ -173,7 +173,9 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
   # The C library on an old System is 68k only.
   CLANG="$CLANG" python3 tools/macapp.py --cpu 68k --lib "$APPS/lib" \
     -o "$APPS/oldsys-68k.bin" -- -Wall -Werror tests/oldsys.c >/dev/null
-  # OpenGL is PowerPC only.
+  # OpenGL and the weak libraries are PowerPC only.
+  CLANG="$CLANG" python3 tools/macapp.py --cpu ppc --lib "$APPS/lib" \
+    -o "$APPS/weak-ppc.bin" -- -Wall -Werror tests/weak.c >/dev/null
   CLANG="$CLANG" python3 tools/macapp.py --cpu ppc --lib "$APPS/lib" \
     -o "$APPS/gl-ppc.bin" -- -Wall -Werror tests/gl.c >/dev/null
   if python3 -c "import unicorn" 2>/dev/null; then
@@ -284,6 +286,14 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
       if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
         echo "Open Transport on a $c:"; cat "$APPS/sim.txt"; exit 1
       fi
+    done
+    # The address of a function is 0 when its weak library is not there.
+    for opt in "" --nubus; do
+      python3 tools/simppc.py --files $opt "$APPS/weak-ppc.bin" >"$APPS/sim.txt" ||
+        { cat "$APPS/sim.txt"; exit 1; }
+      case $opt in --nubus) want=no ;; *) want=yes ;; esac
+      grep -q "^UpTime $want, MPCreateTask no" "$APPS/sim.txt" ||
+        { echo "weak imports $opt:"; cat "$APPS/sim.txt"; exit 1; }
     done
     # OpenGL and AGL, over the PowerPC simulator's fake OpenGL.
     python3 tools/simppc.py --files "$APPS/gl-ppc.bin" >"$APPS/sim.txt" ||
