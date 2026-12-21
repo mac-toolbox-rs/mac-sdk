@@ -730,7 +730,6 @@ class FakeOS:
         self.forks = {}         # name -> resource fork (bytearray)
         self.types = {}         # name -> (type, creator)
         self.open = {}          # refNum -> [name, mark]
-        self.next_ref = 100
         self.blocks = {}        # address -> size
         self.top = HEAP_AT
         self.heap_end = HEAP_END
@@ -1254,9 +1253,10 @@ class FakeOS:
                 rsrc = op == 0xA00A
                 if rsrc:
                     self.forks.setdefault(n, bytearray())
-                self.next_ref += 2
-                self.open[self.next_ref] = [n, 0, rsrc]
-                self.w16(pb + 24, self.next_ref)
+                new = next(r for r in range(102, 0x7FFF, 2)
+                           if r not in self.open)
+                self.open[new] = [n, 0, rsrc]
+                self.w16(pb + 24, new)
         elif op == 0xA001:                      # Close
             del self.open[ref]
         elif op in (0xA002, 0xA003):            # Read, Write
@@ -1523,7 +1523,7 @@ def main():
                 if made:
                     uc.mem_write(made, struct.pack(">I", threads.new(regs, base)))
         elif call == 4:                         # DisposeThread
-            tid = struct.unpack(">I", args[:4])[0]
+            tid = struct.unpack(">HII", args)[2]
             if tid == threads.cur:
                 end = True
             elif not threads.dispose(tid):

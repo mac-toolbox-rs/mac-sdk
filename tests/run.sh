@@ -159,6 +159,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/thread-$cpu.bin" -- -Wall -Werror tests/thread.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+      -o "$APPS/atthread-$cpu.bin" -- -Wall -Werror tests/atthread.c >/dev/null
+    CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/net-$cpu.bin" -- -Wall -Werror tests/net.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/ot-$cpu.bin" -- -Wall -Werror tests/ot.c >/dev/null
@@ -241,6 +243,15 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "threads on PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # Folder descriptors and the calls on them, in four threads.
+    for sim in "sim68k.py --os --exit-anywhere --steps 20000000" simppc.py; do
+      case $sim in sim68k*) app=atthread-68k ;; *) app=atthread-ppc ;; esac
+      python3 tools/$sim --files "$APPS/$app.bin" >"$APPS/sim.txt" ||
+        { cat "$APPS/sim.txt"; exit 1; }
+      if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
+        echo "folder descriptors in threads ($sim):"; cat "$APPS/sim.txt"; exit 1
+      fi
+    done
     # The C library on a System without Gestalt, on the 64K ROM, which
     # has no HFS calls either, and on a System that has them.
     for sys in "" --system6 --rom64k; do
