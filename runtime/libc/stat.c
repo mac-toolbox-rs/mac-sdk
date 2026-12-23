@@ -196,15 +196,15 @@ int lstat(const char *restrict path, struct stat *restrict st) {
   return stat(path, st);
 }
 
-/* Gets the information of an open file. The console descriptors 0 to 2
-   are character devices. */
+/* Gets the information of an open file. A console descriptor is a
+   character device. */
 int fstat(int fd, struct stat *st) {
   FCBPBRec fcb;
   CInfoPBRec pb;
   Str255 name;
   OSErr err;
   short ref;
-  if (fd >= 0 && fd < 3) {
+  if (__mac_fd_console(fd)) {
     memset(st, 0, sizeof *st);
     st->st_mode = S_IFCHR | 0666;
     return 0;

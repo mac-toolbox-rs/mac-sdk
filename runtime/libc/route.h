@@ -90,8 +90,13 @@
 #define openat __mac_blue_openat
 #define unlinkat __mac_blue_unlinkat
 #define fchmodat __mac_blue_fchmodat
+#define mkdirat __mac_blue_mkdirat
+#define renameat __mac_blue_renameat
+#define readlinkat __mac_blue_readlinkat
+#define fchdir __mac_blue_fchdir
 #define fdopendir __mac_blue_fdopendir
 #define truncate __mac_blue_truncate
 #define utimes __mac_blue_utimes
 #define statvfs __mac_blue_statvfs
+#define fstatvfs __mac_blue_fstatvfs
 #endif

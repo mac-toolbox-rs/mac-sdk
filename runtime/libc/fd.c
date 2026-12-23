@@ -1,16 +1,20 @@
 /* File descriptors over the File Manager: open, close, read, write,
- * lseek, pread, pwrite, dup, dup2, fcntl and fsync. Descriptors 0, 1 and 2 are the console (stdin reads from
- * input.c, stdout and stderr write to console.c); the others are open
- * data forks, folders, pipes or sockets (see __mac_fd_new).
+ * lseek, pread, pwrite, dup, dup2, fcntl and fsync. Descriptors 0, 1 and
+ * 2 are the console (stdin reads from input.c, stdout and stderr write to
+ * console.c) until dup2 puts something else there; the others are open
+ * data forks, folders, pipes, sockets (see __mac_fd_new) or copies of a
+ * console descriptor.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include "macos.h"
 #include "mp.h"
@@ -44,6 +48,7 @@ struct ofd {
 };
 
 static struct ofd ofds[NFD];
+/* Descriptors 0 to 2 with no description are the console. */
 static struct {
   struct ofd *o;
   char cloexec;
@@ -114,12 +119,23 @@ static int final(struct ofd *o) {
   return r;
 }
 
+/* Tells if fd is 0, 1 or 2 and still the console it was at the start. */
+static int std_console(int fd) {
+  int r;
+  if (fd < 0 || fd > 2)
+    return 0;
+  TLOCK();
+  r = !fds[fd].o;
+  TUNLOCK();
+  return r;
+}
+
 /* Takes a call reference on the description of fd: it stays (and so does
    its object) until put, also when fd is closed meanwhile. */
 static struct ofd *get(int fd) {
   struct ofd *o = NULL;
   TLOCK();
-  if (fd >= 3 && fd < NFD && (o = fds[fd].o) != NULL)
+  if (fd >= 0 && fd < NFD && (o = fds[fd].o) != NULL)
     o->calls++;
   TUNLOCK();
   if (!o) {
@@ -197,6 +213,79 @@ static int free_slot(int min) {
     if (!fds[fd].o)
       return fd;
   return -1;
+}
+
+/* Reads from the console. */
+static long console_in(void *buf, size_t n) {
+  long count;
+  if (!__mac_host_read(buf, n, &count))
+    count = __mac_console_read(buf, n);
+  if (count < 0)
+    errno = EIO;
+  return count;
+}
+
+/* Writes to the console as descriptor fd (1 or 2). */
+static long console_out(int fd, const void *buf, size_t n) {
+  if (!__mac_host_write(fd, buf, n))
+    __mac_console_write(buf, n);
+  return (long)n;
+}
+
+/* The functions of a copy of a console descriptor (dup, dup2). The object
+   is the number of the first descriptor, 0 to 2: stdout and stderr stay
+   apart for a host that reads them (hostcon.c). */
+static long con_read(void *obj, void *buf, size_t n, int nonblock) {
+  (void)obj, (void)nonblock;
+  return console_in(buf, n);
+}
+
+static long con_write(void *obj, const void *buf, size_t n, int nonblock) {
+  (void)nonblock;
+  return console_out((int)(long)obj, buf, n);
+}
+
+static short con_ready(void *obj) {
+  (void)obj;
+  return POLLIN | POLLOUT;
+}
+
+static int con_close(void *obj) {
+  (void)obj;
+  return 0;
+}
+
+static long con_nread(void *obj) {
+  (void)obj;
+  return 0;
+}
+
+static const struct __mac_fd_ops con_ops = {
+  con_read, con_write, con_ready, con_close, con_nread, S_IFCHR,
+  NULL, NULL, NULL,
+};
+
+/* The description of fd for a new descriptor (the table lock held), with
+   one more descriptor counted. A console descriptor that has none gets a
+   new one, which only the copy names. NULL when fd is not open (*err gets
+   EBADF) or there is no free description (EMFILE). */
+static struct ofd *share(int fd, int *err) {
+  struct ofd *o = fd >= 0 && fd < NFD ? fds[fd].o : NULL;
+  if (o) {
+    o->nfds++;
+    return o;
+  }
+  *err = EBADF;
+  if (fd < 0 || fd > 2)
+    return NULL;
+  *err = EMFILE;
+  o = new_ofd();
+  if (o) {
+    o->flags = fd == 0 ? O_RDONLY : O_WRONLY;
+    o->ops = &con_ops;
+    o->obj = (void *)(long)fd;
+  }
+  return o;
 }
 
 /* Gives a descriptor for a file or an object, or -1 with EMFILE. */
@@ -392,20 +481,21 @@ int open(const char *path, int flags, ...) {
 /* Closes fd. The file, pipe or socket closes when its last descriptor
    closes and no other thread is in one of its calls; a socket that another
    thread waits in is told first (abort), and that thread's call comes back
-   with an error. */
+   with an error. Descriptors 0 to 2 are never without a use: the console
+   stays open, and one that dup2 changed is the console again. */
 int close(int fd) {
   struct ofd *o;
-  int what;
-  if (fd >= 0 && fd < 3)
-    return 0;
+  int what = 0;
   TLOCK();
-  o = fd >= 3 && fd < NFD ? fds[fd].o : NULL;
+  o = fd >= 0 && fd < NFD ? fds[fd].o : NULL;
   if (o) {
     fds[fd].o = NULL;
     what = drop(o);
   }
   TUNLOCK();
   if (!o) {
+    if (fd >= 0 && fd < 3)
+      return 0;
     errno = EBADF;
     return -1;
   }
@@ -423,12 +513,8 @@ int __mac_fd_new(const struct __mac_fd_ops *ops, void *obj, int flags) {
 void *__mac_fd_obj(int fd, const struct __mac_fd_ops *ops, int *flags) {
   struct ofd *o;
   void *obj = NULL;
-  if (fd >= 0 && fd < 3) {
-    errno = ENOTSOCK;
-    return 0;
-  }
   TLOCK();
-  o = fd >= 3 && fd < NFD ? fds[fd].o : NULL;
+  o = fd >= 0 && fd < NFD ? fds[fd].o : NULL;
   if (o && o->ops && (!ops || o->ops == ops)) {
     obj = o->obj;
     if (flags)
@@ -436,13 +522,13 @@ void *__mac_fd_obj(int fd, const struct __mac_fd_ops *ops, int *flags) {
   }
   TUNLOCK();
   if (!obj)
-    errno = o ? ENOTSOCK : EBADF;
+    errno = o || (fd >= 0 && fd < 3) ? ENOTSOCK : EBADF;
   return obj;
 }
 
 void *__mac_fd_get(int fd, const struct __mac_fd_ops *ops, int *flags, void **h) {
   struct ofd *o;
-  if (fd >= 0 && fd < 3) {
+  if (std_console(fd)) {
     errno = ENOTSOCK;
     return 0;
   }
@@ -476,64 +562,37 @@ void __mac_fd_put(void *h) {
 const struct __mac_fd_ops *__mac_fd_ops(int fd) {
   const struct __mac_fd_ops *ops = NULL;
   TLOCK();
-  if (fd >= 3 && fd < NFD && fds[fd].o)
+  if (fd >= 0 && fd < NFD && fds[fd].o)
     ops = fds[fd].o->ops;
   TUNLOCK();
   return ops;
 }
 
-/* Makes descriptor to (3 or more) a copy of descriptor from. The two
-   share the file and its offset. */
-static int copy_fd(int from, int to, int cloexec) {
-  struct ofd *o, *old = NULL;
-  int what = 0;
-  if (from >= 0 && from < 3) {
-    errno = EINVAL;            /* the console has no descriptor slot */
-    return -1;
-  }
-  TLOCK();
-  o = from >= 3 && from < NFD ? fds[from].o : NULL;
-  if (o && to != from) {
-    old = fds[to].o;
-    if (old)
-      what = drop(old);
-    fds[to].o = o;
-    fds[to].cloexec = (char)cloexec;
-    o->nfds++;
-  }
-  TUNLOCK();
-  if (!o) {
-    errno = EBADF;
-    return -1;
-  }
-  if (old)
-    after_drop(old, what);
-  return to;
-}
-
-/* Gives the lowest free descriptor that is min or more, and makes it a
-   copy of from, in one step. */
+/* Gives the lowest free descriptor that is min or more (and 3 or more),
+   and makes it a copy of from, in one step. The two share the file and its
+   offset. */
 static int dup_from(int from, int min, int cloexec) {
-  struct ofd *o;
-  int to = -1;
-  if (from >= 0 && from < 3) {
+  struct ofd *o = NULL;
+  int to, err = EMFILE;
+  if (min < 0 || min >= NFD) {
     errno = EINVAL;
     return -1;
   }
   TLOCK();
-  o = from >= 3 && from < NFD ? fds[from].o : NULL;
-  if (o && (to = free_slot(min)) >= 0) {
+  to = free_slot(min);
+  if (to >= 0)
+    o = share(from, &err);
+  else if (from < 0 || from >= NFD || (from > 2 && !fds[from].o))
+    err = EBADF;
+  if (o) {
     fds[to].o = o;
     fds[to].cloexec = (char)cloexec;
-    o->nfds++;
   }
   TUNLOCK();
   if (!o) {
-    errno = EBADF;
+    errno = err;
     return -1;
   }
-  if (to < 0)
-    errno = EMFILE;
   return to;
 }
 
@@ -542,13 +601,36 @@ int dup(int fd) {
   return dup_from(fd, 3, 0);
 }
 
-/* Makes descriptor to a copy of descriptor fd. */
+/* Makes descriptor to a copy of descriptor fd. With to 0, 1 or 2 the
+   standard input or output is then that file, pipe or socket; a copy that
+   dup made before of the console descriptor puts the console back. */
 int dup2(int fd, int to) {
-  if (to < 3 || to >= NFD) {
+  struct ofd *o, *old = NULL;
+  int what = 0, err = EBADF, same;
+  if (to < 0 || to >= NFD) {
     errno = EBADF;
     return -1;
   }
-  return copy_fd(fd, to, 0);
+  TLOCK();
+  same = fd == to && (fds[fd].o || fd < 3);
+  o = fd == to ? NULL : share(fd, &err);
+  if (o) {
+    old = fds[to].o;
+    if (old)
+      what = drop(old);
+    fds[to].o = o;
+    fds[to].cloexec = 0;
+  }
+  TUNLOCK();
+  if (same)
+    return to;
+  if (!o) {
+    errno = err;
+    return -1;
+  }
+  if (old)
+    after_drop(old, what);
+  return to;
 }
 
 /* The fcntl commands for descriptors: F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD,
@@ -562,8 +644,6 @@ int fcntl(int fd, int cmd, ...) {
   va_start(ap, cmd);
   arg = va_arg(ap, int);
   va_end(ap);
-  if (fd >= 0 && fd < 3)
-    return cmd == F_GETFL ? (fd == 0 ? O_RDONLY : O_WRONLY) : 0;
   switch (cmd) {
   case F_DUPFD:
     return dup_from(fd, arg, 0);
@@ -572,8 +652,10 @@ int fcntl(int fd, int cmd, ...) {
     return dup_from(fd, arg, 1);
 #endif
   }
+  if (std_console(fd))
+    return cmd == F_GETFL ? (fd == 0 ? O_RDONLY : O_WRONLY) : 0;
   TLOCK();
-  o = fd >= 3 && fd < NFD ? fds[fd].o : NULL;
+  o = fd >= 0 && fd < NFD ? fds[fd].o : NULL;
   if (o) {
     switch (cmd) {
     case F_GETFD:
@@ -613,7 +695,7 @@ int fsync(int fd) {
   FCBPBRec fcb;
   OSErr err;
   struct ofd *o;
-  if (fd >= 0 && fd < 3)
+  if (std_console(fd))
     return 0;
   if (!(o = use(fd)))
     return -1;
@@ -705,18 +787,14 @@ static OSErr file_io(struct ofd *o, int wr, void *buf, long *count, long pos, in
   return done > 0 && err != eofErr ? noErr : err; /* the bytes done, as POSIX */
 }
 
-/* Reads up to n bytes from fd (the console for descriptor 0). */
+/* Reads up to n bytes from fd (the console for descriptor 0, unless dup2
+   changed it). */
 ssize_t read(int fd, void *buf, size_t n) {
   long count = (long)n;
   OSErr err;
   struct ofd *o;
-  if (fd == 0) {
-    if (!__mac_host_read(buf, n, &count))
-      count = __mac_console_read(buf, n);
-    if (count < 0)
-      errno = EIO;
-    return count;
-  }
+  if (fd == 0 && std_console(fd))
+    return console_in(buf, n);
   if (!(o = use(fd)))
     return -1;
   if ((o->flags & O_ACCMODE) == O_WRONLY) {
@@ -738,16 +816,14 @@ ssize_t read(int fd, void *buf, size_t n) {
   return count;
 }
 
-/* Writes n bytes to fd (the console for descriptors 1 and 2). */
+/* Writes n bytes to fd (the console for descriptors 1 and 2, unless dup2
+   changed them). */
 ssize_t write(int fd, const void *buf, size_t n) {
   long count = (long)n;
   OSErr err;
   struct ofd *o;
-  if (fd == 1 || fd == 2) {
-    if (!__mac_host_write(fd, buf, n))
-      __mac_console_write(buf, n);
-    return (ssize_t)n;
-  }
+  if (fd != 0 && std_console(fd))
+    return console_out(fd, buf, n);
   if (!(o = use(fd)))
     return -1;
   if ((o->flags & O_ACCMODE) == O_RDONLY) {
@@ -776,7 +852,7 @@ off_t lseek(int fd, off_t offset, int whence) {
   ParamBlockRec pb;
   OSErr err;
   struct ofd *o;
-  if (fd >= 0 && fd < 3) {
+  if (std_console(fd)) {
     errno = ESPIPE;
     return -1;
   }
@@ -836,7 +912,7 @@ ssize_t pread(int fd, void *buf, size_t n, off_t offset) {
   long count = (long)n;
   OSErr err;
   struct ofd *o;
-  if (fd >= 0 && fd < 3) {
+  if (std_console(fd)) {
     errno = ESPIPE;
     return -1;
   }
@@ -864,7 +940,7 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t offset) {
   long count = (long)n;
   OSErr err;
   struct ofd *o;
-  if (fd >= 0 && fd < 3) {
+  if (std_console(fd)) {
     errno = ESPIPE;
     return -1;
   }
@@ -902,15 +978,19 @@ long __mac_fd_tell(int fd) {
 short __mac_fd_ref(int fd) {
   short ref = 0;
   TLOCK();
-  if (fd >= 3 && fd < NFD && fds[fd].o && !fds[fd].o->ops)
+  if (fd >= 0 && fd < NFD && fds[fd].o && !fds[fd].o->ops)
     ref = fds[fd].o->ref;
   TUNLOCK();
   return ref;
 }
 
+int __mac_fd_console(int fd) {
+  return std_console(fd) || __mac_fd_ops(fd) == &con_ops;
+}
+
 /* Tells if fd is the console. */
 int isatty(int fd) {
-  if (fd >= 0 && fd < 3)
+  if (__mac_fd_console(fd))
     return 1;
   errno = ENOTTY;
   return 0;

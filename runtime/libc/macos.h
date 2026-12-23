@@ -162,6 +162,10 @@ void *__mac_fd_hold(int fd, const struct __mac_fd_ops **ops, void **obj);
    (route.c then routes the call to the main thread). */
 int __mac_fd_direct(int fd);
 
+/* 1 when fd is the console: 0, 1 or 2 (unless dup2 put something else
+   there), or a copy of one of them. */
+int __mac_fd_console(int fd);
+
 /* The offset of file descriptor fd (FIONREAD), or -1. */
 long __mac_fd_tell(int fd);
 
