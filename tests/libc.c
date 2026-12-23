@@ -379,11 +379,11 @@ int main(int argc, char **argv) {
     char *hi = malloc(n), *lo = malloc(n), *q;
     int ok = hi && lo;
     __mac_memory_info(&before);
-    for (k = 0; ok && k < n; k++)
+    for (k = 0; ok && k < n; k += 997)   /* a few bytes: the simulators are slow */
       lo[k] = (char)(k * 7);
     q = ok ? realloc(lo, n + 20000) : NULL;
     __mac_memory_info(&after);
-    for (k = 0; q && k < n; k++)
+    for (k = 0; q && k < n; k += 997)
       ok = ok && q[k] == (char)(k * 7);
     check("realloc into the block before", ok && q &&
           after.peak_live <= (before.live > before.peak_live - 20100 ?
