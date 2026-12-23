@@ -37,6 +37,10 @@ have the function. A program can find the failure and continue.
 | `fchmod` | The same as `chmod`, for an open file. |
 | `getgroups` | No other groups (0). |
 | `getsid` | The program is the only process of its session. |
+| `getrlimit`, `setrlimit` | There are no limits: `getrlimit` gives `RLIM_INFINITY`, and `setrlimit` succeeds and keeps nothing. |
+| `getrusage` | The user time is the time of `CLOCK_MONOTONIC`, because Mac OS does not count the processor time of a program. All other values are 0. |
+| `getpagesize` | 4096. |
+| `alarm` | It sends no signal and gives 0. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
 | `flock` | It always succeeds: no other program uses the lock. |
@@ -53,6 +57,8 @@ have the function. A program can find the failure and continue.
 | --- | --- |
 | `fork`, `execve` and the other `exec` functions | `ENOSYS` |
 | `waitpid` | `ECHILD` |
+| `sigaltstack` | `ENOSYS` |
+| `setsid` | `EPERM` (the program is the leader of its session) |
 | `posix_spawn`, `posix_spawnp` | `ENOSYS` (the file action functions succeed and keep nothing) |
 | `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush` | `ENOTTY` |
 
