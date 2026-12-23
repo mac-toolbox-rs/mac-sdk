@@ -1389,31 +1389,29 @@ void *__mac_pool_realloc(void *old, size_t n) {
         return old;
       }
       if (!(b->head & PINUSE)) {
-        /* grow into the free block before (and the one after): the data
-           moves down. The joined block is marked in use first, so nothing
-           else touches it while it moves without the lock. */
+        /* grow into the end of the free block before (and all of the one
+           after): the data moves down. Only what the block needs is taken,
+           before the lock is left for the copy: the rest stays free for the
+           other tasks, and a large block stays at the high end. */
         struct block *pv = (struct block *)((char *)b - b->prev_size);
         size_t all = SIZE(pv) + have + ((nx->head & INUSE) ? 0 : SIZE(nx));
         if (all >= size) {
-          size_t pin = pv->head & PINUSE;
+          struct block *to = pv;
           unlink_free(a, pv);
           if (!(nx->head & INUSE))
             unlink_free(a, nx);
-          pv->head = all | INUSE | pin;
-          NEXT(pv)->head |= PINUSE;
-          count_live((long)(all - have));
-          UNLOCK();
-          memmove(PAYLOAD(pv), old, have - HDR);
-          LOCK();
           if (all - size >= MINBLOCK) {
-            struct block *rest = (struct block *)((char *)pv + size);
-            rest->head = (all - size) | INUSE | PINUSE;
-            pv->head = size | INUSE | pin;
-            count_live(-(long)(all - size));
-            give(a, rest);
+            /* size > have + SIZE(nx) here, so to is in the free block */
+            to = (struct block *)((char *)pv + (all - size));
+            make_free(a, pv, all - size, pv->head & PINUSE);
+            to->head = size | INUSE;
+          } else {
+            to->head = all | INUSE | (pv->head & PINUSE);
           }
+          NEXT(to)->head |= PINUSE;
+          count_live((long)(SIZE(to) - have));
           UNLOCK();
-          return PAYLOAD(pv);
+          return memmove(PAYLOAD(to), old, have - HDR);
         }
       }
     }
