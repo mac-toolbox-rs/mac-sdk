@@ -55,6 +55,37 @@ int __mac_errno(OSErr err);
  * 0, or -1 with errno set when the path is too long. */
 int __mac_path(const char *path, Str255 out);
 
+/* The same. When the path's last part is a name of more than 31 characters
+ * and there is no such item, MAC_PATH_FILE and MAC_PATH_FOLDER make an
+ * empty one, and the result is 1. MAC_PATH_RENAME is for rename, which
+ * holds the replace lock (mp.h): it does not wait for a rename. */
+enum { MAC_PATH_FIND, MAC_PATH_FILE, MAC_PATH_FOLDER, MAC_PATH_RENAME };
+int __mac_path_for(const char *path, Str255 out, int how);
+
+/* Names of more than 31 characters (longname.c; Mac OS 9). */
+#if defined(__powerpc__)
+/* 1 when the File Manager has the calls for them. */
+int __mac_long_names(void);
+/* The alias of the item with the long name c (len characters) in the folder
+ * of a Mac path; how is as for __mac_path_for, and *made is 1 when it made
+ * the item. */
+OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, int *made,
+                       Str255 alias);
+/* Puts the whole name in name, when it is the alias of an item in folder
+ * dir of volume vref. */
+void __mac_long_name(short vref, long dir, Str255 name);
+/* Gives the item of a Mac path the long name c. */
+OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len);
+#else
+#define __mac_long_names() 0
+#define __mac_long_alias(folder, c, len, how, made, alias) ((void)(how), bdNamErr)
+#define __mac_long_name(vref, dir, name) ((void)0)
+#define __mac_long_rename(name, c, len) ((void)(len), bdNamErr)
+#endif
+
+/* Sets the type and the creator of the file of a Mac path (fd.c). */
+void __mac_set_type(StringPtr name, OSType type, OSType creator);
+
 /* The File Manager reference number of file descriptor fd, or 0 when fd
    is not an open file (the console, or a closed descriptor). */
 short __mac_fd_ref(int fd);

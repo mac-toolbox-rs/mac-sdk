@@ -86,7 +86,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
     pb->dirInfo.ioFDirIndex = -1;
   } else {
     if (__mac_path(path, name) < 0)
-      return bdNamErr;
+      return errno == ENOENT ? fnfErr : bdNamErr;
     pb->hFileInfo.ioNamePtr = name;
   }
   if (!__mac_has_hfs()) {
@@ -263,9 +263,11 @@ int mkdir(const char *path, mode_t mode) {
   HParamBlockRec pb;
   Str255 name;
   OSErr err;
+  int made;
   (void)mode;
-  if (__mac_path(path, name) < 0)
-    return -1;
+  made = __mac_path_for(path, name, MAC_PATH_FOLDER);
+  if (made)
+    return made < 0 ? -1 : 0;
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);

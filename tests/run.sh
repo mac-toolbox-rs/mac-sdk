@@ -152,6 +152,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+      -o "$APPS/longname-$cpu.bin" -- -Wall -Werror tests/longname.c >/dev/null
+    CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/exit-$cpu.bin" -- -Wall -Werror tests/exit.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
@@ -224,6 +226,17 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
           echo "rename ($sim $opt):"; cat "$APPS/sim.txt"; exit 1
         fi
       done
+    done
+    # Names of more than 31 characters on a System without the calls for them.
+    # Those calls are weak imports: the program must start without them.
+    # (That long names work is checked on Mac OS 9.)
+    for sim in "sim68k.py --os --exit-anywhere" simppc.py; do
+      case $sim in sim68k*) app=longname-68k ;; *) app=longname-ppc ;; esac
+      python3 tools/$sim --files "$APPS/$app.bin" >"$APPS/sim.txt" ||
+        { cat "$APPS/sim.txt"; exit 1; }
+      if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
+        echo "longname ($sim):"; cat "$APPS/sim.txt"; exit 1
+      fi
     done
     n=0
     until [ $n -gt 0 ] && grep -q "none failed" "$APPS/sim.txt"; do

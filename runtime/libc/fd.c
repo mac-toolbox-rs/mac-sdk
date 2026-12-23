@@ -266,19 +266,26 @@ static OSErr new_file(StringPtr name) {
   pb.fileParam.ioVRefNum = vref;
   pb.fileParam.ioDirID = dir;
   err = FMPB(PBHCreateSync, &pb);
-  if (err != noErr)
-    return err;
+  if (err == noErr)
+    __mac_set_type(name, _ftype, _fcreator);
+  return err;
+}
+
+void __mac_set_type(StringPtr name, OSType type, OSType creator) {
+  HParamBlockRec pb;
+  short vref;
+  long dir;
+  __mac_cwd(&vref, &dir);
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   pb.fileParam.ioVRefNum = vref;
   pb.fileParam.ioDirID = dir;
   if (FMPB(PBHGetFInfoSync, &pb) == noErr) {
-    pb.fileParam.ioFlFndrInfo.fdType = _ftype;
-    pb.fileParam.ioFlFndrInfo.fdCreator = _fcreator;
+    pb.fileParam.ioFlFndrInfo.fdType = type;
+    pb.fileParam.ioFlFndrInfo.fdCreator = creator;
     pb.fileParam.ioDirID = dir;
     FMPB(PBHSetFInfoSync, &pb);
   }
-  return noErr;
 }
 
 /* Opens the data fork of a file, and makes it if O_CREAT is set. A path
@@ -288,7 +295,7 @@ int open(const char *path, int flags, ...) {
   Str255 name;
   HParamBlockRec pb;
   OSErr err;
-  int fd, acc = flags & O_ACCMODE, rsrc;
+  int fd, acc = flags & O_ACCMODE, rsrc, made;
   char file[PATH_MAX];
   size_t len = fork_suffix(path, &rsrc);
   short vref;
@@ -303,9 +310,12 @@ int open(const char *path, int flags, ...) {
     file[len] = 0;
     path = file;
   }
-  if (__mac_path(path, name) < 0)
+  made = __mac_path_for(path, name, flags & O_CREAT ? MAC_PATH_FILE : MAC_PATH_FIND);
+  if (made < 0)
     return -1;
-  {
+  if (made) {
+    __mac_set_type(name, _ftype, _fcreator);
+  } else {
     /* A named pipe (mkfifo) is a file of type 'fifo' (unix.c), which only
        the main thread may open. A folder gives a folder descriptor (at.c). */
     CInfoPBRec ci;
@@ -327,7 +337,7 @@ int open(const char *path, int flags, ...) {
       }
     }
   }
-  if (flags & O_CREAT) {
+  if ((flags & O_CREAT) && !made) {
     __mac_create_begin(); /* not inside a listing or a rename (mp.h) */
     err = new_file(name);
     __mac_create_end();

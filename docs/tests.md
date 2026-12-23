@@ -12,7 +12,7 @@ against the ROM, and links every example into a fat application. With
 with `PICOLIBC_SRC` set as well it builds the C library and runs its
 tests (`tests/libc.c`, `tests/rename.c`, `tests/exit.c`, `tests/oldsys.c`,
 `tests/console.c`, `tests/thread.c`, `tests/atthread.c`,
-`tests/renamethread.c`, `tests/weak.c`,
+`tests/renamethread.c`, `tests/longname.c`, `tests/weak.c`,
 `tests/net.c`, `tests/ot.c` and the soft float test,
 `tests/softfloat68k.c`). It also builds libc++ and runs `tests/cxx.cpp`,
 `tests/cxxthread.cpp` and `tests/cxx26.cpp` with it. With `GCC_SRC` set

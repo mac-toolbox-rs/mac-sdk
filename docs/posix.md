@@ -109,6 +109,28 @@ ones give them from there. A program can remove each item while it lists
 the folder, as `std::filesystem::remove_all` does. `rewinddir` reads the
 folder again.
 
+## Long file names
+
+A name in a path can have up to 255 characters on Mac OS 9 and on other
+Systems with the HFS Plus calls of the File Manager, on an HFS Plus
+volume (PowerPC programs). The older calls stop at 31 characters. For a
+longer name, the library (`runtime/libc/longname.c`) finds the item with
+the Unicode calls and gives the older calls the short name that the
+System makes for it (such as `librustc_std_workspace#C0C.rlib`). The
+program sees the full name, also from `readdir`, `getcwd` and
+`realpath`.
+
+- The program does not need these calls to start. They are weak imports,
+  and the library asks Gestalt for them. Without them, and in 68k
+  programs, a name of more than 31 characters fails as before.
+- Characters of a long name must be ASCII. If not, the call fails with
+  `ENAMETOOLONG`.
+- The full Mac path, with the short names in it, can have 255 characters.
+- `rename` with a long name takes the steps above, but the item can have
+  a free short name (`~rename00`, ...) between two steps.
+
+`tests/longname.c` checks this.
+
 ## Calls from preemptive threads
 
 With preemptive threads (PowerPC MP mode, see [Threads](threads.md)) a

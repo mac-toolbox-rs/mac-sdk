@@ -8,14 +8,19 @@
 #include "macos.h"
 
 int __mac_path(const char *path, Str255 out) {
+  return __mac_path_for(path, out, MAC_PATH_FIND);
+}
+
+int __mac_path_for(const char *path, Str255 out, int how) {
   const char *p = path;
   unsigned n = 0;
-  int slash = 0;
+  int slash = 0, made = 0;
 
   for (; *p; p++)
     if (*p == '/')
       slash = 1;
-  if (!slash) {
+  /* A long name alone is not a Mac path: no Mac path has such a part. */
+  if (!slash && !(p - path > 31 && !strchr(path, ':') && __mac_long_names())) {
     /* A Mac path (or a plain name in the current folder). */
     for (p = path; *p; p++) {
       if (n == 255)
@@ -44,6 +49,27 @@ int __mac_path(const char *path, Str255 out) {
       if (n == 255)
         goto toolong;
       out[++n] = ':';           /* "::" is the parent folder */
+    } else if (len > 31 && n && __mac_long_names()) {
+      /* The File Manager's alias for a long name (longname.c). */
+      Str255 alias;
+      const char *e = c + len;
+      OSErr err;
+      while (*e == '/')
+        e++;
+      out[0] = (unsigned char)n;
+      err = __mac_long_alias(out, c, len, *e && how != MAC_PATH_RENAME ? MAC_PATH_FIND : how, &made,
+                             alias);
+      if (err == bdNamErr)
+        goto toolong;
+      if (err != noErr) {
+        errno = __mac_errno(err);
+        return -1;
+      }
+      if (n + alias[0] + 1 > 255)
+        goto toolong;
+      memcpy(out + n + 1, alias + 1, alias[0]);
+      n += alias[0];
+      out[++n] = ':';
     } else if (len) {
       unsigned i;
       if (n + len + 1 > 255)
@@ -67,7 +93,7 @@ int __mac_path(const char *path, Str255 out) {
       n--;
   }
   out[0] = (unsigned char)n;
-  return 0;
+  return made;
 toolong:
   errno = ENAMETOOLONG;
   return -1;
