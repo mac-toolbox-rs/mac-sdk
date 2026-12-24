@@ -68,6 +68,8 @@ library then puts these folders into `/`, beside the volumes:
 | `getgroups` | No other groups (0). |
 | `umask` | It keeps the mask and gives the last one (`022` at the start). A file on the Mac has no permission bits, so the mask changes nothing. |
 | `getsid` | The program is the only process of its session. |
+| `getrusage` | The user time is the time of `CLOCK_MONOTONIC`, because Mac OS does not count the processor time of a program. All other values are 0. |
+| `alarm` | It sends no signal and gives 0. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
 | `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
@@ -92,6 +94,8 @@ library then puts these folders into `/`, beside the volumes:
 | `tcflow`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
 | `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
 | `chroot` | `ENOSYS` |
+| `sigaltstack` | `ENOSYS` |
+| `setsid` | `EPERM` (the program is the leader of its session) |
 
 `cfmakeraw` and the `cfget*speed` and `cfset*speed` functions change
 only the `struct termios`.

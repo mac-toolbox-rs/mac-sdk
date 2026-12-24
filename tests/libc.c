@@ -32,6 +32,8 @@
 #include <macmem.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+int getrusage(int, struct rusage *);   /* declared only with _XOPEN_SOURCE */
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <utime.h>
@@ -470,6 +472,18 @@ int main(int argc, char **argv) {
     printf("cwd %s\n", buf);
   }
   check_posix();
+  {
+    struct rlimit rl;
+    struct rusage r0, r1;
+    check("getrlimit", getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur == RLIM_INFINITY &&
+                           setrlimit(RLIMIT_CORE, &rl) == 0 && getrlimit(-1, &rl) < 0 &&
+                           errno == EINVAL);
+    check("getrusage", getrusage(RUSAGE_SELF, &r0) == 0 && getrusage(RUSAGE_SELF, &r1) == 0 &&
+                           !timercmp(&r1.ru_utime, &r0.ru_utime, <));
+    check("getpagesize", getpagesize() == 4096 && alarm(0) == 0);
+    check("setsid", setsid() < 0 && errno == EPERM);
+    check("sigaltstack", sigaltstack(NULL, NULL) < 0 && errno == ENOSYS);
+  }
   check_at();
   check_at2();
   check_redirect();
