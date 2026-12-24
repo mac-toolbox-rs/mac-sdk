@@ -32,6 +32,7 @@ nav:
   - "The C++ libraries": cxx-libraries.md
   - "The C++ run-time": cxx-runtime.md
   - "Threads": threads.md
+  - "Segments": segments.md
   - "POSIX functions": posix.md
   - "Networking and pipes": network.md
   - "Open Transport and MacTCP": opentransport.md

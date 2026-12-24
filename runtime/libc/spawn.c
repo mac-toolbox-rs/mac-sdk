@@ -6,7 +6,9 @@
  * Every application can be started (one with windows once: a second start
  * gives EBUSY, and mac_open brings it to the front). One that has this C library gets its
  * arguments, environment, current folder and descriptors, and gives an exit
- * status. Another runs as if the Finder had started it: its status is 0.
+ * status. Another runs as if the Finder had started it: its status is 0. A
+ * tool (background only) that ends before it takes its arguments could not
+ * start, or died at its start: waitpid gives SIGKILL, as for one that dies later.
  *
  * These calls run on the main thread, or in a proxy when an MP task makes
  * them (routes.txt).
@@ -985,7 +987,9 @@ pid_t waitpid(pid_t pid, int *status, int options) {
       if (my_con)
         show(~0UL);
       if (status)
-        *status = state == SH_EXITED ? (int)p->status : state == SH_ATTACHED ? SIGKILL : 0;
+        *status = state == SH_EXITED ? (int)p->status
+                  : state == SH_ATTACHED || (size_flags(&p->app) & modeOnlyBackground) ? SIGKILL
+                                                                                       : 0;
       free_proc(p);
       if (my_con && some == 1 && pid <= 0) {
         my_con->want = 0;

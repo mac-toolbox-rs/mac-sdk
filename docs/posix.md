@@ -210,7 +210,10 @@ change to be started so. Its parent gives it:
   A program acts on one when it calls the library.
 
 Its exit status is `waitpid`'s. A program without this library runs as if
-the Finder had started it, and its status is 0.
+the Finder had started it, and its status is 0. A tool (background only) that
+ends before it has taken its arguments could not start, or died at its start:
+its status is that of `SIGKILL`, as for one that dies later. A program with no
+memory for its arguments ends with 127.
 
 Each program is an application with memory of its own, which Mac OS takes
 back in one piece when the program ends: the free memory after many

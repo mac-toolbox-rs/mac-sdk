@@ -117,12 +117,15 @@ struct mp_thread {
   struct fm_ring *fm;            /* the slots of its task's File Manager calls (moves with the task) */
   volatile uint32_t start_wait;  /* a task's deferred start: 1 waits for the main thread, 2 started, 3 no room, 4 on the reserve (no wait) */
   unsigned long long idle_since; /* a worker: when it went idle (now_us) */
+  volatile uint32_t parked;      /* it sleeps in park(), its registers on its stack */
+  char *volatile park_sp;        /* the lowest address of its stack in use then */
 };
 
 static struct mp_thread main_rec;
 static TaskStorageIndex tls_index;
 static MPQueueID term_queue;
 static volatile uint32_t live;   /* tasks not yet ended */
+
 static int scratch_errno;        /* for a task whose record is gone */
 static const struct __mac_stack *main_stack;
 
@@ -239,6 +242,40 @@ int __mac_on_main(void) {
 void __mac_mp_nap(int ms) {
   AbsoluteTime when = AddDurationToAbsolute(ms, UpTime());
   MPDelayUntil(&when);
+}
+
+/* ---- safepoints ----
+
+   segment.c frees code that nothing uses. What a task uses is on its stack
+   (return addresses, saved registers) and in its registers, which nobody else
+   can read while the task is preempted. So a task that goes to sleep in the C
+   library first writes its registers on its stack and says where the stack
+   ends (parked). The main thread stops the world: it sets world_stop, and
+   when all tasks are parked it may read their stacks. A task that wakes while
+   world_stop is set stays parked until it is clear. A task that computes is
+   not waited for longer than a few milliseconds: the main thread gives up. */
+static volatile uint32_t world_stop;
+
+/* Sleeps on t's semaphore for d at most, or until a time (sem 0). */
+static __attribute__((noinline)) void park(struct mp_thread *t, MPSemaphoreID sem, Duration d,
+                                           AbsoluteTime *until) {
+  jmp_buf registers;
+  setjmp(registers); /* never jumped to */
+  __asm__ volatile("" : : "r"(registers) : "memory");
+  t->park_sp = __builtin_frame_address(0);
+  __atomic_store_n(&t->parked, 1, __ATOMIC_SEQ_CST);
+  if (sem)
+    MPWaitOnSemaphore(sem, d);
+  else
+    MPDelayUntil(until);
+  for (;;) {
+    __atomic_store_n(&t->parked, 0, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&world_stop, __ATOMIC_SEQ_CST))
+      break;
+    __atomic_store_n(&t->parked, 1, __ATOMIC_SEQ_CST);
+    __mac_mp_nap(1);
+  }
+  __asm__ volatile("" : : "r"(registers) : "memory");
 }
 
 /* 0 on the main thread (and the C library's proxy threads, which are
@@ -376,7 +413,7 @@ static int futex_wait(volatile uint32_t *addr, uint32_t expected, unsigned long 
           break;
         d = duration_of(deadline - now);
       }
-      MPWaitOnSemaphore(t->sem, d); /* stale signals only cause another turn */
+      park(t, t->sem, d, NULL); /* stale signals only cause another turn */
     }
   } else {
     while (!__atomic_load_n(&w.woken, __ATOMIC_ACQUIRE)) {
@@ -1148,7 +1185,7 @@ void __mac_mp_block(unsigned long long deadline) {
       return;
     d = duration_of(deadline - now);
   }
-  MPWaitOnSemaphore(t->sem, d);
+  park(t, t->sem, d, NULL);
 }
 
 /* ---- requests to the main thread ---- */
@@ -1637,7 +1674,8 @@ int __mac_mp_nanosleep(const struct timespec *req) {
   unsigned long long us = (unsigned long long)req->tv_sec * 1000000 +
                           (unsigned long)((req->tv_nsec + 999) / 1000);
   unsigned long long end = now_us() + us;
-  if (task_self()) {
+  struct mp_thread *t = task_self();
+  if (t) {
     __mac_mp_task_check();
     while (now_us() < end) {
       unsigned long long left = end - now_us();
@@ -1647,7 +1685,7 @@ int __mac_mp_nanosleep(const struct timespec *req) {
       if (left > NAP_US)
         left = NAP_US;          /* pthread_kill does not wake it */
       when = AddDurationToAbsolute(duration_of(left), UpTime());
-      MPDelayUntil(&when);
+      park(t, 0, 0, &when);
     }
     return 0;
   }
@@ -1852,6 +1890,53 @@ static struct mp_thread *pending_workers;   /* deferred starts, oldest last */
 static struct mp_thread *free_records;      /* records without a task */
 static volatile long workers_lock;
 static volatile uint32_t workers_made, workers_busy;
+
+/* Main thread: 1 when every task is parked, and stays so until
+   __mac_mp_start_world; 0 when one is not (the world runs on). */
+int __mac_mp_stop_world(void) {
+  int turn;
+  if (!__mac_mp)
+    return 1;
+  if (__mac_mp_on_task())
+    return 0;
+  __atomic_store_n(&world_stop, 1, __ATOMIC_SEQ_CST);
+  for (turn = 0; turn < 8; turn++) {
+    uint32_t tasks = 0;
+    int i, running = 0;
+    for (i = 0; i < NSLOTS; i++) {
+      struct mp_thread *t = slots[i].rec;
+      if (!t)
+        continue;
+      tasks++;
+      /* a stack pointer elsewhere: the program runs on a stack of its own */
+      if (!__atomic_load_n(&t->parked, __ATOMIC_SEQ_CST) || t->park_sp < slots[i].lo ||
+          t->park_sp >= slots[i].hi)
+        running = 1;
+    }
+    /* fewer: a task that has not entered its slot, or found none */
+    if (!running && tasks >= __atomic_load_n(&workers_made, __ATOMIC_SEQ_CST))
+      return 1;
+    __mac_mp_nap(1);
+  }
+  __atomic_store_n(&world_stop, 0, __ATOMIC_SEQ_CST);
+  return 0;
+}
+
+void __mac_mp_start_world(void) {
+  __atomic_store_n(&world_stop, 0, __ATOMIC_SEQ_CST);
+}
+
+/* The part of the i-th stack that is in use, while the world is stopped; 0
+   past the last, and lo NULL where there is none. */
+int __mac_mp_stopped_stack(int i, char **lo, char **hi) {
+  struct mp_thread *t;
+  if (!__mac_mp || i >= NSLOTS)
+    return 0;
+  t = slots[i].rec;
+  *lo = t ? t->park_sp : NULL;
+  *hi = slots[i].hi;
+  return 1;
+}
 /* 0 when the main thread could not make a worker (no room for its stack). */
 int __mac_can_grow = 1;
 static unsigned long worker_stack_default = 65536;
@@ -1980,7 +2065,7 @@ static OSStatus worker_entry(void *param) {
   enter_stack(t, sp - t->size + LO_SLACK, sp + 64);
   for (;;) {
     while (!__atomic_load_n(&t->has_job, __ATOMIC_ACQUIRE))
-      MPWaitOnSemaphore(t->sem, kDurationForever); /* stale signals only cause another turn */
+      park(t, t->sem, kDurationForever, NULL); /* stale signals only cause another turn */
     if (t->retire) {
       /* the task ends; its record goes on the free list, which it no
          longer touches after this */
