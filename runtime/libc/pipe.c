@@ -27,7 +27,7 @@
 
 #if defined(__powerpc__)
 
-#define SHARED_SIZE 16384UL
+#define SHARED_SIZE 65536UL
 #define LOCAL_SIZE 4096UL
 
 /* One end of a pipe: the object of its own descriptors. */
@@ -202,6 +202,11 @@ struct sh_pipe *__mac_sh_new_pipe(void) {
     struct sh_pipe *p = &t->pipes[i];
     if (__atomic_exchange_n(&p->used, 1, __ATOMIC_ACQ_REL))
       continue;
+    /* a program with an earlier library made them smaller */
+    if (p->buf && (unsigned long)GetPtrSize((Ptr)p->buf) < SHARED_SIZE) {
+      DisposePtr((Ptr)p->buf);
+      p->buf = NULL;
+    }
     if (!p->buf && !(p->buf = NewPtrSys(SHARED_SIZE))) {
       p->used = 0;
       return NULL;
