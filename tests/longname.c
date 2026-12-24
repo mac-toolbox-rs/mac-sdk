@@ -135,6 +135,11 @@ static void *run(void *arg) {
   snprintf(up, sizeof up, "%s/" ALLOC, a);
   CHECK(rename(b, up) == 0 && has(up, "third") && lists(a, ALLOC, &all) == 1 && all == 1);
   CHECK(rmdir(a) < 0 && errno == ENOTEMPTY);
+  /* not into a folder in itself: the folder keeps its long name */
+  snprintf(real, sizeof real, "%s/" CORE, a);
+  CHECK(rename(a, real) < 0 && errno == EINVAL && lists(dir, CORE, &all) == 1 && has(up, "third"));
+  snprintf(real, sizeof real, "%s/short", a);
+  CHECK(rename(a, real) < 0 && errno == EINVAL && lists(dir, CORE, &all) == 1 && has(up, "third"));
   CHECK(rename(up, b) == 0 && has(b, "third") && lists(a, ALLOC, &all) == 0 && all == 0);
   CHECK(rmdir(a) == 0);
 
