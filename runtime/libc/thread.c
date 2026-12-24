@@ -24,6 +24,7 @@
 #include "macos.h"
 #include <macmem.h>
 #include "mp.h"
+#include "proc.h"
 
 #if defined(__powerpc__)
 /* The MP versions (mp.c), used in MP mode. */
@@ -901,6 +902,10 @@ int usleep(useconds_t usec) {
 void __mac_wait(void) {
   static unsigned long last;
   unsigned long now;
+#if defined(__powerpc__)
+  if (!__mac_mp)
+    __mac_proc_hook();          /* MP mode: __mac_mp_blue_poll does it */
+#endif
   MPV(__mac_mp_wait());
   yield();
   now = TickCount();
@@ -910,7 +915,12 @@ void __mac_wait(void) {
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
-      EventAvail(0, &ev);
+#if defined(__powerpc__)
+      if (__mac_me || __mac_children)
+        WaitNextEvent(0, &ev, 1, NULL); /* EventAvail gives a child no time */
+      else
+#endif
+        EventAvail(0, &ev);
       errno = saved;
     }
   }

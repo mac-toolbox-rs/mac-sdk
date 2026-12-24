@@ -369,6 +369,14 @@ def main():
             uc.mem_write(arg(1), struct.pack(">I", GESTALT.get(sel, 0)))
         ret(0 if sel in GESTALT else -5551)
 
+    def new_gestalt_value():
+        sel = struct.pack(">I", arg(0))
+        if sel in GESTALT:
+            ret(-5552)                          # gestaltDupSelectorErr
+            return
+        GESTALT[sel] = arg(1)
+        ret(0)
+
     def new_thread():
         # NewThread(style, entry, param, stackSize, options, &result, &id):
         # entry is a transition vector (code, TOC).
@@ -458,6 +466,8 @@ def main():
         "GetToolTrapAddress": lambda: ret(0x00F00000 + 4 * arg(0)),
         "NewPtr": lambda: ret(memory(0xA11E)[0]),
         "NewPtrClear": lambda: ret(memory(0xA31E)[0]),
+        "NewPtrSys": lambda: ret(memory(0xA51E)[0]),
+        "NewPtrSysClear": lambda: ret(memory(0xA71E)[0]),
         "DisposePtr": lambda: memory(0xA01F),
         "SetPtrSize": lambda: memory(0xA020),
         "GetPtrSize": lambda: ret(memory(0xA021)[1]),
@@ -584,6 +594,7 @@ def main():
         "UpTime": up_time,
         "AbsoluteToNanoseconds": absolute_to_nanoseconds,
         "Gestalt": gestalt,
+        "NewGestaltValue": new_gestalt_value,
         "NewThread": new_thread,
         "YieldToAnyThread": lambda: yield_to(0),
         "YieldToThread": lambda: yield_to(arg(0)),

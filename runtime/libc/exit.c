@@ -4,7 +4,8 @@
  * atexit functions run. _exit closes the console file and quits to the
  * Finder.
  *
- * Mac OS has no exit status. _exit writes the status to ApplScratch
+ * A program that posix_spawn started gets its arguments from its parent,
+ * and gives its status back (proc.c). Otherwise Mac OS has no exit status. _exit writes the status to ApplScratch
  * (0x0A78, 12 bytes that belong to the application) before it quits, so
  * that the CPU emulators (tools/simppc.py and tools/sim68k.py with
  * --exit-status) can give it to the test that ran the program. Mac OS
@@ -17,6 +18,7 @@
 #include <SegLoad.h>
 #include "macos.h"
 #include "mp.h"
+#include "proc.h"
 
 /* The first long of ApplScratch: the exit status for the emulators. */
 #define EXIT_STATUS_AT ((volatile long *)0x0A78)
@@ -35,7 +37,9 @@ extern int __mac_pool_failed;
 
 void __crt_main(void) {
   static char name[32];
-  static char *argv[2] = { name, NULL };
+  static char *own_argv[2] = { name, NULL };
+  char **argv = own_argv;
+  int argc = 1;
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
@@ -51,8 +55,14 @@ void __crt_main(void) {
   for (i = 0; i < n; i++)
     name[i] = (char)app[1 + i];
   name[n] = 0;
+#if defined(__powerpc__)
+  __mac_proc_attach(&argc, &argv); /* the arguments and descriptors of a parent (proc.c) */
+#endif
   __libc_init_array();          /* static constructors */
-  exit(main(1, argv));
+#if defined(__powerpc__)
+  __mac_proc_run_main(argc, argv); /* comes back when main runs here */
+#endif
+  exit(main(argc, argv));
 }
 
 /* exit runs the exit hooks and then _exit's work (the sockets'
@@ -150,15 +160,22 @@ int __mac_exiting(void) {
 
 /* ---- the atexit list ---- */
 
-/* ISO C asks for 32 at least; no malloc (a task's malloc may wait). */
-#define AT_MAX 64
+/* The first 64 need no memory (ISO C asks for 32 at least). A large C++
+   program has hundreds, one for each static object with a destructor:
+   clang printed nothing for --version while the list ended at 64. Further
+   blocks come from malloc, outside the lock (a task's malloc may wait). */
+#define AT_BLOCK 64
 enum { AT_PLAIN = 1, AT_ONEXIT, AT_CXA };
-static struct {
-  void (*fn)(void);
-  void *arg;
-  int kind;
-} at_list[AT_MAX];
-static int at_count;
+struct at_block {
+  struct at_block *prev;
+  struct {
+    void (*fn)(void);
+    void *arg;
+    int kind;
+  } e[AT_BLOCK];
+};
+static struct at_block at_first, *at_list = &at_first;
+static int at_count;            /* entries in at_list, the last block */
 
 #if defined(__powerpc__)
 static volatile long at_lock;
@@ -170,17 +187,28 @@ static volatile long at_lock;
 #endif
 
 static int at_add(void (*fn)(void), void *arg, int kind) {
-  int r = -1;
+  struct at_block *more = NULL;
   AT_LOCK();
-  if (at_count < AT_MAX) {
-    at_list[at_count].fn = fn;
-    at_list[at_count].arg = arg;
-    at_list[at_count].kind = kind;
-    at_count++;
-    r = 0;
+  while (at_count == AT_BLOCK) {
+    if (more) {
+      more->prev = at_list;
+      at_list = more;
+      more = NULL;
+      at_count = 0;
+      break;
+    }
+    AT_UNLOCK();
+    if (!(more = malloc(sizeof *more)))
+      return -1;
+    AT_LOCK();                  /* another thread may have added a block */
   }
+  at_list->e[at_count].fn = fn;
+  at_list->e[at_count].arg = arg;
+  at_list->e[at_count].kind = kind;
+  at_count++;
   AT_UNLOCK();
-  return r;
+  free(more);
+  return 0;
 }
 
 int atexit(void (*fn)(void)) {
@@ -221,14 +249,18 @@ static void run_hooks(void) {
     void *arg;
     int kind;
     AT_LOCK();
+    if (at_count == 0 && at_list->prev) {
+      at_list = at_list->prev;  /* the program ends: its block stays */
+      at_count = AT_BLOCK;
+    }
     if (at_count == 0) {
       AT_UNLOCK();
       break;
     }
     at_count--;
-    fn = at_list[at_count].fn;
-    arg = at_list[at_count].arg;
-    kind = at_list[at_count].kind;
+    fn = at_list->e[at_count].fn;
+    arg = at_list->e[at_count].arg;
+    kind = at_list->e[at_count].kind;
     AT_UNLOCK();
     if (kind == AT_ONEXIT)
       ((void (*)(int, void *))fn)(exit_status, arg);
@@ -337,7 +369,10 @@ void _exit(int status) {
      as standard error). In MP mode this is the main thread (a task's _exit
      came here as a request, above); a cooperative thread's _exit makes the
      call itself, which a Thread Manager thread may. */
-  __mac_host_exit(status);
+#if defined(__powerpc__)
+  if (!__mac_proc_exit(status)) /* a parent gets it otherwise (proc.c) */
+#endif
+    __mac_host_exit(status);
   *EXIT_STATUS_AT = status;
   __mac_console_close();
   ExitToShell();

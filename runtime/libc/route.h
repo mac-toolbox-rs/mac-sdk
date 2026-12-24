@@ -99,4 +99,13 @@
 #define utimes __mac_blue_utimes
 #define statvfs __mac_blue_statvfs
 #define fstatvfs __mac_blue_fstatvfs
+#define posix_spawn __mac_blue_posix_spawn
+#define posix_spawnp __mac_blue_posix_spawnp
+#define waitpid __mac_blue_waitpid
+#define kill __mac_blue_kill
+#define execve __mac_blue_execve
+#define mac_spawn_kind __mac_blue_mac_spawn_kind
+#define mac_spawn_forget __mac_blue_mac_spawn_forget
+#define mac_open __mac_blue_mac_open
+#define mac_is_tool __mac_blue_mac_is_tool
 #endif

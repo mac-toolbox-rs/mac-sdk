@@ -4,8 +4,8 @@
  * sigaction, the terminal functions, the process functions (fork,
  * waitpid, posix_spawn, pause) and the dynamic loader functions.
  *
- * The Mac has one user, no processes for a program to start, no
- * terminals, no pipes and no dynamic loader for these programs. The
+ * The Mac has one user, no terminals and no dynamic loader for these
+ * programs, and only PowerPC programs start others (spawn.c). The
  * functions for these things fail with the usual error, so that a
  * program can find out and continue (docs/posix.md).
  *
@@ -32,6 +32,7 @@
 #include <Gestalt.h>
 #include "macos.h"
 #include "mp.h"
+#include "proc.h"
 
 /* The ioctl request for the number of bytes that a read can get, as on
    Linux. */
@@ -161,6 +162,24 @@ ssize_t readlink(const char *restrict path, char *restrict buf, size_t size) {
 
 /* The one user of the Mac is user 0. */
 uid_t getuid(void) { return 0; }
+
+/* The program that started this one with posix_spawn, or else 1. */
+pid_t getppid(void) {
+#if defined(__powerpc__)
+  struct sh_proc *me = __mac_me;
+  if (me)
+    return (pid_t)me->parent;
+#endif
+  return 1;
+}
+
+/* Each program is the only one of its process group. */
+pid_t getpgrp(void) { return getpid(); }
+pid_t getpgid(pid_t pid) {
+  if (pid == 0 || pid == getpid())
+    return getpid();
+  return kill(pid, 0) == 0 ? pid : -1;
+}
 
 /* The one user of the Mac is user 0. */
 uid_t geteuid(void) { return 0; }
@@ -577,6 +596,14 @@ int chown(const char *path, uid_t owner, gid_t group) {
   return stat(path, &st);
 }
 
+/* The same for a link itself. */
+int lchown(const char *path, uid_t owner, gid_t group) {
+  struct stat st;
+  (void)owner;
+  (void)group;
+  return lstat(path, &st);
+}
+
 /* Gives the owner of an open file to the one user: it succeeds when fd
    is open. */
 int fchown(int fd, uid_t owner, gid_t group) {
@@ -648,12 +675,14 @@ int pause(void) {
     nanosleep(&ts, NULL);
 }
 
-/* A program cannot make another process: fails with ENOSYS. */
+/* A program cannot make a copy of itself: fails with ENOSYS. posix_spawn
+   starts another program (spawn.c, PowerPC). */
 pid_t fork(void) {
   errno = ENOSYS;
   return -1;
 }
 
+#if !defined(__powerpc__)       /* PowerPC: spawn.c */
 /* A program cannot run another in its place: fails with ENOSYS. */
 int execve(const char *path, char *const argv[], char *const envp[]) {
   (void)path;
@@ -734,6 +763,8 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions,
   (void)fd;
   return 0;
 }
+
+#endif
 
 /* The handle that dlopen(NULL) gives: the program itself. */
 static char program;

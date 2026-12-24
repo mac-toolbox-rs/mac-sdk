@@ -346,9 +346,9 @@ links both archives before `libmacrt.a`, and starts the program at
   See docs/posix.md.
 - `exit` and `_exit` through `ExitToShell`. `exit` runs, on the main
   thread whichever thread calls it, the functions given to `atexit`,
-  `on_exit` and `__cxa_atexit` (the last registered first; the list,
-  of 64 entries, is the C library's own, so it does not depend on the
-  linker; C++ static destructors are on it, on both CPUs), then the
+  `on_exit` and `__cxa_atexit` (the last registered first; the list
+  is the C library's own, so it does not depend on the linker, and it
+  grows: a large C++ program has hundreds of entries; C++ static destructors are on it, on both CPUs), then the
   destructor table, last entry first (the functions with
   `__attribute__((destructor))`: those without a priority, then from the
   highest priority number to the lowest), then flushes each `FILE` that
