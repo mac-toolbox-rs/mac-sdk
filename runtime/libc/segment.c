@@ -111,6 +111,23 @@ TOGETHER int __mac_segment_vectors(void) {
   return vectors;
 }
 
+/* The program's file has the name and the folder that it has now, also when
+   somebody renamed or moved it since the program started: from the file that
+   the Process Manager keeps open for its resources. */
+static int find_again(void) {
+  FCBPBRec b;
+  Str63 name;
+  memset(&b, 0, sizeof b);
+  b.ioNamePtr = name;
+  b.ioRefNum = LMGetCurApRefNum();
+  if (PBGetFCBInfoSync(&b) != noErr)
+    return 0;
+  program.vRefNum = b.ioFCBVRefNum;
+  program.parID = b.ioFCBParID;
+  memcpy(program.name, name, name[0] + 1);
+  return known = 1;
+}
+
 static void find_program(void) {
   ProcessSerialNumber me = {0, kCurrentProcess};
   ProcessInfoRec p;
@@ -119,6 +136,7 @@ static void find_program(void) {
   p.processInfoLength = sizeof p;
   p.processAppSpec = &program;
   known = GetProcessInformation(&me, &p) == noErr;
+  find_again();
   vectors = Gestalt('ppcf', &features) == noErr && (features & 1L << 4);
 }
 
@@ -251,7 +269,7 @@ static void load(void *arg) {
     err = known ? GetDiskFragment(&program, s->offset, s->size, "\psegment", kPrivateCFragCopy, &conn,
                                   &code, text)
                 : fnfErr;
-    if (err == noErr || again || !reclaim(4 * s->size))
+    if (err == noErr || again || !((err == fnfErr && find_again()) || reclaim(4 * s->size)))
       break;
   }
   if (err == noErr && ((const struct header *)code)->magic != MAGIC)
