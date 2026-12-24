@@ -1,6 +1,7 @@
 {
  "MacPluginHost": {
   "data": [
+   "environ",
    "stderr",
    "stdin",
    "stdout"
@@ -33,6 +34,7 @@
    "fcntl",
    "fflush",
    "fgets",
+   "flock",
    "fopen",
    "fprintf",
    "fputs",
