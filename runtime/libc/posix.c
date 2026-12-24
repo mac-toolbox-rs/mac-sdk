@@ -247,17 +247,6 @@ long sysconf(int name) {
   }
 }
 
-/* Locks a file for this program: there is no other program that uses
-   the lock, so the lock always succeeds. */
-int flock(int fd, int op) {
-  (void)op;
-  if (!__mac_fd_console(fd) && !__mac_fd_ref(fd)) {
-    errno = EBADF;
-    return -1;
-  }
-  return 0;
-}
-
 /* Gives the poll events of one descriptor that are true now. Files and
    the console are always ready: a read of the console waits for a
    line. Pipes and sockets tell for themselves. */
@@ -346,6 +335,10 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (deadline && __mac_microseconds() >= deadline))
       break;
+    if (__mac_thread_signal()) {
+      ready = -1;
+      break;
+    }
     {
       unsigned long long d = deadline;
       if (!all_listed) {
@@ -386,6 +379,8 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (timeout > 0 && (long)(end - TickCount()) <= 0))
       return ready;
+    if (__mac_thread_signal())
+      return -1;
     __mac_wait();
   }
 }

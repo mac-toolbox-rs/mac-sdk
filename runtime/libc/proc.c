@@ -100,6 +100,10 @@ struct sh_table *__mac_sh_table(int make) {
 static struct sh_ptys *ptys;
 const struct __mac_fd_ops *__mac_pty_ops;
 
+OSErr __mac_gestalt_new(OSType selector, long value) {
+  return new_gestalt_value ? new_gestalt_value(selector, value) : __mac_unimpErr;
+}
+
 struct sh_ptys *__mac_sh_ptys(int make) {
   struct sh_ptys *t;
   long v;
@@ -165,7 +169,7 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
       __mac_changed();
     }
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return -1;
   }
 }
@@ -193,7 +197,7 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return done ? (long)done : -1;
   }
   return (long)done;
@@ -328,8 +332,10 @@ void __mac_sh_release(struct sh_obj *o) {
     return;
   if (o->kind == SH_FILE) {
     struct sh_file *f = o->p;
-    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0)
+    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+      __mac_lock_drop(f);
       FSClose(f->ref);
+    }
   } else if (o->kind == SH_PIPE_R || o->kind == SH_PIPE_W) {
     struct sh_pipe *p = o->p;
     __mac_ll_lock(&p->lk);
@@ -347,12 +353,13 @@ int __mac_proc_exit(int status) {
   int child = __mac_me != NULL;
   if (__mac_children_end)
     __mac_children_end();       /* the last output of the children */
-  if (__mac_sh_table(0)) {
+  if (__mac_sh_table(0) || __mac_locks_used || __mac_away) {
     unsigned long until = TickCount() + 120;
     closing = 1;
     while (__mac_mp && in_shared && TickCount() < until)
       MPYield();
     __mac_fd_close_all();
+    __mac_lock_exit();
   }
   if (__mac_me) {
     __mac_me->status = dying ? dying : (status & 0xFF) << 8;

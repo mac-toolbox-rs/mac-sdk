@@ -112,7 +112,7 @@ static long pipe_read(void *obj, void *buf, size_t n, int nonblock) {
       return -1;
     }
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return -1;
   }
 }
@@ -144,7 +144,7 @@ static long pipe_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return put ? (long)put : -1;
   }
   return (long)put;

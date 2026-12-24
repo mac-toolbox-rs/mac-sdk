@@ -1632,6 +1632,7 @@ int __mac_mp_sched_yield(void) {
   return 0;
 }
 
+#define NAP_US 50000ULL
 int __mac_mp_nanosleep(const struct timespec *req) {
   unsigned long long us = (unsigned long long)req->tv_sec * 1000000 +
                           (unsigned long)((req->tv_nsec + 999) / 1000);
@@ -1640,14 +1641,19 @@ int __mac_mp_nanosleep(const struct timespec *req) {
     __mac_mp_task_check();
     while (now_us() < end) {
       unsigned long long left = end - now_us();
-      AbsoluteTime when = AddDurationToAbsolute(duration_of(left), UpTime());
+      AbsoluteTime when;
+      if (__mac_thread_signal())
+        return -1;
+      if (left > NAP_US)
+        left = NAP_US;          /* pthread_kill does not wake it */
+      when = AddDurationToAbsolute(duration_of(left), UpTime());
       MPDelayUntil(&when);
     }
     return 0;
   }
   __mac_mp_blue_poll();
   while (now_us() < end) {
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return -1;
     __mac_mp_blue_poll();
   }
@@ -2017,6 +2023,7 @@ static OSStatus worker_entry(void *param) {
     if (t->values)
       memset(t->values, 0, t->nvalues * sizeof *t->values); /* the table stays */
     t->err = 0;
+    __mac_thread_ended(t);
     __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
     s = RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &s, DONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))

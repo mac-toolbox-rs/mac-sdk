@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <AppleEvents.h>
@@ -89,6 +90,16 @@ static int child(int argc, char **argv) {
   }
   if (!strcmp(what, "parent")) {
     printf("%ld\n", (long)getppid());
+    return 0;
+  }
+  if (!strcmp(what, "lock")) { /* holds both kinds until its input ends */
+    int fd = open("lock.tmp", O_RDWR | O_CLOEXEC);
+    struct flock l = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 10, .l_len = 10};
+    printf("%d %d\n", flock(fd, LOCK_EX | LOCK_NB), fcntl(fd, F_SETLK, &l));
+    fflush(stdout);
+    read(0, buf, 1);
+    if (argv[2])
+      ExitToShell(); /* a crash: the library's exit does not run */
     return 0;
   }
   if (!strcmp(what, "abort"))
@@ -213,6 +224,91 @@ static void *in_a_thread(void *result) {
   return NULL;
 }
 
+static int range(int fd, int cmd, int type, long start, long len) {
+  struct flock l = {.l_type = (short)type, .l_whence = SEEK_SET, .l_start = start, .l_len = len};
+  int r = fcntl(fd, cmd, &l);
+  return cmd != F_GETLK ? r : l.l_type == F_UNLCK ? 0 : (int)(l.l_start * 100 + l.l_len);
+}
+
+/* flock and fcntl's locks, in one program and between two. */
+static void locks(void) {
+  int p[2], q[2], a, b, mode;
+  char t[20];
+  a = open("lock.tmp", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  b = open("lock.tmp", O_RDWR | O_CLOEXEC);
+  check("flock, shared", flock(a, LOCK_SH) == 0 && flock(b, LOCK_SH | LOCK_NB) == 0);
+  check("flock, alone", flock(a, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK && flock(b, LOCK_UN) == 0 &&
+                            flock(a, LOCK_EX | LOCK_NB) == 0 && flock(b, LOCK_SH | LOCK_NB) < 0);
+  close(a);
+  check("a close lets go", flock(b, LOCK_EX | LOCK_NB) == 0 && flock(b, LOCK_UN) == 0);
+  a = open("lock.tmp", O_RDWR | O_CLOEXEC);
+  for (mode = 0; mode < 2; mode++) {
+    pid_t pid;
+    pipe2(p, O_CLOEXEC);
+    pipe2(q, O_CLOEXEC);
+    pid = start(p[0], q[1], -1, "lock", mode ? "crash" : NULL);
+    close(p[0]);
+    close(q[1]);
+    t[0] = 0;
+    read(q[0], t, sizeof t);
+    check("a child locks", !strncmp(t, "0 0\n", 4));
+    check("its flock", flock(a, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK);
+    check("its range", range(a, F_SETLK, F_RDLCK, 15, 1) < 0 && errno == EAGAIN &&
+                           range(a, F_GETLK, F_WRLCK, 0, 0) == 1010 && range(a, F_SETLK, F_WRLCK, 0, 10) == 0 &&
+                           range(a, F_SETLK, F_WRLCK, 20, 0) == 0);
+    close(p[1]);
+    check("a wait for it", flock(a, LOCK_EX) == 0 && range(a, F_SETLKW, F_WRLCK, 5, 10) == 0);
+    status_of(pid);
+    close(q[0]);
+    close(b); /* fcntl's locks go with any descriptor of the file */
+    check("a close of another descriptor", range(a, F_SETLK, F_UNLCK, 0, 0) == 0);
+    b = open("lock.tmp", O_RDWR | O_CLOEXEC);
+    flock(a, LOCK_UN);
+  }
+  check("unlink of an open file", unlink("lock.tmp") == 0 && access("lock.tmp", F_OK) < 0 && errno == ENOENT);
+  t[0] = 0;
+  check("which can be used", write(a, "text", 4) == 4 && pread(b, t, 4, 0) == 4 && !strncmp(t, "text", 4));
+  close(a);
+  close(b);
+}
+
+/* pthread_kill ends a read of an empty pipe, a sleep and a poll. */
+static volatile int handled;
+static int never[2];
+static void on_usr1(int sig) { handled += sig == SIGUSR1; }
+static void *until_a_signal(void *result) {
+  struct timespec long_time = {60, 0};
+  struct pollfd f = {never[0], POLLIN, 0};
+  char c;
+  int ok = read(never[0], &c, 1) < 0 && errno == EINTR;
+  handled = 0;
+  ok &= poll(&f, 1, -1) < 0 && errno == EINTR;
+  handled = 0;
+  nanosleep(&long_time, NULL);
+  *(int *)result = ok;
+  return NULL;
+}
+static void interrupts(void) {
+  struct sigaction act;
+  struct timespec bit = {0, 10000000};
+  pthread_t th;
+  time_t began = time(NULL);
+  int ok = 0, done = 0, i;
+  memset(&act, 0, sizeof act);
+  act.sa_handler = on_usr1;
+  sigaction(SIGUSR1, &act, NULL);
+  pipe2(never, O_CLOEXEC);
+  if (pthread_create(&th, NULL, until_a_signal, &ok))
+    return;
+  for (i = 0; i < 300 && !ok; i++) {
+    pthread_kill(th, SIGUSR1);
+    nanosleep(&bit, NULL);
+    done = i;
+  }
+  pthread_join(th, NULL);
+  check("pthread_kill", ok && done < 299 && time(NULL) - began < 20);
+}
+
 static void parent(void) {
   int p[2], q[2], s, fd;
   pid_t a, b, c;
@@ -305,6 +401,9 @@ static void parent(void) {
   if (pthread_create(&th, NULL, in_a_thread, &s) == 0)
     pthread_join(th, NULL);
   check("from a thread", WIFEXITED(s) && WEXITSTATUS(s) == 7);
+
+  locks();
+  interrupts();
 
   self = "no such program";
   check("ENOENT", start(-1, -1, -1, "args", NULL) < 0 && errno == ENOENT);

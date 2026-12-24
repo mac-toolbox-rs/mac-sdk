@@ -275,6 +275,7 @@ static pascal void *thread_entry(void *param) {
     __mac_stack_check();
     __mac_stack_current = NULL;
     t->has_job = 0;
+    __mac_thread_ended(t);
     t->done = 1;
     if (t->detached) {
       make_idle(t);
@@ -883,6 +884,8 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
     if (__mac_canceled())
       return -1;
 #endif
+    if (__mac_thread_signal())
+      return -1;
     yield();
   }
   if (rem) {

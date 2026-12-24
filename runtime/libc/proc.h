@@ -253,6 +253,35 @@ void __mac_sh_release(struct sh_obj *obj);
 /* The child gave its reference to p back itself. */
 void __mac_sh_unheld(void *p, int kind);
 
+/* filelock.c: the locks of files, in a table that programs share. */
+struct __mac_file_id {
+  short vref;                   /* the volume */
+  long num;                     /* the file's number there */
+};
+struct __mac_lock_info {
+  unsigned long pid;            /* 0: nobody's lock is in the way */
+  int excl;
+  long start, end;
+};
+/* Sets the lock of a range (kind 1 to share, 2 alone, 0: takes it away) for
+   owner, an open file (shared: a struct sh_file), or NULL: for this program.
+   Gives 0, EAGAIN when another one's lock is in the way, or ENOLCK. With who
+   it only asks. Any thread; never waits. */
+int __mac_lock(const struct __mac_file_id *f, void *owner, int shared, int kind, long start, long end,
+               struct __mac_lock_info *who);
+void __mac_lock_drop(void *owner);                      /* the open file is closed */
+void __mac_lock_closed(const struct __mac_file_id *f);  /* this program closed a descriptor of f */
+void __mac_lock_moved(void *from, struct sh_file *to);  /* the open file is shared now */
+void __mac_lock_exit(void);
+extern int __mac_locks_used;    /* this program has made a lock */
+OSErr __mac_gestalt_new(OSType selector, long value);
+
+/* Has this program the file open, and gave it to no other one (fd.c)? */
+int __mac_fd_only_here(const struct __mac_file_id *f);
+/* files.c: files deleted while they were open, which go when they are closed. */
+extern volatile long __mac_away;
+void __mac_away_delete(void);
+
 /* pipe.c */
 extern const struct __mac_fd_ops __mac_pipe_ops;
 struct sh_pipe *__mac_sh_new_pipe(void);

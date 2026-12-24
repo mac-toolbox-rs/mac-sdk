@@ -331,8 +331,9 @@ links both archives before `libmacrt.a`, and starts the program at
   shows an alert that says how much memory to give it in the Finder's
   Get Info window, and quits (`MEMC_NO_ALERT`: it shrinks the pool
   instead). `tools/meminfo.py` shows a program's SIZE and plan, and
-  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT` writes
-  it to `stderr` at exit). `__mac_temp_alloc` and `__mac_temp_free` give
+  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT`,
+  or the environment variable `MAC_MEMORY_REPORT`, writes it to `stderr`
+  at exit). `__mac_temp_alloc` and `__mac_temp_free` give
   a locked block of temporary memory outside the pool.
 - `time`, `gettimeofday` and `ftime` from `GetDateTime`, in UTC: the first call
   reads the time zone set in the Map control panel (`ReadLocation`)

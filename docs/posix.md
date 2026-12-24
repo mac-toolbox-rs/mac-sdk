@@ -10,7 +10,7 @@ have the function. A program can find the failure and continue.
 | Functions | Behavior |
 | --- | --- |
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
-| `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
+| `open` | A file can be open for writing more than once, as on Unix (`fsRdWrShPerm`). A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
 | `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
@@ -44,7 +44,9 @@ have the function. A program can find the failure and continue.
 | `getsid` | The program is the only process of its session. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
-| `flock` | It always succeeds: no other program uses the lock. |
+| `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
+| `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
+| `pthread_kill` | See [Threads](threads.md#functions). |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |
@@ -126,6 +128,22 @@ that it starts gets its descriptors from `posix_spawn` (below).
   descriptor is the console again. `open` never gives 0, 1 or 2.
 - The change is for the full program. All threads use the same
   descriptors.
+
+## File locks
+
+Mac OS has no locks that programs ask each other about. The library keeps
+them in a table in the system heap (`filelock.c`, PowerPC), so programs that
+use this library see each other's locks. They are advisory, as on Unix: a
+`read` or a `write` does not look at them.
+
+- A `flock` belongs to the open file. `dup` and `posix_spawn` share it. It
+  goes when the last descriptor is closed.
+- An `fcntl` lock belongs to the program, and goes when the program closes
+  any descriptor of the file. The two kinds do not see each other.
+- The locks of a program that ended without the library's exit (a crash) are
+  taken away when they stop another program.
+- `ENOLCK`: the table is full (256 locks).
+- On 68k they always succeed: there is no table.
 
 ## Starting programs
 

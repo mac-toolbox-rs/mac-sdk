@@ -193,6 +193,11 @@ void __mac_dir_set_fd(DIR *d, int fd);
    way to wait for a pipe, a socket or a driver. */
 void __mac_wait(void);
 
+/* pthread_kill (threadsig.c). A wait asks __mac_thread_signal: it runs the
+   handlers of the signals for this thread and gives 1, with EINTR. */
+int __mac_thread_signal(void);
+void __mac_thread_ended(void *thread);
+
 /* Calls fn, a function of the MPW C calling convention (68k), with
    nargs 4-byte arguments, and keeps the registers that clang keeps.
    Gives D0. In aslm.c. */
