@@ -11,7 +11,7 @@ have the function. A program can find the failure and continue.
 | --- | --- |
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
 | `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
-| `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
+| `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
@@ -22,7 +22,7 @@ have the function. A program can find the failure and continue.
 | `access` | It tells if the item exists. `W_OK` fails with `EACCES` for a locked file. |
 | `chmod` | It locks a file when the mode has no write permission, and unlocks it otherwise. |
 | `futimens` | It sets the modification date of an open file. `UTIME_NOW` and `UTIME_OMIT` work. |
-| `chdir` | It sets the current folder (`PBHSetVol`). |
+| `chdir` | It sets the current folder (`PBHSetVol`). `/`, the list of the volumes, can be the current folder too: relative paths then start with the name of a volume. The File Manager has no such folder, so its default folder stays. `..` of a volume is `/`. |
 | `realpath` | It gives the absolute POSIX path, without `.` and `..`. The item must exist. |
 | `readlink` | There are no symbolic links: it fails with `EINVAL`. |
 | `link`, `symlink`, `symlinkat` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
@@ -240,10 +240,10 @@ it. At the end of the last program on the terminal `poll` gives
 full POSIX path of the folder (`/Volume/Folder`). Thus it stays correct
 after `chdir`.
 
-- `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat` and
+- `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat` and
   `readlinkat` put the path of the folder before a relative name. Then
   they do the same as `open`, `unlink` (or `rmdir` with
-  `AT_REMOVEDIR`), `chmod`, `mkdir`, `rename` and `readlink`.
+  `AT_REMOVEDIR`), `stat`, `chmod`, `mkdir`, `rename` and `readlink`.
 - `fchdir` makes the folder the current folder.
 - `AT_FDCWD` is the current folder. A name that starts with `/` is a full
   path, and the descriptor is not used.

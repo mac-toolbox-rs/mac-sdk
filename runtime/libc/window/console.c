@@ -449,8 +449,10 @@ static int take_event(EventRecord *ev) {
       DragWindow(w, ev->where, &(**GetGrayRgn()).rgnBBox);
       break;
     case inGoAway:
-      if (w == win && TrackGoAway(w, ev->where))
+      if (w == win && TrackGoAway(w, ev->where)) {
+        quitting = 1;           /* the user has read enough */
         return ENDED;
+      }
       break;
     case inContent:
       if (w == win && state < 0)

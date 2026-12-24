@@ -607,6 +607,14 @@ int fchmodat(int a0, const char * a1, mode_t a2, int a3) {
   return __mac_blue_fchmodat(a0, a1, a2, a3);
 }
 
+int __mac_blue_fstatat(int, const char *, struct stat *, int);
+struct fstatat_x { int a0; const char * a1; struct stat * a2; int a3; int r; };
+static void fstatat_t(void *p) { struct fstatat_x *x = p; x->r = __mac_blue_fstatat(x->a0, x->a1, x->a2, x->a3); }
+int fstatat(int a0, const char * a1, struct stat * a2, int a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct fstatat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(fstatat_t, &x); return x.r; }
+  return __mac_blue_fstatat(a0, a1, a2, a3);
+}
+
 int __mac_blue_mkdirat(int, const char *, mode_t);
 struct mkdirat_x { int a0; const char * a1; mode_t a2; int r; };
 static void mkdirat_t(void *p) { struct mkdirat_x *x = p; x->r = __mac_blue_mkdirat(x->a0, x->a1, x->a2); }

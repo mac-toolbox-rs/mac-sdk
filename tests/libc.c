@@ -287,6 +287,10 @@ static void check_at2(void) {
   check("fstatvfs of the console", fstatvfs(1, &v1) < 0 && errno == EINVAL && fstatvfs(25, &v1) < 0 &&
                                        errno == EBADF);
   close(fd);
+  check("fstatat", fstatat(dfd, "a.txt", &st, 0) == 0 && S_ISREG(st.st_mode) &&
+                       fstatat(dfd, "in", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
+                       fstatat(AT_FDCWD, "at2/a.txt", &st, 0) == 0 && fstatat(dfd, "none", &st, 0) < 0 &&
+                       errno == ENOENT);
   check("renameat", renameat(dfd, "a.txt", dfd, "in/b.txt") == 0 && stat("at2/in/b.txt", &st) == 0 &&
                         renameat(dfd, "in/b.txt", AT_FDCWD, "c.txt") == 0 && stat("c.txt", &st) == 0 &&
                         renameat(AT_FDCWD, "c.txt", dfd, "c.txt") == 0);
