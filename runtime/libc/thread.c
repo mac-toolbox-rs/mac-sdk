@@ -24,6 +24,7 @@
 #include "macos.h"
 #include <macmem.h>
 #include "mp.h"
+#include "proc.h"
 
 #if defined(__powerpc__)
 /* The MP versions (mp.c), used in MP mode. */
@@ -274,6 +275,7 @@ static pascal void *thread_entry(void *param) {
     __mac_stack_check();
     __mac_stack_current = NULL;
     t->has_job = 0;
+    __mac_thread_ended(t);
     t->done = 1;
     if (t->detached) {
       make_idle(t);
@@ -863,7 +865,8 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   }
 #if defined(__powerpc__)
   if (__mac_mp) {
-    __mac_mp_nanosleep(req); /* before rem: std passes the same timespec for both */
+    if (__mac_mp_nanosleep(req)) /* before rem: std passes the same timespec for both */
+      return -1;
     if (rem) {
       rem->tv_sec = 0;
       rem->tv_nsec = 0;
@@ -876,8 +879,15 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   end = __mac_microseconds() + us;
   if (us)
     yield();
-  while (__mac_microseconds() < end)
+  while (__mac_microseconds() < end) {
+#if defined(__powerpc__)
+    if (__mac_canceled())
+      return -1;
+#endif
+    if (__mac_thread_signal())
+      return -1;
     yield();
+  }
   if (rem) {
     rem->tv_sec = 0;
     rem->tv_nsec = 0;
@@ -898,19 +908,49 @@ int usleep(useconds_t usec) {
    calls. EventAvail with an empty mask takes no event from the program.
    It is called only when the program has started QuickDraw (CurrentA5
    points to a port), because the Event Manager needs it. */
+#if defined(__powerpc__)
+static void wait_turn(void);
+#endif
 void __mac_wait(void) {
+#if !defined(__powerpc__)
   static unsigned long last;
   unsigned long now;
+#endif
+#if defined(__powerpc__)
+  __mac_doze_not();
+  wait_turn();
+}
+
+/* The same for a wait that is woken when it may end (__mac_changed). */
+void __mac_wait_woken(void) {
+  wait_turn();
+}
+
+static void wait_turn(void) {
+  static unsigned long last;
+  unsigned long now;
+  if (!__mac_mp)
+    __mac_proc_hook();          /* MP mode: __mac_mp_blue_poll does it */
+#endif
   MPV(__mac_mp_wait());
   yield();
   now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;
+#if defined(__powerpc__)
+    short take = __mac_wait_events();
+#endif
     last = now;
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
-      EventAvail(0, &ev);
+#if defined(__powerpc__)
+      if (take || __mac_me || __mac_children) { /* EventAvail gives a child no time */
+        if (WaitNextEvent(take, &ev, __mac_me || __mac_children, NULL))
+          __mac_wait_event(&ev);
+      } else
+#endif
+        EventAvail(0, &ev);
       errno = saved;
     }
   }

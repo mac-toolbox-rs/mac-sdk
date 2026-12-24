@@ -102,7 +102,7 @@ TRAPS = {
     # What the C library's console window uses.
     0xA8A7: ("SetRect", 12, 0), 0xA887: ("TextFont", 2, 0),
     0xA88A: ("TextSize", 2, 0), 0xA88B: ("GetFontInfo", 4, 0),
-    0xA8A3: ("EraseRect", 4, 0), 0xA885: ("DrawText", 8, 0),
+    0xA8A3: ("EraseRect", 4, 0), 0xA8A4: ("InvertRect", 4, 0), 0xA885: ("DrawText", 8, 0),
     0xA91D: ("SizeWindow", 10, 0), 0xA91B: ("MoveWindow", 10, 0),
     0xA915: ("ShowWindow", 4, 0), 0xA914: ("DisposeWindow", 4, 0),
     0xA970: ("GetNextEvent", 6, 2), 0xA9B4: ("SystemTask", 0, 0),
@@ -126,7 +126,7 @@ TRAPS = {
     0xA935: ("InsertMenu", 6, 0), 0xA937: ("DrawMenuBar", 0, 0),
     0xA94D: ("AppendResMenu", 8, 0),
 }
-QUIET = {"SystemTask", "EraseRect", "MoveTo", "TickCount",   # not printed
+QUIET = {"SystemTask", "EraseRect", "InvertRect", "MoveTo", "TickCount",   # not printed
          "HideWindow", "SetWTitle", "GetWRefCon", "ForeColor", "BackColor",
          "GetPort", "GlobalToLocal", "LocalToGlobal", "GetMouse",
          "WaitNextEvent", "MenuSelect", "HiliteMenu", "CopyBits",
@@ -991,7 +991,7 @@ class FakeOS:
     # GetFCBInfo (8), GetCatInfo (9), by name, by index in a folder or the
     # folder itself, and SetCatInfo (10), which sets the modification
     # date. Folders are the "a:" prefixes of the names; the current folder
-    # is the volume's root, ID 2, on the volume "Sim".
+    # is the volume's root, ID 2, on the volume "Sim", until HSetVol.
     def folder_of(self, n):
         """Gives the folder name that holds the item n ("" for the root)."""
         return n.rsplit(":", 1)[0] if ":" in n else ""
@@ -1024,8 +1024,11 @@ class FakeOS:
         return sorted(items, key=str.lower)
 
     def by_id(self, i):
-        """Gives the folder name for a folder ID, or None if unknown."""
-        if i in (0, 2):
+        """Gives the folder name for a folder ID, or None if unknown. 0 is
+        the current folder (HSetVol)."""
+        if i == 0:
+            return self.__dict__.get("cwd", "")
+        if i == 2:
             return ""
         return {v: k for k, v in self.dirs.items()}.get(i)
 
@@ -1220,8 +1223,8 @@ class FakeOS:
         err = 0
         f = self.open.get(ref)
         # The H calls (bit 9) have a directory ID; the others name items
-        # from the current folder, the root.
-        base = self.by_id(self.r32(pb + 48)) if word & 0x0200 else ""
+        # from the current folder.
+        base = self.by_id(self.r32(pb + 48) if word & 0x0200 else 0)
 
         def named(off=18):
             return self.name(self.r32(pb + off), base)
@@ -1236,9 +1239,16 @@ class FakeOS:
             if word & 0x0200:
                 self.w32(pb + 28, 0)
                 self.w16(pb + 32, -1)           # ioWDVRefNum
-                self.w32(pb + 48, 2)            # ioWDDirID: the root
+                cwd = self.by_id(0)             # ioWDDirID
+                self.w32(pb + 48, self.dir_id(cwd) if cwd else 2)
         elif base is None:
             err = -120                          # dirNFErr
+        elif op == 0xA015 and word & 0x0200:    # HSetVol
+            n = named() if self.r32(pb + 18) else base
+            if self.is_dir(n):
+                self.cwd = n
+            else:
+                err = -120
         elif op == 0xA008:                      # Create
             n = named()
             if n in self.files:
@@ -1374,7 +1384,7 @@ class FakeOS:
                 locked.add(n)
             else:
                 locked.discard(n)
-        # FlushVol, SetVol and FlushFile do nothing.
+        # FlushVol, SetVol (not HSetVol) and FlushFile do nothing.
         self.w16(pb + 16, err)
         self.set_d0(err)
         return True

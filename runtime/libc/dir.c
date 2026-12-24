@@ -13,6 +13,7 @@
 #include "mp.h"
 
 #define ATTR_DIR 0x10
+#define VOLUME_ROOT 2
 
 /* The DIR fields: fd holds the volume reference number, count the folder's
    directory ID and offset the index of the next item (from 1). */
@@ -30,10 +31,17 @@ DIR *opendir(const char *path) {
   Str255 name;
   struct mac_dir *m;
   DIR *d;
-  OSErr err = __mac_cat_info(path, &pb, name);
-  if (err != noErr) {
-    errno = __mac_errno(err);
-    return NULL;
+  int is = __mac_is_root(path);
+  if (is) {
+    pb.dirInfo.ioVRefNum = 0;
+    pb.dirInfo.ioDrDirID = ROOT_ID(is);
+    pb.dirInfo.ioFlAttrib = ATTR_DIR;
+  } else {
+    OSErr err = __mac_cat_info(path, &pb, name);
+    if (err != noErr) {
+      errno = __mac_errno(err);
+      return NULL;
+    }
   }
   if (!(pb.dirInfo.ioFlAttrib & ATTR_DIR)) {
     errno = ENOTDIR;
@@ -66,7 +74,10 @@ struct snap {
 
 /* One reading of the folder's items, or NULL with errno. */
 struct cat_call {
-  CInfoPBRec pb;
+  union {
+    CInfoPBRec pb;
+    HParamBlockRec vol;
+  };
   Str255 name;
 };
 
@@ -87,7 +98,9 @@ static struct snap *read_folder(DIR *d) {
 
 static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
   struct snap *sn = malloc(sizeof *sn + 1024);
-  short index;
+  short index, extra = 0, more = -1;
+  long dir = (long)d->count;
+  const struct __mac_root *r = __mac_root();
   if (!sn) {
     errno = ENOMEM;
     return NULL;
@@ -100,14 +113,68 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     OSErr err;
     unsigned long id;
 #define pb (*pbp)
+    if (r && dir == ALL_VOLUMES && extra >= 0) {
+      /* "/" has "Volumes" and the folders of the Unix root. */
+      char full[8] = "/";
+      const char *s = extra ? __mac_root_nth((unsigned)extra - 1) : "Volumes";
+      extra++;
+      index = 0;                /* the volumes follow, from 1 */
+      if (!s) {
+        extra = -1;
+        continue;
+      }
+      if (extra == 1) {
+        pb.dirInfo.ioFlAttrib = ATTR_DIR;
+        pb.dirInfo.ioDrDirID = VOLUMES_FOLDER;
+      } else {
+        strcpy(full + 1, s);
+        if (__mac_cat_info(full, &pb, name) != noErr)
+          continue;
+      }
+      name[0] = (unsigned char)strlen(s);
+      memcpy(name + 1, s, name[0]);
+      err = noErr;
+      goto read;
+    }
+    if (ID_ROOT(dir)) {
+      memset(&c->vol, 0, sizeof c->vol);
+      c->vol.volumeParam.ioNamePtr = name;
+      c->vol.volumeParam.ioVolIndex = index;
+      err = FMPB(PBHGetVInfoSync, &c->vol);
+      if (err == nsvErr)
+        break;
+      if (r && dir == ALL_VOLUMES) {
+        char c[8];              /* a volume "usr" is only in "/Volumes" */
+        memcpy(c, name + 1, name[0] < 8 ? name[0] : 0);
+        if (name[0] < 8 && (__mac_root_name(c, name[0], NULL) || memcmp(name, "\007Volumes", 8) == 0))
+          continue;
+      }
+      /* as the root folder of the volume */
+      pb.dirInfo.ioFlAttrib = ATTR_DIR;
+      pb.dirInfo.ioDrDirID = VOLUME_ROOT;
+      goto read;
+    }
     memset(&pb, 0, sizeof pb);
     pb.dirInfo.ioNamePtr = name;
     pb.dirInfo.ioVRefNum = (short)d->fd;
     pb.dirInfo.ioFDirIndex = index;
     pb.dirInfo.ioDrDirID = (long)d->count;
     err = FMPB(PBGetCatInfoSync, &pb);
-    if (err == fnfErr)
-      break;
+    if (err == fnfErr) {
+      /* "/home" has the home of a user of Multiple Users too. */
+      char full[40] = "/home/";
+      if (more >= 0 || !r || !r->user[0] || __mac_cat_info("/home", &pb, name) != noErr ||
+          pb.dirInfo.ioVRefNum != (short)d->fd || pb.dirInfo.ioDrDirID != dir)
+        break;
+      strcat(full, r->user);
+      if (__mac_cat_info(full, &pb, name) != noErr)
+        break;
+      name[0] = (unsigned char)strlen(r->user);
+      memcpy(name + 1, r->user, name[0]);
+      more = 0;
+      err = noErr;
+    }
+  read:
     if (err != noErr) {
       free(sn);
       errno = __mac_errno(err);
@@ -237,12 +304,25 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
   Str255 name;
   OSErr err;
   unsigned i;
+  const struct __mac_root *r = __mac_root();
   if (!__mac_has_hfs()) {       /* the 64K ROM has no folders to name */
     errno = __mac_errno(__mac_unimpErr);
     return NULL;
   }
   path[--at] = 0;
-  for (;;) {
+  if (r && !ID_ROOT(dir) && (!vol || !dir)) {    /* the current folder's real numbers */
+    WDPBRec wd;
+    memset(&wd, 0, sizeof wd);
+    if (PBHGetVolSync(&wd) == noErr) {
+      vol = wd.ioWDVRefNum;
+      dir = wd.ioWDDirID;
+    }
+  }
+  if (dir == ALL_VOLUMES)
+    path[--at] = '/';
+  if (dir == VOLUMES_FOLDER)
+    memcpy(path + (at -= 8), "/Volumes", 8);
+  while (!ID_ROOT(dir)) {
     memset(&pb, 0, sizeof pb);
     pb.dirInfo.ioNamePtr = name;
     pb.dirInfo.ioVRefNum = vol;
@@ -261,6 +341,25 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
       path[--at] = name[i] == '/' ? ':' : (char)name[i];
     path[--at] = '/';
     vol = pb.dirInfo.ioVRefNum;
+    if (r) {
+      /* The short names of the Unix root's folders, and "/home/USER". */
+      int fixed = __mac_root_name(path + at + 1, name[0], NULL);
+      if (fixed && vol == r->vref && pb.dirInfo.ioDrParID == r->dir)
+        break;
+      if ((fixed || memcmp(name, "\007Volumes", 8) == 0) && pb.dirInfo.ioDrDirID == 2 && at >= 8)
+        memcpy(path + (at -= 8), "/Volumes", 8);
+      if (__mac_root_home(vol, pb.dirInfo.ioDrParID, name)) {
+        size_t n = strlen(r->user);
+        at += 5;                /* "/Unix" */
+        if (at < n + 6) {
+          errno = ERANGE;
+          return NULL;
+        }
+        memcpy(path + (at -= n), r->user, n);
+        memcpy(path + (at -= 6), "/home/", 6);
+        break;
+      }
+    }
     if (pb.dirInfo.ioDrDirID == 2 || pb.dirInfo.ioDrParID <= 1)
       break;
     dir = pb.dirInfo.ioDrParID;
@@ -287,5 +386,7 @@ char *getcwd(char *buf, size_t size) {
   short vref;
   long dir;
   __mac_cwd(&vref, &dir);
+  if (__mac_at_root)
+    dir = ROOT_ID(__mac_at_root);
   return __mac_folder_path(vref, dir, buf, size);
 }

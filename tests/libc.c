@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -164,7 +165,12 @@ static void check_posix(void) {
     check("sigaction", sigaction(SIGPIPE, &sa, &old) == 0 && old.sa_handler == SIG_DFL &&
                            sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_IGN);
     check("pipe", pipe(fds) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
-    check("fork fails", fork() < 0 && errno == ENOSYS && getgroups(0, NULL) == 0);
+    check("no groups", getgroups(0, NULL) == 0);
+#ifndef __powerpc__             /* tests/fork.c */
+    check("fork fails", fork() < 0 && errno == ENOSYS);
+#endif
+    check("getppid, getpgrp, getpgid", getppid() == 1 && getpgrp() == getpid() && getpgid(0) == getpid());
+    check("lchown", lchown("no such file", 0, 0) < 0 && errno == ENOENT);
     check("waitpid fails", waitpid(1, NULL, 0) < 0 && errno == ECHILD);
   }
   {
@@ -219,6 +225,93 @@ static void check_at(void) {
   check("unlinkat", unlinkat(dfd, "f.txt", 0) == 0 && stat("atdir/f.txt", &st) != 0);
   check("unlinkat AT_REMOVEDIR", unlinkat(AT_FDCWD, "atdir", AT_REMOVEDIR) == 0 &&
                                      stat("atdir", &st) != 0 && close(dfd) == 0);
+}
+
+/* dup2 onto descriptors 0 to 2, and back to the console from a copy that
+   dup made: how a program runs a function with other standard files. */
+static void check_redirect(void) {
+  char buf[64];
+  struct stat st;
+  int out = dup(1), err = dup(2), in = dup(0), fd, p[2];
+  ssize_t n;
+  check("dup of the console", out >= 3 && err > out && in > err && isatty(out) && isatty(in) &&
+                                  fstat(out, &st) == 0 && S_ISCHR(st.st_mode));
+  check("a copy of stdin does not write", write(in, "x", 1) < 0 && errno == EBADF);
+  check("a copy of stdout does not read", read(out, buf, 1) < 0 && errno == EBADF);
+  check("write to a copy of the console", write(out, "copy of stdout\n", 15) == 15);
+  check("F_DUPFD of the console", (fd = fcntl(1, F_DUPFD, 20)) >= 20 && isatty(fd) && close(fd) == 0);
+
+  /* stdout and stderr into one file, as "> redir.txt 2>&1". */
+  fflush(stdout);
+  fd = open("redir.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+  n = dup2(fd, 1) == 1 && dup2(1, 2) == 2 && close(fd) == 0;
+  n = n && !isatty(1) && fstat(1, &st) == 0 && S_ISREG(st.st_mode);
+  printf("one\n");
+  fflush(stdout);
+  n = n && write(2, "two\n", 4) == 4 && lseek(1, 0, SEEK_CUR) == 8;
+  n = n && dup2(out, 1) == 1 && dup2(err, 2) == 2 && isatty(1) && isatty(2);
+  check("dup2 onto stdout and stderr", n);
+  check("both wrote to the file", stat("redir.txt", &st) == 0 && st.st_size == 8);
+
+  /* stdin from the file. */
+  fd = open("redir.txt", O_RDONLY);
+  n = dup2(fd, 0) == 0 && close(fd) == 0 ? read(0, buf, sizeof buf) : -1;
+  check("dup2 onto stdin", n == 8 && memcmp(buf, "one\ntwo\n", 8) == 0 && read(0, buf, 1) == 0);
+  check("close of stdin gives the console", close(0) == 0 && isatty(0) && close(0) == 0);
+  check("the file is closed", remove("redir.txt") == 0);
+
+  /* stdout into a pipe: only the last writer's close ends it. */
+  check("pipe", pipe(p) == 0 && dup2(p[1], 1) == 1 && close(p[1]) == 0 && write(1, "piped", 5) == 5 &&
+                    dup2(out, 1) == 1 && read(p[0], buf, sizeof buf) == 5 &&
+                    read(p[0], buf, sizeof buf) == 0 && close(p[0]) == 0);
+
+  check("dup2 to itself", dup2(1, 1) == 1 && dup2(out, out) == out && dup2(25, 25) < 0 && errno == EBADF);
+  check("dup2 of a closed descriptor", dup2(25, 1) < 0 && errno == EBADF && isatty(1));
+  check("dup2 out of range", dup2(1, -1) < 0 && errno == EBADF && dup2(1, 1000) < 0 && errno == EBADF);
+  check("close of the copies", close(out) == 0 && close(err) == 0 && close(in) == 0 && !isatty(out));
+  /* No description is lost: more copies than there are descriptions. */
+  for (n = 0; n < 100 && (fd = dup(1)) >= 0 && dup2(fd, 2) == 2 && close(fd) == 0; n++)
+    ;
+  check("copies in a loop", n == 100 && close(2) == 0);
+}
+
+/* The other calls that take a folder descriptor, and the calls about
+   terminals and permissions that a Unix program expects. */
+static void check_at2(void) {
+  struct statvfs v1, v2;
+  struct stat st;
+  char was[256], now[256], buf[16];
+  int dfd, fd;
+  mkdir("at2", 0755);
+  dfd = open("at2", O_RDONLY | O_DIRECTORY);
+  check("mkdirat", mkdirat(dfd, "in", 0755) == 0 && stat("at2/in", &st) == 0 && S_ISDIR(st.st_mode) &&
+                       mkdirat(dfd, "in", 0755) < 0 && errno == EEXIST);
+  fd = openat(dfd, "a.txt", O_RDWR | O_CREAT, 0644);
+  check("fstatvfs", fstatvfs(fd, &v1) == 0 && fstatvfs(dfd, &v2) == 0 && v1.f_bsize > 0 &&
+                        v1.f_blocks == v2.f_blocks && v1.f_fsid == v2.f_fsid);
+  check("fstatvfs of the console", fstatvfs(1, &v1) < 0 && errno == EINVAL && fstatvfs(25, &v1) < 0 &&
+                                       errno == EBADF);
+  close(fd);
+  check("fstatat", fstatat(dfd, "a.txt", &st, 0) == 0 && S_ISREG(st.st_mode) &&
+                       fstatat(dfd, "in", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
+                       fstatat(AT_FDCWD, "at2/a.txt", &st, 0) == 0 && fstatat(dfd, "none", &st, 0) < 0 &&
+                       errno == ENOENT);
+  check("renameat", renameat(dfd, "a.txt", dfd, "in/b.txt") == 0 && stat("at2/in/b.txt", &st) == 0 &&
+                        renameat(dfd, "in/b.txt", AT_FDCWD, "c.txt") == 0 && stat("c.txt", &st) == 0 &&
+                        renameat(AT_FDCWD, "c.txt", dfd, "c.txt") == 0);
+  check("readlinkat", readlinkat(dfd, "c.txt", buf, sizeof buf) < 0 && errno == EINVAL &&
+                          readlinkat(dfd, "none", buf, sizeof buf) < 0 && errno == ENOENT);
+  check("symlinkat", symlinkat("c.txt", dfd, "l") < 0 && errno == ENOTSUP);
+  check("fchdir", getcwd(was, sizeof was) && fchdir(dfd) == 0 && stat("c.txt", &st) == 0 &&
+                      chdir(was) == 0 && getcwd(now, sizeof now) && strcmp(was, now) == 0);
+  check("fchdir of the console", fchdir(1) < 0 && errno == ENOTDIR);
+  check("clean up", unlinkat(dfd, "c.txt", 0) == 0 && unlinkat(dfd, "in", AT_REMOVEDIR) == 0 &&
+                        close(dfd) == 0 && rmdir("at2") == 0);
+  check("umask", umask(077) == 022 && umask(022) == 077);
+  check("chroot", chroot("/") < 0 && errno == ENOSYS);
+  check("no terminals", tcgetpgrp(0) < 0 && errno == ENOTTY && tcsetpgrp(0, 1) < 0 && errno == ENOTTY &&
+                            tcgetsid(0) < 0 && errno == ENOTTY && tcsendbreak(0, 0) < 0 && errno == ENOTTY);
+  check("ttyname", ttyname_r(1, buf, sizeof buf) == ENODEV && ttyname(25) == NULL && errno == ENOTTY);
 }
 
 /* Compares two ints, for qsort. */
@@ -325,6 +418,45 @@ int main(int argc, char **argv) {
     check("readdir", seen == 3);
     if (d)
       closedir(d);
+    d = opendir("/");
+    seen = 0;
+    while (d && (e = readdir(d)) != NULL)
+      seen += strcmp(e->d_name, "Sim") == 0 && e->d_type == DT_DIR ? 1 : 8;
+    check("readdir of the volumes", seen == 1);
+    if (d)
+      closedir(d);
+    {
+      /* "/" as the current folder: its items are the volumes. */
+      char was[1024], full[1100], buf2[1024];
+      check("stat /", stat("/", &st) == 0 && S_ISDIR(st.st_mode) && st.st_ino == 1);
+      check("getcwd before", getcwd(was, sizeof was) != NULL);
+      snprintf(full, sizeof full, "%s/dir/one.txt", was);
+      check("chdir /", chdir("/") == 0 && getcwd(buf2, sizeof buf2) && strcmp(buf2, "/") == 0);
+      check("relative in /", stat(full + 1, &st) == 0 && st.st_size == 2);
+      check("a volume in /", stat("Sim", &st) == 0 && S_ISDIR(st.st_mode));
+      check("not in /", stat("dir", &st) != 0 && errno == ENOENT);
+      check("open in /", (fd = open(full + 1, O_RDONLY)) >= 0 && close(fd) == 0);
+      check(". and .. in /", stat(".", &st) == 0 && st.st_ino == 1 && stat("..", &st) == 0 &&
+                                 st.st_ino == 1 && stat("../Sim/..", &st) == 0 && st.st_ino == 1);
+      d = opendir(".");
+      seen = 0;
+      while (d && (e = readdir(d)) != NULL)
+        seen += strcmp(e->d_name, "Sim") == 0 ? 1 : 8;
+      check("readdir of . in /", seen == 1);
+      if (d)
+        closedir(d);
+      check("realpath in /", realpath("Sim/..", buf2) && strcmp(buf2, "/") == 0 &&
+                                 realpath("Sim", buf2) && strcmp(buf2, "/Sim") == 0);
+      check("/ stays", mkdir("/", 0777) < 0 && errno == EEXIST && rmdir("/") < 0 && errno == EBUSY &&
+                           unlink("/") < 0 && rename("/", "x") < 0 && open("/", O_WRONLY) < 0);
+      check("chdir to a volume", chdir("Sim") == 0 && getcwd(buf2, sizeof buf2) && strcmp(buf2, "/Sim") == 0);
+      check(".. of a volume", stat("..", &st) == 0 && st.st_ino == 1 && chdir("..") == 0 &&
+                                  getcwd(buf2, sizeof buf2) && strcmp(buf2, "/") == 0);
+      check("chdir back", chdir(was) == 0 && getcwd(buf2, sizeof buf2) && strcmp(buf2, was) == 0 &&
+                              stat("dir/one.txt", &st) == 0);
+      check("..", chdir("dir") == 0 && stat("../dir/one.txt", &st) == 0 && chdir("..") == 0 &&
+                      getcwd(buf2, sizeof buf2) && strcmp(buf2, was) == 0);
+    }
     check("rmdir not empty", rmdir("dir") != 0 && errno == ENOTEMPTY);
     remove("dir/one.txt");
     remove("dir/two.txt");
@@ -352,6 +484,8 @@ int main(int argc, char **argv) {
     check("sigaltstack", sigaltstack(NULL, NULL) < 0 && errno == ENOSYS);
   }
   check_at();
+  check_at2();
+  check_redirect();
   /* tests/run.sh gives the program the input "typed\nline\n". */
   check("stdin", fgets(buf, sizeof buf, stdin) && strcmp(buf, "typed\n") == 0 &&
                      fgets(buf, sizeof buf, stdin) && strcmp(buf, "line\n") == 0 &&

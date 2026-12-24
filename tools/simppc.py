@@ -15,7 +15,7 @@ program that imports another one stops when it calls it.
 It prints each DrawString and DrawText, and with --files the files the
 program left. --nubus leaves out DriverServicesLib (UpTime), as on a
 NuBus Power Mac before Mac OS 7.5.2. --input fills "App Input" (the C library's stdin) and
---keys says what GetNextEvent types, as sim68k.py's do.
+--keys says what GetNextEvent and WaitNextEvent type, as sim68k.py's do.
 
 Needs the "unicorn" Python package.
 
@@ -202,7 +202,7 @@ def main():
     ap.add_argument("--files", action="store_true",
                     help="print the files left at the end")
     ap.add_argument("--keys", metavar="TEXT", default="",
-                    help="what GetNextEvent types (\\n is Return), then "
+                    help="what GetNextEvent and WaitNextEvent type (\\n is Return), then "
                     "Command-period")
     ap.add_argument("--input", metavar="TEXT",
                     help="the file \"App Input\" holds TEXT, with \\n as "
@@ -369,6 +369,14 @@ def main():
             uc.mem_write(arg(1), struct.pack(">I", GESTALT.get(sel, 0)))
         ret(0 if sel in GESTALT else -5551)
 
+    def new_gestalt_value():
+        sel = struct.pack(">I", arg(0))
+        if sel in GESTALT:
+            ret(-5552)                          # gestaltDupSelectorErr
+            return
+        GESTALT[sel] = arg(1)
+        ret(0)
+
     def new_thread():
         # NewThread(style, entry, param, stackSize, options, &result, &id):
         # entry is a transition vector (code, TOC).
@@ -425,7 +433,7 @@ def main():
     # here.
     nothing = ["InitGraf", "InitFonts", "FlushEvents", "InitWindows",
                "InitMenus", "TEInit", "InitDialogs", "InitCursor", "SetPort",
-               "TextFont", "TextSize", "EraseRect", "MoveTo", "SizeWindow",
+               "TextFont", "TextSize", "EraseRect", "InvertRect", "MoveTo", "SizeWindow",
                "MoveWindow", "ShowWindow", "DisposeWindow", "SystemTask",
                "BeginUpdate", "EndUpdate", "DragWindow", "SelectWindow",
                "SystemClick", "ScrollRect", "AppendMenu", "InsertMenu",
@@ -458,6 +466,8 @@ def main():
         "GetToolTrapAddress": lambda: ret(0x00F00000 + 4 * arg(0)),
         "NewPtr": lambda: ret(memory(0xA11E)[0]),
         "NewPtrClear": lambda: ret(memory(0xA31E)[0]),
+        "NewPtrSys": lambda: ret(memory(0xA51E)[0]),
+        "NewPtrSysClear": lambda: ret(memory(0xA71E)[0]),
         "DisposePtr": lambda: memory(0xA01F),
         "SetPtrSize": lambda: memory(0xA020),
         "GetPtrSize": lambda: ret(memory(0xA021)[1]),
@@ -517,6 +527,10 @@ def main():
 
     def wait_next_event():
         state["ticks"] += 1
+        if a.keys and arg(0) & 8:               # keyDownMask
+            ch, mods = next(keys)
+            uc.mem_write(arg(1), struct.pack(">HIIIH", 3, ch, 0, 0, mods))
+            return ret(1)
         ret(screen.wait_event(arg(1), state["ticks"]))
 
     def temp_new_handle():
@@ -580,10 +594,12 @@ def main():
                 lambda sel=i + 1: ret(net.ppc(sel, arg(0))))
     funcs.update({
         "TickCount": tick_count,
+        "GetCaretTime": lambda: 32,
         "Microseconds": microseconds,
         "UpTime": up_time,
         "AbsoluteToNanoseconds": absolute_to_nanoseconds,
         "Gestalt": gestalt,
+        "NewGestaltValue": new_gestalt_value,
         "NewThread": new_thread,
         "YieldToAnyThread": lambda: yield_to(0),
         "YieldToThread": lambda: yield_to(arg(0)),

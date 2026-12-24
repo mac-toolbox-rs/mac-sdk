@@ -7,7 +7,10 @@
  * Toolbox first, unless the program sets _console_toolbox to 0 before
  * then because it has done that itself. Text wraps at the window's
  * width, and the window scrolls up a line when it is full; it keeps no
- * history above that. Typing waits for Return, with Delete to take back a
+ * history above that. A block blinks where typing goes while the program
+ * reads. Of a terminal's escape sequences the window follows those that
+ * move the cursor (CSI A, B, C, D, G, H, d, f) and clear (CSI J, K, ESC c),
+ * and leaves out the others, such as colors. Typing waits for Return, with Delete to take back a
  * character; Command-D or Command-period, or a click in the close box,
  * is the end of input. When the program ends, the window stays until a
  * key is pressed or the window is clicked, so its output can be read.
@@ -21,7 +24,9 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+#include <signal.h>
 #include <stdio.h>
+#include <AppleEvents.h>
 #include <Dialogs.h>
 #include <Events.h>
 #include <Fonts.h>
@@ -34,6 +39,7 @@
 #include "../macos.h"
 #if defined(__powerpc__)
 #include "../mp.h"
+#include "../proc.h"
 #endif
 
 #define MAXCOLS 80
@@ -72,6 +78,41 @@ static const unsigned short roman_hi[128] = {
 static unsigned char u8[4];
 static int u8have, u8need;
 
+/* The cursor: a block of the inverse colors, over (cur_row, cur_col). */
+static int cur_on, cur_row, cur_col;
+static unsigned long cur_when;  /* the tick of its last change */
+
+static void flip_cursor(void) {
+  GrafPtr was;
+  Rect box;
+  GetPort(&was);
+  SetPort(win);
+  SetRect(&box, (short)(MARGIN + cur_col * width), (short)(MARGIN + cur_row * height),
+          (short)(MARGIN + (cur_col + 1) * width), (short)(MARGIN + (cur_row + 1) * height));
+  InvertRect(&box);
+  SetPort(was);
+  cur_on = !cur_on;
+  cur_when = TickCount();
+}
+
+static void hide_cursor(void) {
+  if (cur_on)
+    flip_cursor();
+}
+
+/* Called again and again while the program reads. */
+static void blink_cursor(void) {
+  if (cur_on && TickCount() - cur_when < (unsigned long)GetCaretTime())
+    return;
+  if (!cur_on) {
+    if (cur_when && TickCount() - cur_when < (unsigned long)GetCaretTime())
+      return;
+    cur_row = row;
+    cur_col = col < cols ? col : cols - 1;
+  }
+  flip_cursor();
+}
+
 static void draw_row(int r) {
   Rect box;
   SetRect(&box, 0, MARGIN + r * height, MARGIN * 2 + cols * width,
@@ -86,6 +127,10 @@ static void draw_all(void) {
   for (r = 0; r < rows; r++)
     draw_row(r);
 }
+
+#if defined(__powerpc__)
+static int window_idle(int want);
+#endif
 
 static void open_window(void) {
   Rect bounds, screen;
@@ -142,6 +187,9 @@ static void open_window(void) {
   MoveWindow(win, (short)(screen.left + 8), (short)(screen.top + 44), true);
   ShowWindow(win);
   state = 1;
+#if defined(__powerpc__)
+  __mac_console_idle = window_idle;
+#endif
 }
 
 static void newline(void) {
@@ -166,11 +214,100 @@ static void newline(void) {
   }
 }
 
+/* An escape sequence that has begun, also in an earlier write. */
+static int esc;                 /* 0 none, 1 ESC, 2 CSI, 3 a string, 4 one more character */
+static int nparam, param[4];
+
+static void clear_cells(int from, int to) {
+  int i;
+  for (i = from; i < to; i++)
+    grid[i / cols][i % cols] = ' ';
+  for (i = from / cols; i * cols < to; i++)
+    draw_row(i);
+}
+
+static int within(int v, int n) {
+  return v < 0 ? 0 : v >= n ? n - 1 : v;
+}
+
+/* Takes the next character of an escape sequence. */
+static void escape(char c) {
+  int a, at, all = rows * cols;
+  if (esc == 1) {
+    nparam = 0;
+    param[0] = param[1] = 0;
+    esc = c == '[' ? 2 : c == ']' || c == 'P' ? 3 : c == '(' || c == ')' || c == '#' ? 4 : 0;
+    if (c == 'c') {
+      row = col = 0;
+      clear_cells(0, all);
+    }
+    return;
+  }
+  if (esc == 3) {               /* up to BEL, or ESC and a backslash */
+    esc = c == 7 ? 0 : c == 27 ? 4 : 3;
+    return;
+  }
+  if (esc == 4) {
+    esc = 0;
+    return;
+  }
+  if (c >= '0' && c <= '9') {
+    if (param[nparam] < 1000)
+      param[nparam] = param[nparam] * 10 + (c - '0');
+    return;
+  }
+  if (c == ';') {
+    if (nparam < 3)
+      nparam++;
+    param[nparam] = 0;
+    return;
+  }
+  if (c < '@')
+    return;                     /* "?" and the like */
+  esc = 0;
+  a = param[0] ? param[0] : 1;
+  at = row * cols + (col < cols ? col : cols - 1);
+  switch (c) {
+  case 'A': row = within(row - a, rows); break;
+  case 'B': row = within(row + a, rows); break;
+  case 'C': col = within(col + a, cols); break;
+  case 'D': col = within(col - a, cols); break;
+  case 'G': col = within(a - 1, cols); break;
+  case 'd': row = within(a - 1, rows); break;
+  case 'H':
+  case 'f':
+    row = within(a - 1, rows);
+    col = within(param[1] - 1, cols);
+    break;
+  case 'J':
+    if (param[0] < 3)           /* 3 is the history, which there is not */
+      clear_cells(param[0] ? 0 : at, param[0] == 1 ? at + 1 : all);
+    break;
+  case 'K':
+    if (param[0] < 3)
+      clear_cells(param[0] ? row * cols : at, param[0] == 1 ? at + 1 : (row + 1) * cols);
+    break;
+  }
+}
+
 /* Put n characters on the screen, drawing each run on a row at once. */
 static void put(const char *p, size_t n) {
+  if (n) {
+    hide_cursor();
+    cur_when = 0;               /* it shows again at once */
+  }
   while (n) {
     int start = col, first = row;
-    while (n && *p != '\n' && *p != '\r' && *p != '\b' && *p != '\t' &&
+    if (esc || *p == 27) {
+      if (esc)
+        escape(*p);
+      else
+        esc = 1;
+      p++;
+      n--;
+      continue;
+    }
+    while (n && *p != 27 && *p != '\n' && *p != '\r' && *p != '\b' && *p != '\t' &&
            col < cols) {
       grid[row][col++] = *p++;
       n--;
@@ -274,16 +411,85 @@ static void put_unfinished(void) {
 
 static void update(EventRecord *ev) {
   WindowPtr w = (WindowPtr)ev->message;
+  hide_cursor();
   BeginUpdate(w);
   if (w == win)
     draw_all();
   EndUpdate(w);
 }
 
+/* What an event is for the console: a character, or one of these. */
+enum { NOTHING = -1, STOPPED = -2, ENDED = -3 };
+
+static int quitting;            /* nobody is asked to press a key at the end */
+
+static int take_event(EventRecord *ev) {
+  WindowPtr w;
+  switch (ev->what) {
+  case keyDown:
+  case autoKey: {
+    char c = (char)(ev->message & charCodeMask);
+    if ((ev->modifiers & cmdKey) && c == '.')
+      return STOPPED;
+    if ((ev->modifiers & cmdKey) && (c == 'd' || c == 'D'))
+      return ENDED;
+    if (!(ev->modifiers & cmdKey))
+      return (unsigned char)c;
+    break;
+  }
+  case updateEvt:
+    update(ev);
+    break;
+  case mouseDown:
+    switch (FindWindow(ev->where, &w)) {
+    case inSysWindow:
+      SystemClick(ev, w);
+      break;
+    case inDrag:
+      DragWindow(w, ev->where, &(**GetGrayRgn()).rgnBBox);
+      break;
+    case inGoAway:
+      if (w == win && TrackGoAway(w, ev->where)) {
+        quitting = 1;           /* the user has read enough */
+        return ENDED;
+      }
+      break;
+    case inContent:
+      if (w == win && state < 0)
+        return ENDED;           /* the program has ended */
+      SelectWindow(w);
+      break;
+    }
+    break;
+  case kHighLevelEvent:         /* the Finder shuts the Mac down, for one */
+    if (ev->message == kCoreEventClass && *(long *)&ev->where == kAEQuitApplication) {
+      quitting = 1;
+      if (state < 0)
+        return ENDED;
+#if defined(__powerpc__)
+      __mac_quit_asked();
+#else
+      raise(SIGTERM);
+#endif
+    }
+    break;
+  }
+  return NOTHING;
+}
+
+/* Typed while nobody read: read later, as on a terminal. */
+static unsigned char ahead[128];
+static int nahead;
+
 /* Waits for one key (or the end of input): its character, or -1. */
 static int next_key(void) {
   EventRecord ev;
-  WindowPtr w;
+  int c;
+  if (nahead && state > 0) {
+    c = ahead[0];
+    BlockMoveData(ahead + 1, ahead, --nahead);
+    return c;
+  }
   for (;;) {
 #if defined(__powerpc__)
     /* MP mode, while the program runs (a read): a wait of the library like
@@ -294,47 +500,106 @@ static int next_key(void) {
        to allocate ended the program before a key was pressed, fix2 runs
        os9-rvstd-exit-F1, os9-rvstd-panic-F3). Cooperative threads are left
        as they were. */
+    if (state > 0)
+      blink_cursor();
     if (__mac_mp && state > 0)
       __mac_mp_wait();
-#endif
+    if (__mac_children && state > 0)
+      __mac_children();         /* what programs in the background write */
+    /* GetNextEvent gives other programs little time: one that a server in
+       the background started took 5 s to begin and 5 s to end while this
+       window waited for a key in front. */
+    if (!WaitNextEvent(everyEvent, &ev, (__mac_mp && state > 0) || __mac_children ? 1 : 10, NULL))
+      continue;
+#else
+    if (state > 0)
+      blink_cursor();
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;
-    switch (ev.what) {
-    case keyDown:
-    case autoKey: {
-      char c = (char)(ev.message & charCodeMask);
-      if ((ev.modifiers & cmdKey) && (c == '.' || c == 'd' || c == 'D'))
-        return -1;
-      if (!(ev.modifiers & cmdKey))
-        return (unsigned char)c;
-      break;
-    }
-    case updateEvt:
-      update(&ev);
-      break;
-    case mouseDown:
-      switch (FindWindow(ev.where, &w)) {
-      case inSysWindow:
-        SystemClick(&ev, w);
-        break;
-      case inDrag:
-        DragWindow(w, ev.where, &(**GetGrayRgn()).rgnBBox);
-        break;
-      case inGoAway:
-        if (w == win && TrackGoAway(w, ev.where))
-          return -1;
-        break;
-      case inContent:
-        if (w == win && state < 0)
-          return -1;            /* the program has ended */
-        SelectWindow(w);
-        break;
-      }
-      break;
-    }
+#endif
+    c = take_event(&ev);
+    if (c != NOTHING)
+      return c < 0 ? -1 : c;
   }
 }
+
+/* Puts a typed character in the line and on the screen. Gives 1 when the
+   line is complete. */
+static int edit(int c) {
+  if (c == '\b') {              /* Delete: the last character, all its bytes */
+    if (have) {
+      while (have > 1 && (line[have - 1] & 0xC0) == 0x80)
+        have--;
+      have--;
+      put("\b", 1);
+    }
+    return 0;
+  }
+  if (c == '\r' || c == '\n') {
+    line[have++] = '\n';
+    put("\n", 1);
+    return 1;
+  }
+  if (have < (int)sizeof line - 4) {
+    char ch = (char)c;          /* MacRoman on the screen, UTF-8 in the line */
+    unsigned long u = c < 0x80 ? (unsigned long)c : roman_hi[c - 0x80];
+    if (u < 0x80) {
+      line[have++] = (char)u;
+    } else if (u < 0x800) {
+      line[have++] = (char)(0xC0 | u >> 6);
+      line[have++] = (char)(0x80 | (u & 0x3F));
+    } else {
+      line[have++] = (char)(0xE0 | u >> 12);
+      line[have++] = (char)(0x80 | (u >> 6 & 0x3F));
+      line[have++] = (char)(0x80 | (u & 0x3F));
+    }
+    put(&ch, 1);
+  }
+  return 0;
+}
+
+#if defined(__powerpc__)
+/* __mac_console_idle (proc.h): the window while the program waits for
+   another one. */
+static int complete;            /* line has all of a line, for a child's read */
+
+static int window_idle(int want) {
+  EventRecord ev;
+  int c, r = 0;
+  if (want && !complete) {
+    if (given == have)
+      have = given = 0;
+    while (nahead && !complete) {
+      c = ahead[0];
+      BlockMoveData(ahead + 1, ahead, --nahead);
+      complete = edit(c);
+    }
+  }
+  if (want && !complete)
+    blink_cursor();
+  else
+    hide_cursor();
+  c = WaitNextEvent(everyEvent, &ev, __mac_doze(), NULL);
+  __mac_dozed();
+  if (c) {
+    c = take_event(&ev);
+    if (c == STOPPED) {
+      nahead = 0;
+      if (!complete)
+        have = given = 0;
+      r = CON_STOP;
+    } else if (c == ENDED) {
+      eof = complete = want != 0;
+    } else if (c >= 0 && want && !complete) {
+      complete = edit(c);
+    } else if (c >= 0 && nahead < (int)sizeof ahead) {
+      ahead[nahead++] = (unsigned char)c;
+    }
+  }
+  return r | (want && complete ? CON_LINE : 0);
+}
+#endif
 
 void __mac_console_write(const void *buf, size_t n) {
   if (state == 0)
@@ -357,39 +622,20 @@ long __mac_console_read(void *buf, size_t n) {
     for (;;) {
       int c = next_key();
       if (c < 0) {
+        hide_cursor();
         eof = 1;
         break;
       }
-      if (c == '\b') {          /* Delete: the last character, all its bytes */
-        if (have) {
-          while (have > 1 && (line[have - 1] & 0xC0) == 0x80)
-            have--;
-          have--;
-          put("\b", 1);
-        }
-        continue;
-      }
-      if (c == '\r' || c == '\n') {
-        line[have++] = '\n';
-        put("\n", 1);
+      if (edit(c))
         break;
-      }
-      if (have < (int)sizeof line - 4) {
-        char ch = (char)c;      /* MacRoman on the screen, UTF-8 in the line */
-        unsigned long u = c < 0x80 ? (unsigned long)c : roman_hi[c - 0x80];
-        if (u < 0x80) {
-          line[have++] = (char)u;
-        } else if (u < 0x800) {
-          line[have++] = (char)(0xC0 | u >> 6);
-          line[have++] = (char)(0x80 | (u & 0x3F));
-        } else {
-          line[have++] = (char)(0xE0 | u >> 12);
-          line[have++] = (char)(0x80 | (u >> 6 & 0x3F));
-          line[have++] = (char)(0x80 | (u & 0x3F));
-        }
-        put(&ch, 1);
-      }
     }
+  }
+#if defined(__powerpc__)
+  complete = 0;
+#endif
+  if (eof && given == have) {   /* once: a later read reads on */
+    eof = 0;
+    return 0;
   }
   while (given < have && k < (long)n)
     out[k++] = line[given++];
@@ -400,10 +646,12 @@ void __mac_console_close(void) {
   static const char done[] = "\n[Finished: press a key or click]";
   if (state > 0) {
     put_unfinished();
-    put(done, sizeof done - 1);
     state = -1;
     eof = 0;
-    next_key();
+    if (!quitting) {
+      put(done, sizeof done - 1);
+      next_key();
+    }
     DisposeWindow(win);
   }
   state = -1;
