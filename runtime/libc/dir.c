@@ -180,6 +180,7 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
       errno = __mac_errno(err);
       return NULL;
     }
+    __mac_long_name((short)d->fd, (long)d->count, name);
     if (sn->used + 6 + name[0] > sn->size) {
       struct snap *bigger = realloc(sn, sizeof *sn + sn->size * 2);
       if (!bigger) {
@@ -333,6 +334,8 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
       errno = __mac_errno(err);
       return NULL;
     }
+    if (pb.dirInfo.ioDrDirID != 2)
+      __mac_long_name(pb.dirInfo.ioVRefNum, pb.dirInfo.ioDrParID, name);
     if (at < (size_t)name[0] + 1) {
       errno = ERANGE;
       return NULL;

@@ -64,12 +64,12 @@ static int cwd_level(int *user) {
   }
 }
 
-/* Does the work of __mac_path. Sets *root to what __mac_is_root gives; the
-   name is then empty. */
-static int convert(const char *path, Str255 out, int *root) {
+/* Does the work of __mac_path_for; a how of -1 looks nothing up. Sets *root to
+   what __mac_is_root gives; the name is then empty. */
+static int convert(const char *path, Str255 out, int how, int *root) {
   const char *p = path;
   unsigned n = 0;
-  int slash = 0, colon = 0, full = path[0] == '/' || __mac_at_root;
+  int slash = 0, made = 0, colon = 0, full = path[0] == '/' || __mac_at_root;
   int level = 0;                /* folders that out goes down, less those up */
   int base = 0;                 /* cwd_level, less the folders gone up; 0: not read */
   /* For a full path: the folder of macos.h that the path is in now, 0 in a
@@ -87,7 +87,9 @@ static int convert(const char *path, Str255 out, int *root) {
   }
   if (path[0] == '.' && path[1] == '.' && path[2] == 0)
     slash = 1;
-  if (!slash && (!__mac_at_root || colon)) {
+  /* A long name alone is not a Mac path: no Mac path has such a part. */
+  if (!slash && (!__mac_at_root || colon) &&
+      !(p - path > 31 && !colon && how >= 0 && __mac_long_names())) {
     /* A Mac path (or a plain name in the current folder). */
     for (p = path; *p; p++) {
       if (n == 255)
@@ -141,6 +143,29 @@ static int convert(const char *path, Str255 out, int *root) {
           base--;
         home = 0;
       }
+    } else if (len > 31 && n && how >= 0 && __mac_long_names()) {
+      /* The File Manager's alias for a long name (longname.c). */
+      Str255 alias;
+      const char *e = c + len;
+      OSErr err;
+      while (*e == '/')
+        e++;
+      out[0] = (unsigned char)n;
+      err = __mac_long_alias(out, c, len, *e && how != MAC_PATH_RENAME ? MAC_PATH_FIND : how, &made,
+                             alias);
+      if (err == bdNamErr)
+        goto toolong;
+      if (err != noErr) {
+        errno = __mac_errno(err);
+        return -1;
+      }
+      if (n + alias[0] + 1 > 255)
+        goto toolong;
+      memcpy(out + n + 1, alias + 1, alias[0]);
+      n += alias[0];
+      out[++n] = ':';
+      home = 0;
+      level++;
     } else if (len && r && full && at == IS_ROOT && len == 7 && memcmp(c, "Volumes", 7) == 0) {
       at = IS_VOLUMES;
     } else if (len && r && full && at == IS_ROOT && __mac_root_name(c, len, &mac)) {
@@ -189,27 +214,31 @@ static int convert(const char *path, Str255 out, int *root) {
   }
   out[0] = (unsigned char)n;
   *root = full && n == 0 ? at : 0;
-  return 0;
+  return made;
 toolong:
   errno = ENAMETOOLONG;
   return -1;
 }
 
 int __mac_path(const char *path, Str255 out) {
-  int root;
-  if (convert(path, out, &root) < 0)
+  return __mac_path_for(path, out, MAC_PATH_FIND);
+}
+
+int __mac_path_for(const char *path, Str255 out, int how) {
+  int root, made = convert(path, out, how, &root);
+  if (made < 0)
     return -1;
   if (root) {                   /* nothing can be done to it */
     errno = EBUSY;
     return -1;
   }
-  return 0;
+  return made;
 }
 
 int __mac_is_root(const char *path) {
   Str255 name;
   int root;
-  return convert(path, name, &root) == 0 ? root : 0;
+  return convert(path, name, -1, &root) == 0 ? root : 0;
 }
 
 #if defined(__powerpc__)

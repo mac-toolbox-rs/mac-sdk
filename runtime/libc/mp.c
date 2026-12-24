@@ -1784,6 +1784,8 @@ void __mac_mp_init(void) {
     return;
   main_rec.state = RUNNING;
   __mac_time_init_mp();
+  /* Gestalt, whose answer it keeps, gives a task a wrong one (longname.c). */
+  (void)__mac_long_names();
   (void)__mac_root();           /* the Toolbox calls that find it (root.c) */
   __mac_mp = 1;
   __mac_entropy_init_mp();
