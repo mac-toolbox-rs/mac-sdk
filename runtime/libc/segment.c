@@ -86,9 +86,20 @@ static unsigned long traced;            /* how many; more than TRACE_MAX are not
    not been called since, and goes first. */
 #define AGE_BYTES (4UL * 1024 * 1024)   /* loads between two agings */
 #define RESERVE (3UL * 1024 * 1024)     /* temporary memory that loading leaves */
-static unsigned long since_aging;
 
+/* A read of the disk takes about as long for 1 MB as for one segment, and the
+   segments that a run needs are next to each other (--segment-order). So while
+   there is much free memory, a load reads its neighbours too. They wait in
+   blocks of their own, not prepared: no code runs in them and no slot leads to
+   them, so they can be thrown away at any time, and are first when memory is
+   short. With virtual memory the Code Fragment Manager maps the file instead,
+   which takes no temporary memory, so nothing is read ahead. */
+#define AHEAD (1024UL * 1024)           /* bytes in one read */
+#define AHEAD_FREE (48UL * 1024 * 1024) /* free temporary memory that it leaves */
+static Handle *blocks;                  /* a segment's container, or NULL; NULL: the file is mapped */
+static unsigned long since_aging;
 static struct __mac_segments_info info;
+
 static unsigned long reclaim(unsigned long n);
 static void age(void);
 static FSSpec program;
@@ -138,6 +149,106 @@ static void find_program(void) {
   known = GetProcessInformation(&me, &p) == noErr;
   find_again();
   vectors = Gestalt('ppcf', &features) == noErr && (features & 1L << 4);
+  if (Gestalt(gestaltVMAttr, &features) != noErr || !(features & 1L << gestaltVMPresent))
+    blocks = (Handle *)NewPtrClear((Size)(COUNT * sizeof *blocks));
+}
+
+/* Reads n bytes of the program's file. It is not kept open, since nothing
+   closes it for a program that ends in an unusual way. */
+static OSErr read_program(unsigned long at, unsigned long n, Ptr to) {
+  ParamBlockRec pb;
+  short file;
+  OSErr err = FSpOpenDF(&program, fsRdPerm, &file);
+  if (err != noErr)
+    return err;
+  memset(&pb, 0, sizeof pb);
+  pb.ioParam.ioRefNum = file;
+  pb.ioParam.ioBuffer = to;
+  pb.ioParam.ioReqCount = (long)n;
+  pb.ioParam.ioPosMode = fsFromStart;
+  pb.ioParam.ioPosOffset = (long)at;
+  err = PBReadSync(&pb);
+  FSClose(file);
+  info.reads++;
+  return err;
+}
+
+/* A locked block of temporary memory. */
+static Handle block(unsigned long n) {
+  OSErr err;
+  Handle h = TempNewHandle((Size)n, &err);
+  if (h)
+    HLock(h);
+  return h;
+}
+
+/* Reads the segments around segment n in one piece, as far as they are not in
+   memory yet. Best effort: what fails is read alone when it is called. */
+static void read_ahead(unsigned long n) {
+  struct segment *t = config.table;
+  unsigned long first = n, last = n, i, bytes = t[n].size;
+  Handle all;
+  /* first those after it, then those before it */
+  while (last + 1 < COUNT && !t[last + 1].base && !blocks[last + 1] &&
+         t[last + 1].offset >= t[last].offset + t[last].size &&
+         t[last + 1].offset + t[last + 1].size - t[first].offset <= AHEAD)
+    last++;
+  while (first && !t[first - 1].base && !blocks[first - 1] &&
+         t[first - 1].offset + t[first - 1].size <= t[first].offset &&
+         t[last].offset + t[last].size - t[first - 1].offset <= AHEAD)
+    first--;
+  bytes = t[last].offset + t[last].size - t[first].offset;
+  if (first == last || (unsigned long)TempFreeMem() < 2 * bytes + AHEAD_FREE || !(all = block(bytes)))
+    return;
+  if (read_program(t[first].offset, bytes, *all) == noErr)
+    for (i = first; i <= last && (blocks[i] = block(t[i].size)) != NULL; i++) {
+      BlockMoveData(*all + (t[i].offset - t[first].offset), *blocks[i], (Size)t[i].size);
+      info.waiting_bytes += t[i].size;
+    }
+  DisposeHandle(all);
+}
+
+/* Throws away what waits, all of it or until a block of want bytes fits. */
+static unsigned long drop_waiting(unsigned long want) {
+  unsigned long i, bytes = 0;
+  Size grow;
+  for (i = COUNT; blocks && info.waiting_bytes && i-- > 0;)
+    if (blocks[i] && !config.table[i].base) {
+      DisposeHandle(blocks[i]);
+      blocks[i] = NULL;
+      bytes += config.table[i].size;
+      info.waiting_bytes -= config.table[i].size;
+      if (want && bytes >= want && (unsigned long)TempMaxMem(&grow) >= want)
+        break;
+    }
+  return bytes;
+}
+
+/* Has the Code Fragment Manager prepare a segment. */
+static OSErr prepare(unsigned long n, CFragConnectionID *conn, Ptr *code, StringPtr text) {
+  struct segment *s = &config.table[n];
+  OSErr err;
+  if (!blocks)
+    return GetDiskFragment(&program, s->offset, s->size, "\psegment", kPrivateCFragCopy, conn, code, text);
+  if (!blocks[n])
+    read_ahead(n);
+  if (!blocks[n]) {
+    if (!(blocks[n] = block(s->size)))
+      return cfragNoPrivateMemErr;
+    info.waiting_bytes += s->size;
+    err = read_program(s->offset, s->size, *blocks[n]);
+    if (err != noErr)
+      goto failed;
+  }
+  MakeDataExecutable(*blocks[n], s->size); /* the code runs where it is */
+  err = GetMemFragment(*blocks[n], (long)s->size, "\psegment", kPrivateCFragCopy, conn, code, text);
+failed:
+  info.waiting_bytes -= s->size;
+  if (err != noErr) {
+    DisposeHandle(blocks[n]);
+    blocks[n] = NULL;
+  }
+  return err;
 }
 
 static void put(char *text, const char *s) {
@@ -195,10 +306,10 @@ extern void (*__mac_segments_report)(void); /* exit.c */
    names: a line "SEGMENT CODE-OFFSET" (from 1, hexadecimal) for each function,
    which tools/link/segment-order.py turns into the names for --segment-order. */
 static void report(void) {
-  unsigned long v[10], i;
+  unsigned long v[12], i;
   static const char *const names[] = {"segments: count=", " loaded=", " kbytes=", " loaded_kbytes=",
                                       " peak_kbytes=", " loads=", " unloads=", " load_ms=",
-                                      " rearmed=", " refused="};
+                                      " rearmed=", " refused=", " reads=", " waiting_kbytes="};
   struct __mac_segments_info m;
   static char lines[4096];
   size_t n = 0;
@@ -208,8 +319,8 @@ static void report(void) {
   __mac_segments_get_info(&m);
   v[0] = m.count, v[1] = m.loaded, v[2] = m.bytes / 1024, v[3] = m.loaded_bytes / 1024;
   v[4] = m.peak_bytes / 1024, v[5] = m.loads, v[6] = m.unloads, v[7] = m.microseconds / 1000;
-  v[8] = m.rearmed, v[9] = m.refused;
-  for (i = 0; i < 10; i++) {
+  v[8] = m.rearmed, v[9] = m.refused, v[10] = m.reads, v[11] = m.waiting_bytes / 1024;
+  for (i = 0; i < 12; i++) {
     text[0] = 0;
     put(text, names[i]);
     number(text + strlen(text), (long)v[i]);
@@ -266,9 +377,7 @@ static void load(void *arg) {
   for (again = 0;; again = 1) {
     code = NULL;
     text[0] = 0;
-    err = known ? GetDiskFragment(&program, s->offset, s->size, "\psegment", kPrivateCFragCopy, &conn,
-                                  &code, text)
-                : fnfErr;
+    err = known ? prepare(n, &conn, &code, text) : fnfErr;
     if (err == noErr || again || !((err == fnfErr && find_again()) || reclaim(4 * s->size)))
       break;
   }
@@ -440,10 +549,14 @@ static __attribute__((noinline)) unsigned long unload(unsigned long want) {
   char *sp = __builtin_frame_address(0), *lo, *hi, *first = (char *)~0UL, *last = NULL;
   unsigned long i, bytes = 0;
   int pass, k;
+  Size grow;
+  bytes = drop_waiting(want);
+  if (want && bytes >= want && (unsigned long)TempMaxMem(&grow) >= want)
+    return bytes;
   if (!info.loaded || COUNT > sizeof in_use * 8 || __mac_threads_exist() || !stack || sp < stack->lo ||
       sp >= stack->hi || !__mac_mp_stop_world()) {
     info.refused++;
-    return 0;
+    return bytes;
   }
   setjmp(registers); /* on the stack, to be looked at too */
   __asm__ volatile("" : : "r"(registers) : "memory");
@@ -463,12 +576,15 @@ static __attribute__((noinline)) unsigned long unload(unsigned long want) {
     for (i = 0; i < COUNT; i++) {
       struct segment *s = &config.table[i];
       char *base = s->base;
-      Size grow;
       if (!base || (pass == 0 && s->live) || in_use[i / 32] >> i % 32 & 1)
         continue;
       set_slots(s, base, 0);
       s->base = NULL;
       CloseConnection(&s->conn);
+      if (blocks) {
+        DisposeHandle(blocks[i]);
+        blocks[i] = NULL;
+      }
       info.unloads++;
       info.loaded--;
       info.loaded_bytes -= s->size;
