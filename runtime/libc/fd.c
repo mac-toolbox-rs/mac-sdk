@@ -1222,7 +1222,7 @@ void __mac_fd_close_all(void) {
   int fd, i;
   for (i = 0; i < NFD; i++) {
     struct ofd *o = &ofds[i];
-    if (!o->used || !(o->sh || o->ops == &__mac_pipe_ops))
+    if (!o->used || !(o->sh || o->ops == &__mac_pipe_ops || (o->ops && S_ISCHR(o->ops->mode))))
       continue;
     for (fd = 0; fd < NFD; fd++)
       if (fds[fd].o == o)

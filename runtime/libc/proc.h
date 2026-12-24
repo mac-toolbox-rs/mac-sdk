@@ -29,6 +29,7 @@
 #define MAC_PROC_H
 #if defined(__powerpc__)
 #include <stddef.h>
+#include <termios.h>
 #include <Files.h>
 
 #define SH_SELECTOR 'cRpr'
@@ -95,6 +96,43 @@ struct sh_table {
   struct sh_pipe pipes[SH_PIPES];
   struct sh_con cons[SH_CONS];
 };
+
+/* The terminals that programs make (openpty, pty.c). The programs on one see
+   the struct sh_con; its settings and size are here. They have a table of
+   their own, so that sh_table stays as programs built before know it. */
+#define SH_PTY_SELECTOR 'cRpt'
+#define SH_PTY_MAGIC 0x63527431UL /* 'cRt1' */
+struct sh_pty {
+  struct sh_con *volatile con;  /* NULL: free */
+  volatile unsigned long owner; /* the program that made it */
+  volatile long master;         /* its master descriptor is open */
+  volatile long slaves;         /* the owner's own descriptors of the other side */
+  volatile long flush;          /* the owner drops what was typed (TCSAFLUSH) */
+  struct termios t;
+  struct winsize size;
+};
+struct sh_ptys {
+  unsigned long magic;
+  struct sh_pty p[SH_CONS];
+};
+/* The table, as __mac_sh_table. */
+struct sh_ptys *__mac_sh_ptys(int make);
+/* The terminal of a console, or NULL when it is another program's console
+   window (any thread). */
+struct sh_pty *__mac_pty_of(struct sh_con *c);
+struct sh_pty *__mac_pty_new(void);
+/* Frees it when neither side is open here. */
+void __mac_pty_drop(struct sh_pty *p);
+/* The functions of the master side once the program has made a terminal
+   (NULL: it need not have pty.c). Its object starts with the struct sh_pty *. */
+extern const struct __mac_fd_ops *__mac_pty_ops;
+
+/* spawn.c. A console with no programs, or NULL. */
+struct sh_con *__mac_sh_new_con(void);
+int __mac_sh_gone(unsigned long high, unsigned long low); /* has it ended? */
+int __mac_con_busy(struct sh_con *c);   /* is a program on it? */
+/* A signal for the programs on c, and for those they started without it. */
+void __mac_con_signal(struct sh_con *c, int sig);
 
 /* The table, made when make is set (the main thread) and there is none.
    NULL: there is none, or this System has no NewGestaltValue. */

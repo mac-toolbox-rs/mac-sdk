@@ -114,3 +114,9 @@ mac_spawn_kind|int|pid_t,int|wait
 mac_spawn_forget|int|pid_t,int
 mac_open|int|const char *,char *const *
 mac_is_tool|int|const char *
+tcgetattr|int|int,struct termios *|fd
+tcsetattr|int|int,int,const struct termios *|fd
+tcgetwinsize|int|int,struct winsize *|fd
+tcsetwinsize|int|int,const struct winsize *|fd
+tcflush|int|int,int|fd
+tcdrain|int|int|wait

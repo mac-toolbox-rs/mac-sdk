@@ -59,7 +59,8 @@ have the function. A program can find the failure and continue.
 | `execve` and the other `exec` functions, on 68k | `ENOSYS` |
 | `waitpid`, on 68k | `ECHILD` |
 | `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
-| `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
+| `tcgetattr`, `tcsetattr`, `tcgetwinsize`, `tcsetwinsize`, `tcdrain`, `tcflush` | `ENOTTY`, but for a terminal of `openpty` (see [Terminals](#terminals)) |
+| `tcflow`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
 | `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
 | `chroot` | `ENOSYS` |
 
@@ -152,7 +153,8 @@ change to be started so. Its parent gives it:
   parent's: what the child writes shows there, and it reads the lines
   typed there. Sockets, folders and memory files are not given;
 - signals: `kill` of a child, and Command-period in the parent's console
-  window (`SIGINT`). The child acts on one when it calls the library.
+  window (`SIGINT`), which the programs that the child started get too.
+  A program acts on one when it calls the library.
 
 Its exit status is `waitpid`'s. A program without this library runs as if
 the Finder had started it, and its status is 0.
@@ -183,6 +185,44 @@ not enough of it for the program's partition (`--size`).
 
 `tests/spawn.c` checks this. The simulators do not start programs: run it
 in Mac OS.
+
+## Terminals
+
+On PowerPC (System 7.5 or later) `openpty` (`<pty.h>`) makes a terminal
+for the programs that a program starts, as an SSH server or a terminal
+window needs:
+
+```c
+int master, slave;
+openpty(&master, &slave, NULL, NULL, &(struct winsize){24, 80});
+posix_spawn_file_actions_adddup2(&acts, slave, 0);      /* and 1 and 2 */
+posix_spawn_file_actions_addclose(&acts, master);
+posix_spawn(&pid, "/Work/brush", &acts, NULL, argv, environ);
+close(slave);
+```
+
+What the program writes to `master` is typed on the terminal, and what
+the programs on it write is read there. `poll` and `O_NONBLOCK` work on
+it. At the end of the last program on the terminal `poll` gives
+`POLLHUP`, and a read gives 0. When `master` closes, they get `SIGHUP`.
+
+- For the programs on it `isatty` is 1, `tcgetattr` and `tcsetattr` work,
+  and `TIOCGWINSZ` gives the size. It starts in line mode with echo:
+  Delete, Control-U and Control-W edit the line, Control-D ends the
+  input, and Control-C and Control-\ give `SIGINT` and `SIGQUIT` to all
+  the programs on it. `cfmakeraw` gives each key at once. The flags
+  `ICANON`, `ISIG`, `ECHO`, `ECHOE`, `ECHONL`, `IEXTEN`, `NOFLSH`,
+  `ICRNL`, `INLCR`, `IGNCR`, `OPOST` and `ONLCR` have an effect, and
+  `VMIN` when it is 0 (with `VTIME`).
+- In line mode each read gets one line, when it asks for it. What was
+  typed ahead stays for the program that reads next.
+- The program with `master` does this work in its `read`, `write` and
+  `poll` of it. So it must not stop making them while programs run there.
+- There is no job control (Control-Z does nothing), no `SIGWINCH`, and no
+  path for a terminal: `ttyname` gives `ENODEV`.
+- The Mac can have 8 consoles and terminals at the same time.
+
+`tests/pty.c` checks this.
 
 ## Folder descriptors
 
@@ -372,10 +412,11 @@ mapping is a block in the heap of the application:
 
 ## Headers
 
-The C library adds `dlfcn.h`, `sys/utsname.h`, `sys/uio.h` and the
+The C library adds `dlfcn.h`, `pty.h`, `sys/utsname.h`, `sys/uio.h` and the
 socket headers (`sys/socket.h`, `sys/un.h`, `netinet/in.h`,
 `netinet/tcp.h`, `arpa/inet.h` and `netdb.h`). Its `sys/ioctl.h` has
-`FIONREAD`, `FIONBIO` and `SIOCATMARK`. picolibc does not declare
+`FIONREAD`, `FIONBIO`, `SIOCATMARK`, `TIOCGWINSZ` and `TIOCSWINSZ`.
+picolibc does not declare
 `shm_open`, `shm_unlink`, `cfmakeraw` or `_SC_NPROCESSORS_ONLN`. Declare
 them in the program:
 

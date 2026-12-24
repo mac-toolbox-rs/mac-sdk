@@ -96,6 +96,42 @@ struct sh_table *__mac_sh_table(int make) {
   return table;
 }
 
+static struct sh_ptys *ptys;
+const struct __mac_fd_ops *__mac_pty_ops;
+
+struct sh_ptys *__mac_sh_ptys(int make) {
+  struct sh_ptys *t;
+  long v;
+  if (ptys)
+    return ptys;
+  if (__mac_gestalt(SH_PTY_SELECTOR, &v) == noErr && v) {
+    if (((struct sh_ptys *)v)->magic == SH_PTY_MAGIC)
+      ptys = (struct sh_ptys *)v;
+    return ptys;
+  }
+  if (!make || !new_gestalt_value || !(t = (struct sh_ptys *)NewPtrSysClear(sizeof *t)))
+    return NULL;
+  t->magic = SH_PTY_MAGIC;
+  if (new_gestalt_value(SH_PTY_SELECTOR, (long)t) != noErr) {
+    DisposePtr((Ptr)t);
+    return NULL;
+  }
+  return ptys = t;
+}
+
+struct sh_pty *__mac_pty_of(struct sh_con *c) {
+  int i;
+  for (i = 0; ptys && i < SH_CONS; i++)
+    if (ptys->p[i].con == c)
+      return &ptys->p[i];
+  return NULL;
+}
+
+void __mac_pty_drop(struct sh_pty *p) {
+  if (!p->master && p->slaves <= 0)
+    p->con = NULL;
+}
+
 pid_t getpid(void) {
   return (pid_t)__mac_pid;
 }
@@ -104,6 +140,8 @@ pid_t getpid(void) {
 
 static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
   struct sh_con *c = obj;
+  struct sh_pty *p = __mac_pty_of(c);
+  unsigned long start = TickCount();
   int turns = 0;
   long got;
   if (n == 0)
@@ -118,6 +156,9 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
       errno = EAGAIN;
       return -1;
     }
+    /* A terminal set to give what there is: after VTIME tenths of a second. */
+    if (p && !(p->t.c_lflag & ICANON) && !p->t.c_cc[VMIN] && TickCount() - start >= 6UL * p->t.c_cc[VTIME])
+      return 0;
     if (!c->want)
       c->want = 1;
     __mac_ring_pause(&turns);
@@ -153,11 +194,19 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
 
 static short rcon_ready(void *obj) {
   struct sh_con *c = obj;
-  return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0);
+  /* On a terminal a poll asks for the line that a read would get. */
+  if (!c->want && !c->in->len && !c->eof && __mac_pty_of(c))
+    c->want = 1;
+  return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0) |
+         (c->owner ? 0 : POLLHUP);
 }
 
 static int rcon_close(void *obj) {
-  (void)obj;
+  struct sh_pty *p = __mac_pty_of(obj);
+  if (p && p->owner == __mac_pid && p->slaves > 0) { /* the slave side of openpty */
+    p->slaves--;
+    __mac_pty_drop(p);
+  }
   return 0;
 }
 
@@ -233,6 +282,7 @@ int __mac_proc_attach(int *argc, char ***argv) {
   *v = NULL;
   if (HSetVol(NULL, me->vref, me->dir) == noErr)
     __mac_cwd_set(me->vref, me->dir);
+  __mac_sh_ptys(0);
   for (k = 0; k < me->nobjs; k++) {
     int fds[SH_FDS], n = 0;
     for (i = 0; i < SH_FDS; i++)
@@ -314,7 +364,7 @@ void __mac_proc_signals(void) {
   } else if (was != SIG_DFL && was != SIG_ERR && sig != SIGKILL) {
     signal((int)sig, was);
     raise((int)sig);
-  } else if (sig != SIGCHLD) {
+  } else if (sig != SIGCHLD && sig != SIGWINCH && sig != SIGURG && sig != SIGCONT) {
     dying = (int)sig;
     _exit(128 + (int)sig);
   }

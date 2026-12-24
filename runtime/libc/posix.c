@@ -253,11 +253,33 @@ int flock(int fd, int op) {
 /* Gives the poll events of one descriptor that are true now. Files and
    the console are always ready: a read of the console waits for a
    line. Pipes and sockets tell for themselves. */
+#if defined(__powerpc__)
+/* The terminal (openpty) that a descriptor of either side names, or NULL:
+   the console of a program that the Finder started, and that program's
+   children, is not one. */
+static struct sh_pty *terminal(int fd) {
+  const struct __mac_fd_ops *ops;
+  void *obj, *h;
+  struct sh_pty *p = NULL;
+  if (fd < 0 || !(h = __mac_fd_hold(fd, &ops, &obj)))
+    return NULL;
+  if (ops == &__mac_rcon_ops)
+    p = __mac_pty_of(obj);
+  else if (ops && ops == __mac_pty_ops)
+    p = *(struct sh_pty **)obj;
+  __mac_fd_put(h);
+  return p;
+}
+#else
+struct sh_pty;
+#define terminal(fd) ((struct sh_pty *)NULL)
+#endif
+
 static short ready_events(int fd, short events) {
   const struct __mac_fd_ops *ops;
   void *obj, *h;
   short r;
-  if (__mac_fd_console(fd))
+  if (__mac_fd_console(fd) && !terminal(fd))
     return events & (POLLIN | POLLOUT);
   if (!(h = __mac_fd_hold(fd, &ops, &obj)))
     return POLLNVAL;
@@ -417,12 +439,16 @@ int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *tv) {
 
 /* Does the ioctl request FIONREAD (the bytes after the mark of an open
    file, or the bytes a pipe or a socket has to read), and FIONBIO and
-   SIOCATMARK for pipes and sockets. There are no devices, so the other
-   requests fail with ENOTTY. */
+   SIOCATMARK for pipes and sockets, and TIOCGWINSZ and TIOCSWINSZ for a
+   terminal. The other requests fail with ENOTTY. */
 int ioctl(int fd, unsigned long op, void *param) {
   short ref = __mac_fd_ref(fd);
   const struct __mac_fd_ops *ops = __mac_fd_ops(fd);
-  if (__mac_fd_console(fd)) {
+  if (op == TIOCGWINSZ)
+    return tcgetwinsize(fd, param);
+  if (op == TIOCSWINSZ)
+    return tcsetwinsize(fd, param);
+  if (__mac_fd_console(fd) && !terminal(fd)) {
     errno = ENOTTY;
     return -1;
   }
@@ -477,31 +503,86 @@ int sigaction(int sig, const struct sigaction *restrict act,
   return 0;
 }
 
-/* There are no terminals: fails with ENOTTY. */
-int tcgetattr(int fd, struct termios *t) {
-  (void)fd;
-  (void)t;
+/* The settings of a terminal that openpty made, on either side (pty.c). The
+   console window has none: these fail with ENOTTY there, and always on 68k. */
+static int no_terminal(void) {
   errno = ENOTTY;
   return -1;
 }
 
-/* There are no terminals: fails with ENOTTY. */
+int tcgetattr(int fd, struct termios *t) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    *t = p->t;
+    return 0;
+  }
+#endif
+  (void)fd;
+  (void)t;
+  return no_terminal();
+}
+
+/* The output needs no wait: it is there for the other side at once. */
 int tcsetattr(int fd, int when, const struct termios *t) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    if (when == TCSAFLUSH)
+      tcflush(fd, TCIFLUSH);
+    p->t = *t;
+    return 0;
+  }
+#endif
   (void)fd;
   (void)when;
   (void)t;
-  errno = ENOTTY;
-  return -1;
+  return no_terminal();
 }
 
-/* There are no terminals: fails with ENOTTY. */
-int tcdrain(int fd) {
+int tcgetwinsize(int fd, struct winsize *size) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    *size = p->size;
+    return 0;
+  }
+#endif
   (void)fd;
-  errno = ENOTTY;
-  return -1;
+  (void)size;
+  return no_terminal();
 }
 
-/* There are no terminals: fails with ENOTTY. */
+/* The programs on the terminal get no SIGWINCH: one that wants the size
+   asks for it when it draws. */
+int tcsetwinsize(int fd, const struct winsize *size) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    p->size = *size;
+    return 0;
+  }
+#endif
+  (void)fd;
+  (void)size;
+  return no_terminal();
+}
+
+/* Waits until the other side has read the output. */
+int tcdrain(int fd) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    while (p->con && p->con->owner && p->con->out->len)
+      __mac_wait();
+    return 0;
+  }
+#endif
+  (void)fd;
+  return no_terminal();
+}
+
+/* Not for a terminal of openpty either: fails with ENOTTY. */
 int tcflow(int fd, int action) {
   (void)fd;
   (void)action;
@@ -509,15 +590,29 @@ int tcflow(int fd, int action) {
   return -1;
 }
 
-/* There are no terminals: fails with ENOTTY. */
+/* Drops what was typed and not read (TCIFLUSH), or the output that was not
+   read (TCOFLUSH). */
 int tcflush(int fd, int queue) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p && p->con) {
+    char buf[128];
+    if (queue != TCOFLUSH) {
+      p->flush = 1;             /* what waits on the other side */
+      while (__mac_ring_read(p->con->in, buf, sizeof buf) > 0)
+        ;
+    }
+    while (queue != TCIFLUSH && __mac_ring_read(p->con->out, buf, sizeof buf) > 0)
+      ;
+    return 0;
+  }
+#endif
   (void)fd;
   (void)queue;
-  errno = ENOTTY;
-  return -1;
+  return no_terminal();
 }
 
-/* There are no terminals: fails with ENOTTY. */
+/* Not for a terminal of openpty either: fails with ENOTTY. */
 int tcsendbreak(int fd, int duration) {
   (void)fd;
   (void)duration;
@@ -525,8 +620,7 @@ int tcsendbreak(int fd, int duration) {
   return -1;
 }
 
-/* There are no terminals, so none has a process group or a session: these
-   fail with ENOTTY. */
+/* No terminal has a process group or a session: these fail with ENOTTY. */
 pid_t tcgetpgrp(int fd) {
   (void)fd;
   errno = ENOTTY;
