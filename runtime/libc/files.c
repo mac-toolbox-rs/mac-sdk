@@ -463,16 +463,18 @@ static int free_place(const char *path, struct place *p) {
 }
 
 /* Moves the item at p to path, where there is none. An item gets a long
-   name in its new folder, by way of a free short name. */
-static int put_at(struct place p, const char *path) {
+   name in its new folder, by way of a free short name. p is then where the
+   item is, also after an error. */
+static int put_at(struct place *p, const char *path) {
   struct place at;
   const char *leaf;
   unsigned len = leaf_of(path, &leaf);
   OSErr err;
   if (!long_leaf(path))
-    return place_of(path, &at) < 0 ? -1 : rename_places(p, at);
-  if (free_place(path, &at) < 0 || rename_places(p, at) < 0)
+    return place_of(path, &at) < 0 ? -1 : rename_places(*p, at);
+  if (free_place(path, &at) < 0 || rename_places(*p, at) < 0)
     return -1;
+  *p = at;
   err = __mac_long_rename(at.name, leaf, len);
   return err == noErr ? 0 : fail(err);
 }
@@ -528,7 +530,7 @@ static int rename_long(struct place src, const char *from, const char *to) {
   }
   if (there && (free_place(to, &old) < 0 || rename_places(dst, old) < 0))
     return -1;
-  if (put_at(src, to) == 0) {
+  if (put_at(&src, to) == 0) {
     if (!there)
       return 0;
     a = old;
@@ -538,12 +540,16 @@ static int rename_long(struct place src, const char *from, const char *to) {
     fail(err);
     e = errno;
     if (place_of(to, &now) == 0)
-      put_at(now, from);
+      put_at(&now, from);
   } else {
+    /* The undoing in rename_places gives an item with a long name its alias
+       as its name, and after the last step the item is in the new folder. */
     e = errno;
+    if (place_of(from, &now) < 0)
+      put_at(&src, from);
   }
   if (there)
-    put_at(old, to);
+    put_at(&old, to);
   errno = e;
   return -1;
 }
