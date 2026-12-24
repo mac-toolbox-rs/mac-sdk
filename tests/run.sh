@@ -163,6 +163,10 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
         -o "$APPS/pty.bin" -- -Wall -Werror tests/pty.c >/dev/null
       CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
         -o "$APPS/vectors.bin" -- -Wall -Werror tests/vectors.c >/dev/null
+      for o in ROOT NO_ROOT USER; do
+        CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+          -o "$APPS/root-$o.bin" -- -Wall -Werror -D$o tests/root.c >/dev/null
+      done
     fi
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
@@ -207,6 +211,10 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     # The part of it that starts no programs.
     python3 tools/simppc.py --files "$APPS/pty.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
     grep -q "^all ok" "$APPS/sim.txt" || { echo "pty on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
+    for o in ROOT NO_ROOT USER; do
+      python3 tools/simppc.py --files "$APPS/root-$o.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+      grep -q "^all ok" "$APPS/sim.txt" || { echo "the Unix root ($o):"; cat "$APPS/sim.txt"; exit 1; }
+    done
     # A NuBus Power Mac before Mac OS 7.5.2: no DriverServicesLib, so the
     # fine clock is Microseconds, not UpTime.
     python3 tools/simppc.py --files --nubus --input "typed\nline\n" \

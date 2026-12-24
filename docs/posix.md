@@ -5,6 +5,30 @@ such as the portable layer of MFC. Some functions work as on Unix. The
 others fail with the usual error, because the classic Mac OS does not
 have the function. A program can find the failure and continue.
 
+## The Unix root (PowerPC)
+
+A Mac can have one folder with `usr`, `etc`, `home`, `tmp` and `var` in it, for the programs that expect those paths. The
+library then puts these folders into `/`, beside the volumes:
+
+| Path | Item |
+|---|---|
+| `/usr`, `/etc`, `/home`, `/tmp`, `/var` | the folder of that name in the Unix root |
+| `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
+| `/Volumes` | the volumes alone; a volume called `usr` is only there |
+| `/Disk/...` | a volume, as without a Unix root |
+| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The owner of the Mac is `mac`, whose home is a plain folder `home:mac` |
+
+- **Where it is:** the alias `Unix Root` in the Preferences folder leads to it, so that it can be moved or renamed; a program
+  that runs then still has the old place. The environment variable `UNIX_ROOT` (the folder's path) goes before the alias, and an
+  empty one means no root. A program looks once, at its first path, or before its first thread; `__mac_root_again()` makes it
+  look again.
+- **Without one** nothing changes: `/` has the volumes.
+- `getcwd` and `realpath` give an item one path: `/usr/bin`, also for `/bin` and for `/Disk/Unix/usr/bin`.
+- `getpwuid` and `getpwnam` know the one user who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root
+  the home is `/`.
+
+`tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
+
 ## Functions that work
 
 | Functions | Behavior |

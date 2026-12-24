@@ -69,11 +69,12 @@ int chdir(const char *path) {
   WDPBRec wd;
   Str255 name;
   OSErr err;
-  if (__mac_is_root(path)) {
+  int is = __mac_is_root(path);
+  if (is) {
     /* First what the program itself did to the default folder: found later,
        it would count as a change after this one. */
     __mac_cwd(&wd.ioVRefNum, &wd.ioWDDirID);
-    __mac_at_root = 1;
+    __mac_at_root = is;
     return 0;
   }
   err = __mac_cat_info(path, &pb, name);
@@ -97,7 +98,8 @@ int chdir(const char *path) {
 /* Puts the absolute POSIX path of an item that exists in resolved (of
    PATH_MAX bytes), or in a new block from malloc when resolved is NULL.
    The path has no "." or ".." parts. The Mac has no symbolic links, so
-   nothing else changes. */
+   nothing else changes, but with a Unix root (root.c) an item has one path:
+   "/usr/bin/ls" for "/bin/ls". */
 char *realpath(const char *restrict path, char *restrict resolved) {
   char *out = resolved;
   size_t n = 0;
@@ -113,6 +115,38 @@ char *realpath(const char *restrict path, char *restrict resolved) {
   }
   if (stat(path, &st) != 0)
     return NULL;
+  if (__mac_root()) {
+    CInfoPBRec pb;
+    Str255 name;
+    const char *last;
+    size_t len = strlen(path);
+    OSErr err;
+    if (!S_ISDIR(st.st_mode)) { /* a file: its folder's path and its name */
+      last = strrchr(path, '/');
+      last = last ? last + 1 : strchr(path, ':') ? NULL : path;
+    } else {
+      last = "";
+    }
+    err = last ? __mac_cat_info(path, &pb, name) : fnfErr;
+    if (err == noErr && !out && !(out = malloc(PATH_MAX))) {
+      errno = ENOMEM;
+      return NULL;
+    }
+    if (err == noErr && __mac_folder_path(pb.hFileInfo.ioVRefNum,
+                                          *last ? pb.hFileInfo.ioFlParID : pb.dirInfo.ioDrDirID, out, PATH_MAX)) {
+      len = strlen(out);
+      if (*last) {
+        if (len + 1 + strlen(last) >= PATH_MAX) {
+          errno = ENAMETOOLONG;
+          goto failed;
+        }
+        if (len > 1)
+          out[len++] = '/';
+        strcpy(out + len, last);
+      }
+      return out;
+    }
+  }
   if (!out && !(out = malloc(PATH_MAX))) {
     errno = ENOMEM;
     return NULL;

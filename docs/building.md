@@ -165,7 +165,8 @@ links both archives before `libmacrt.a`, and starts the program at
   `close`, `unlink` and `rename` (into another folder too, with
   `PBCatMove`, on the same volume). Paths are POSIX (`a/b` is `:a:b`
   under the application's folder, `/Disk/a` is `Disk:a`, `..` is the
-  parent); a name with no `/` is used as a Mac path as it is. New files
+  parent; `/usr` and the like can be folders too, see "The Unix root" in
+  `docs/posix.md`); a name with no `/` is used as a Mac path as it is. New files
   are `TEXT`/`ttxt` (set the globals `_ftype` and `_fcreator` to
   change that). Data is not converted: write `\r` for Mac line ends.
 - file information and folders over the catalog calls: `stat`,

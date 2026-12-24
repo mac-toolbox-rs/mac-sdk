@@ -54,13 +54,48 @@ int __mac_errno(OSErr err);
  * "Disk:a", and a name without "/" is used as it is (a Mac path). Returns
  * 0, or -1 with errno set when the path is too long. */
 int __mac_path(const char *path, Str255 out);
-/* Whether path is "/", the list of volumes, which __mac_path refuses (EBUSY);
-   and whether the current folder is. */
+/* Whether path is a folder that the File Manager does not have, and which
+   __mac_path refuses (EBUSY): IS_ROOT for "/", with the volumes and the folders
+   of the Unix root, IS_VOLUMES for "/Volumes", with the volumes alone (only
+   with a Unix root), else 0; and the same of the current folder. */
+enum { IS_ROOT = 1, IS_VOLUMES };
 int __mac_is_root(const char *path);
 extern volatile int __mac_at_root;
-/* The directory ID that stands for "/": what the File Manager gives as the
-   parent of a volume's root. */
+/* The directory IDs that stand for them. "/" has what the File Manager gives
+   as the parent of a volume's root. */
 #define ALL_VOLUMES 1
+#define VOLUMES_FOLDER (-2)
+#define ROOT_ID(is) ((is) == IS_VOLUMES ? VOLUMES_FOLDER : ALL_VOLUMES)
+#define ID_ROOT(id) ((id) == ALL_VOLUMES ? IS_ROOT : (id) == VOLUMES_FOLDER ? IS_VOLUMES : 0)
+
+/* The Unix root (root.c): the folder with "/usr", "/etc" and the others. */
+struct __mac_root {
+  short vref;
+  long dir;
+  Str255 path;                  /* its Mac path, with ":" at the end */
+  char user[32];                /* a user of Multiple Users, else "" */
+  short user_vref;              /* "/home/USER" is the folder "Unix" in this one */
+  long user_dir;
+  Str255 user_path;             /* the Mac path of that folder "Unix" */
+};
+#if defined(__powerpc__)
+/* NULL when there is none. The first call is on the main thread. */
+const struct __mac_root *__mac_root(void);
+/* Makes the next path look for it again: an installer has made one. */
+void __mac_root_again(void);
+/* Whether c is a folder of the root that is in "/"; *mac gets where it is in
+   the root ("usr:bin:"). */
+int __mac_root_name(const char *c, unsigned len, const char **mac);
+/* The i-th of them, or NULL. */
+const char *__mac_root_nth(unsigned i);
+/* Whether the folder name in folder parent is "/home/USER". */
+int __mac_root_home(short vref, long parent, const unsigned char *name);
+#else
+#define __mac_root() ((const struct __mac_root *)0)
+#define __mac_root_name(c, len, mac) ((void)(mac), 0)
+#define __mac_root_nth(i) ((const char *)0)
+#define __mac_root_home(vref, parent, name) 0
+#endif
 
 /* The File Manager reference number of file descriptor fd, or 0 when fd
    is not an open file (the console, or a closed descriptor). */

@@ -752,7 +752,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   }
   __mac_cwd(&p->vref, &p->dir);
   if (__mac_at_root)
-    p->dir = ALL_VOLUMES;
+    p->dir = ROOT_ID(__mac_at_root);
 
   for (i = 0; !e && i < SH_FDS; i++) {
     struct sh_obj *o = &p->objs[p->nobjs];
