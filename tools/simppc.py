@@ -15,7 +15,7 @@ program that imports another one stops when it calls it.
 It prints each DrawString and DrawText, and with --files the files the
 program left. --nubus leaves out DriverServicesLib (UpTime), as on a
 NuBus Power Mac before Mac OS 7.5.2. --input fills "App Input" (the C library's stdin) and
---keys says what GetNextEvent types, as sim68k.py's do.
+--keys says what GetNextEvent and WaitNextEvent type, as sim68k.py's do.
 
 Needs the "unicorn" Python package.
 
@@ -202,7 +202,7 @@ def main():
     ap.add_argument("--files", action="store_true",
                     help="print the files left at the end")
     ap.add_argument("--keys", metavar="TEXT", default="",
-                    help="what GetNextEvent types (\\n is Return), then "
+                    help="what GetNextEvent and WaitNextEvent type (\\n is Return), then "
                     "Command-period")
     ap.add_argument("--input", metavar="TEXT",
                     help="the file \"App Input\" holds TEXT, with \\n as "
@@ -527,6 +527,10 @@ def main():
 
     def wait_next_event():
         state["ticks"] += 1
+        if a.keys and arg(0) & 8:               # keyDownMask
+            ch, mods = next(keys)
+            uc.mem_write(arg(1), struct.pack(">HIIIH", 3, ch, 0, 0, mods))
+            return ret(1)
         ret(screen.wait_event(arg(1), state["ticks"]))
 
     def temp_new_handle():

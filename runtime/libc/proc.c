@@ -398,11 +398,36 @@ void __mac_need_quickdraw(void) {
     InitGraf(&qd_globals.thePort);
 }
 
-/* The low-memory global WindowList. A new process does not start with 0
-   there, so its first value is kept: a program that never makes a window
-   must not come to the front (two that did stopped the Mac). */
+/* The low-memory global WindowList. In a program that never made a window it
+   is not 0 but the list of another program, the one in front, and it changes
+   with that one. Such a program must not come to the front (two that did
+   stopped the Mac), and must go on taking its quit events. So a new value
+   counts only if it is not in another program's partition. */
 #define WINDOW_LIST (*(long *)0x9D6)
 static long first_windows;
+
+static int own_windows(void) {
+  static long known;
+  static int own;
+  long list = WINDOW_LIST;
+  ProcessSerialNumber me, psn = {0, kNoProcess};
+  ProcessInfoRec info;
+  if (!list || list == first_windows)
+    return 0;
+  if (list == known)
+    return own;
+  GetCurrentProcess(&me);
+  own = 1;
+  while (own && GetNextProcess(&psn) == noErr) {
+    memset(&info, 0, sizeof info);
+    info.processInfoLength = sizeof info;
+    if (GetProcessInformation(&psn, &info) == noErr && psn.lowLongOfPSN != me.lowLongOfPSN &&
+        (unsigned long)list - (unsigned long)info.processLocation < info.processSize)
+      own = 0;
+  }
+  known = list;
+  return own;
+}
 
 /* Inside the program's own event calls (mp.c's patches of them): signals,
    the children's output, and a program that a shell started comes to the
@@ -417,7 +442,7 @@ short __mac_wait_events(void) {
     info.processInfoLength = sizeof info;
     tool = GetProcessInformation(&psn, &info) == noErr && (info.processMode & modeOnlyBackground);
   }
-  if (!tool && !(__mac_me && WINDOW_LIST == first_windows))
+  if (!tool && !(__mac_me && !own_windows()))
     return 0;
   __mac_need_quickdraw();
   return highLevelEventMask;
@@ -453,7 +478,7 @@ void __mac_proc_hook(void) {
     return;
   if (__mac_me->sig)
     __mac_proc_signals();
-  if (!__mac_me->shown && WINDOW_LIST && WINDOW_LIST != first_windows && FrontWindow()) {
+  if (!__mac_me->shown && own_windows() && FrontWindow()) {
     ProcessSerialNumber psn = {0, kCurrentProcess};
     __mac_me->shown = 1;
     SetFrontProcess(&psn);
