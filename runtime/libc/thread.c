@@ -80,6 +80,13 @@ struct __mac_thread {
 
 static struct __mac_thread main_thread;
 static struct __mac_thread *threads;
+
+/* 1 while there is a cooperative thread besides the main one, also an idle
+   worker (segment.c). */
+int __mac_threads_exist(void) {
+  return threads != NULL;
+}
+
 static int manager;                    /* 0: not known, 1: present, -1: absent */
 /* The keys, from malloc, nkeys long. Both tables grow when they are used, so
    a program pays only for the keys it makes, up to PTHREAD_KEYS_MAX. */

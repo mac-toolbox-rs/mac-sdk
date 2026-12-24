@@ -123,6 +123,12 @@ static struct mp_thread main_rec;
 static TaskStorageIndex tls_index;
 static MPQueueID term_queue;
 static volatile uint32_t live;   /* tasks not yet ended */
+
+/* The same for segment.c. */
+unsigned long __mac_mp_live(void) {
+  return live;
+}
+
 static int scratch_errno;        /* for a task whose record is gone */
 static const struct __mac_stack *main_stack;
 
