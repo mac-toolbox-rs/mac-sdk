@@ -10,6 +10,13 @@
 set -e
 cd "$(dirname "$0")/.."
 CLANG=${CLANG:-clang}
+# route.h and route-gen.inc are generated from routes.txt, and kept in git.
+ROUTES=$(mktemp -d "${TMPDIR:-/tmp}/routes.XXXXXX")
+cp runtime/libc/gen-routes.py runtime/libc/routes.txt "$ROUTES" && python3 "$ROUTES/gen-routes.py"
+for f in route.h route-gen.inc; do
+  cmp "$ROUTES/$f" "runtime/libc/$f" || { echo "run runtime/libc/gen-routes.py"; exit 1; }
+done
+rm -r "$ROUTES"
 SIZES=$(mktemp "${TMPDIR:-/tmp}/defsizes.XXXXXX")
 python3 tests/defsizes.py > "$SIZES"
 INLINES=$(mktemp "${TMPDIR:-/tmp}/inlines.XXXXXX")
