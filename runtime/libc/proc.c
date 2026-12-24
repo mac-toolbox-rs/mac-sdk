@@ -281,8 +281,14 @@ int __mac_proc_attach(int *argc, char ***argv) {
     return 0;
   note_windows();
   s = malloc(me->strings_size + (size_t)(me->argc + me->envc + 2) * sizeof *v + 8);
-  if (!s)
-    return 0;
+  if (!s) {
+    /* Without its arguments it would do something else than it was asked to,
+       and could end well. */
+    me->status = 127 << 8;
+    me->state = SH_EXITED;
+    __mac_changed();
+    ExitToShell();
+  }
   __mac_me = me;
   v = (char **)s;
   s += (size_t)(me->argc + me->envc + 2) * sizeof *v;

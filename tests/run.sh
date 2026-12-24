@@ -168,6 +168,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
         CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only $o \
           -o "$APPS/spawn$o.bin" -- -Wall -Werror tests/spawn.c >/dev/null
       done
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only --no-libc \
+        -o "$APPS/spawn-dies.bin" -- -Wall -Werror tests/spawn-dies.c >/dev/null
       CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \
         -o "$APPS/pty.bin" -- -Wall -Werror tests/pty.c >/dev/null
       CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \

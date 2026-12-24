@@ -30,7 +30,7 @@ memory. --stack-paint has the C library fill every stack with a pattern
 at its start, for measuring how much of it a program uses
 (__mac_stack_peak, macstack.h). The link stops when the minimum
 partition cannot hold the data section, the stack and 32 KiB of heap (the
-code is loaded outside the partition: hello, 222 KB of code and 56 KB of
+code is outside the partition (with virtual memory; else it enlarges it): hello, 222 KB of code and 56 KB of
 data, runs in 160 KiB under Mac OS 9.2.1), or when the stack is under 16 KiB.
 
 For C++, a strong definition replaces weak ones (inline functions,

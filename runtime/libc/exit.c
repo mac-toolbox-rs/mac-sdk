@@ -31,6 +31,9 @@ void __mac_pool_init(void);
 void __mac_workers_init(void);
 void __mac_pool_oom_note(void);
 void __mac_pool_report(void);
+/* segment.c's report, once the program has loaded a segment: a pointer, so
+   that a program without segments does not link that file. */
+void (*__mac_segments_report)(void);
 void __mac_mp_service_off(void);
 unsigned long __mac_pool_flags(void);
 extern int __mac_pool_failed;
@@ -366,6 +369,8 @@ void _exit(int status) {
     if (!reported) {
       reported = 1;
       __mac_pool_report();
+      if (__mac_segments_report)
+        __mac_segments_report();
     }
   }
 #if defined(__powerpc__)

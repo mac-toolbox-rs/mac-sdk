@@ -8,6 +8,8 @@
  *
  *   python3 tools/macapp.py --cpu ppc --background-only -o spawn.bin -- tests/spawn.c
  *   (with --main-task: the same, with each main in a preemptive task)
+ *   python3 tools/macapp.py --cpu ppc --background-only --no-libc -o spawn-dies.bin -- tests/spawn-dies.c
+ *   (optional, next to it: a tool that ends before the library starts)
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -406,6 +408,12 @@ static void parent(void) {
 
   locks();
   interrupts();
+
+  self = "spawn-dies";
+  if (access(self, F_OK) == 0) {
+    s = status_of(start(-1, -1, -1, "args", NULL));
+    check("a tool that dies at its start", WIFSIGNALED(s) && WTERMSIG(s) == SIGKILL);
+  }
 
   self = "no such program";
   check("ENOENT", start(-1, -1, -1, "args", NULL) < 0 && errno == ENOENT);

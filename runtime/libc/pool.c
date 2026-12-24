@@ -120,7 +120,8 @@
  * while the free memory is below the low-water mark (an eighth of the pool,
  * at least 64 KiB; raised to 512 KiB for each running MP thread and 64 KiB
  * more, or to twice the largest block a task asked for in the last 3
- * seconds, at most half of overflow_max), or no free block holds 256 KiB
+ * seconds, of which 8 MiB count, at most half of overflow_max), or no free
+ * block holds 256 KiB
  * (while MP threads run) or such a large request, so that waits are rare. A
  * chunk that is wholly free goes back: outside MP mode at once; in MP mode
  * once it has been free and unused for a second, the headroom no longer
@@ -208,7 +209,11 @@ struct arena {
 static struct arena arenas[2];
 
 /* ---- overflow ---- */
+#if TARGET_CPU_PPC
+#define NCHUNKS 64
+#else
 #define NCHUNKS 32
+#endif
 #define CHUNK_MIN (256UL * 1024)
 #define CHUNK_MAX (2UL * 1024 * 1024)
 #define HEAP_CHUNK_MIN (64UL * 1024)
@@ -227,6 +232,9 @@ static struct arena arenas[2];
 /* The tasks' large requests set the headroom for BIG_TICKS after the last. */
 #define BIG_TICKS 180  /* 3 seconds */
 #define BIG_MIN (16UL * 1024)
+/* No headroom for more than this: a larger request waits for a block of its
+   own. A compiler that read a 137 MB file had 274 MB more kept for the next. */
+#define BIG_MAX (8UL * 1024 * 1024)
 enum { C_NONE = 0, C_TEMP = 1, C_HEAP = 2 };
 
 /* A chunk's memory is a locked handle: temporary memory, or (without
@@ -607,14 +615,21 @@ static int cap_ok(unsigned long n) {
   return overflow_max == 0xFFFFFFFFUL || (held <= overflow_max && n <= overflow_max - held);
 }
 
+/* segment.c sets it once a segment is in: frees code that is not in use
+   until a block of n bytes fits in temporary memory; 0 when it freed none. */
+unsigned long (*__mac_memory_reclaim)(unsigned long n);
+
 static Handle temp_take(unsigned long n) {
   OSErr err;
   Handle h;
   if (!have_temp || !cap_ok(n))
     return NULL;
-  if (temp_free() < n + keep_free)
+  if (temp_free() < n + keep_free &&
+      (!__mac_memory_reclaim || !__mac_memory_reclaim(n + keep_free) || temp_free() < n + keep_free))
     return NULL;
   h = TempNewHandle((Size)n, &err);
+  if ((!h || err != noErr) && __mac_memory_reclaim && __mac_memory_reclaim(n))
+    h = TempNewHandle((Size)n, &err);
   if (!h || err != noErr)
     return NULL;
   HLock(h);
@@ -665,6 +680,10 @@ static int grow_chunk(size_t size) {
     n = pool / 4;
   if (n > CHUNK_MAX)
     n = CHUNK_MAX;
+  if (pool / 16 > n)
+    n = pool / 16; /* a large pool: NCHUNKS chunks can then double it */
+  if (held / 8 > n)
+    n = held / 8; /* so that NCHUNKS chunks are enough for any program */
   if (low_water > n && __mac_mp)
     n = low_water; /* the tasks' headroom in one chunk */
   if (size + 64 > n)
@@ -1126,8 +1145,9 @@ static struct block *take_any(size_t size, int task) {
   int low, bigger = 0;
   LOCK();
   if (task && size >= BIG_MIN) {
-    if (size > big_seen) {
-      big_seen = size;
+    unsigned long big = size < BIG_MAX ? size : BIG_MAX;
+    if (big > big_seen) {
+      big_seen = big;
       bigger = 1; /* the main thread raises the headroom */
     }
     big_count++;
