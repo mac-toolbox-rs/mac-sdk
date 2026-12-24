@@ -677,8 +677,89 @@ void mac_spawn_copies(int on) {
   copies = on;
 }
 
+/* ---- scripts ---- */
+
 static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_actions *a,
-                 char *const argv[], char *const envp[]) {
+                 char *const argv[], char *const envp[], int depth);
+static int spawn_in_path(pid_t *pid, const char *file, const struct __posix_spawn_file_actions *a,
+                         char *const argv[], char *const envp[], int depth);
+
+/* The first line of the script at path, without the "#!" and the blanks at
+   its ends. Gives 0, or ENOEXEC when it is no script. */
+static int script_line(const char *path, char *line, size_t size) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  ssize_t n;
+  char *end;
+  if (fd < 0)
+    return errno;
+  n = read(fd, line, size - 1);
+  close(fd);
+  if (n < 3 || line[0] != '#' || line[1] != '!')
+    return ENOEXEC;
+  line[n] = 0;
+  end = line + strcspn(line, "\r\n"); /* a line of the Mac's editors ends with CR */
+  if (!*end && (size_t)n == size - 1)
+    return ENOEXEC;             /* too long: not the half of it */
+  while (end > line + 2 && (end[-1] == ' ' || end[-1] == '\t'))
+    end--;
+  *end = 0;
+  n = 2 + (ssize_t)strspn(line + 2, " \t");
+  memmove(line, line + n, strlen(line + n) + 1);
+  return *line ? 0 : ENOEXEC;
+}
+
+/* Starts the program that a script names in its first line, as Unix does:
+   "#!PROGRAM WORDS" runs PROGRAM with WORDS (one argument), the script's
+   path and the script's arguments. "#!/usr/bin/env NAME" is NAME in PATH,
+   without a start of env. */
+static int spawn_script(pid_t *pid, const char *path, const struct __posix_spawn_file_actions *a,
+                        char *const argv[], char *const envp[], int depth) {
+  char line[256], *arg, **args, *whole = NULL;
+  int e = script_line(path, line, sizeof line), i, n = 0;
+  if (e)
+    return e;
+  if (depth == 4)
+    return ELOOP;
+  arg = line + strcspn(line, " \t");
+  if (*arg)
+    for (*arg++ = 0; *arg == ' ' || *arg == '\t'; arg++)
+      ;
+  for (i = 0; path[0] != '/' && a && i < a->count; i++)
+    if (a->list[i].kind == ACT_CHDIR) { /* the path is from this program's folder */
+      if (!(whole = realpath(path, NULL)))
+        return errno;
+      path = whole;
+      break;
+    }
+  while (argv && argv[n])
+    n++;
+  args = malloc((size_t)(n + 4) * sizeof *args);
+  if (!args) {
+    free(whole);
+    return ENOMEM;
+  }
+  n = 0;
+  if (*arg && (!strcmp(line, "/usr/bin/env") || !strcmp(line, "/bin/env")) && !strpbrk(arg, "= \t") &&
+      arg[0] != '-') {
+    args[n++] = arg;
+  } else {
+    args[n++] = line;
+    if (*arg)
+      args[n++] = arg;
+  }
+  args[n++] = (char *)path;
+  for (i = 1; argv && argv[0] && argv[i]; i++)
+    args[n++] = argv[i];
+  args[n] = NULL;
+  e = args[0] == arg ? spawn_in_path(pid, arg, a, args, envp, depth + 1)
+                     : spawn(pid, line, a, args, envp, depth + 1);
+  free(args);
+  free(whole);
+  return e;
+}
+
+static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_actions *a,
+                 char *const argv[], char *const envp[], int depth) {
   struct sh_table *t = __mac_sh_table(1);
   struct sh_proc *p;
   ProcessSerialNumber psn;
@@ -690,6 +771,8 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   if (!t)
     return ENOSYS;
   e = find_app(path, &spec, &fflags);
+  if (e == ENOEXEC)
+    return spawn_script(pid, path, a, argv, envp, depth);
   if (e)
     return e;
   __mac_need_quickdraw();
@@ -819,20 +902,19 @@ int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spaw
                 char *const envp[restrict]) {
   int was = errno, e;
   (void)attr;
-  e = spawn(pid, path, a ? *a : NULL, argv, envp);
+  e = spawn(pid, path, a ? *a : NULL, argv, envp, 0);
   errno = was;
   return e;
 }
 
 /* As posix_spawn, with the folders of PATH ("/Disk/Folder:/Disk/Other") for
    a name without a "/". */
-int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *a,
-                 const posix_spawnattr_t *restrict attr, char *const argv[restrict],
-                 char *const envp[restrict]) {
+static int spawn_in_path(pid_t *pid, const char *file, const struct __posix_spawn_file_actions *a,
+                         char *const argv[], char *const envp[], int depth) {
   const char *p = getenv("PATH");
   int e = ENOENT;
   if (strchr(file, '/') || !p || !*p)
-    return posix_spawn(pid, file, a, attr, argv, envp);
+    return spawn(pid, file, a, argv, envp, depth);
   for (;;) {
     size_t n = strcspn(p, ":");
     char *full = malloc(n + strlen(file) + 2);
@@ -843,7 +925,7 @@ int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spa
     if (n)
       full[n++] = '/';
     strcpy(full + n, file);
-    r = posix_spawn(pid, full, a, attr, argv, envp);
+    r = spawn(pid, full, a, argv, envp, depth);
     free(full);
     if (r != ENOENT && r != ENOTDIR && r != EACCES)
       return r;
@@ -853,6 +935,16 @@ int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spa
     if (!*p++)
       return e;
   }
+}
+
+int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *a,
+                 const posix_spawnattr_t *restrict attr, char *const argv[restrict],
+                 char *const envp[restrict]) {
+  int was = errno, e;
+  (void)attr;
+  e = spawn_in_path(pid, file, a ? *a : NULL, argv, envp, 0);
+  errno = was;
+  return e;
 }
 
 /* ---- the end of a child ---- */
@@ -1020,7 +1112,10 @@ int mac_spawn_kind(pid_t pid, int ms) {
 int mac_is_tool(const char *path) {
   FSSpec spec;
   unsigned short flags;
+  char line[256];
   int e = find_app(path, &spec, &flags);
+  if (e == ENOEXEC && script_line(path, line, sizeof line) == 0)
+    return 1;                   /* a script: its shell is one */
   if (e) {
     errno = e;
     return -1;

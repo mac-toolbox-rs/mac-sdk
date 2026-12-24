@@ -230,6 +230,57 @@ static int range(int fd, int cmd, int type, long start, long len) {
   return cmd != F_GETLK ? r : l.l_type == F_UNLCK ? 0 : (int)(l.l_start * 100 + l.l_len);
 }
 
+/* Runs the script t.sh with the text line in front, and gives its output. */
+static char *script(const char *line, const char *file, int *status) {
+  int p[2], fd = open("t.sh", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+  char *argv[] = {"t", "one", "two words", NULL};
+  posix_spawn_file_actions_t acts;
+  pid_t pid;
+  write(fd, line, strlen(line));
+  close(fd);
+  pipe2(p, O_CLOEXEC);
+  posix_spawn_file_actions_init(&acts);
+  posix_spawn_file_actions_adddup2(&acts, p[1], 1);
+  *status = posix_spawnp(&pid, file, &acts, NULL, argv, environ);
+  posix_spawn_file_actions_destroy(&acts);
+  close(p[1]);
+  if (*status) {
+    close(p[0]);
+    return "";
+  }
+  *status = status_of(pid);
+  return all(p[0]);
+}
+
+/* Scripts: what the first line names runs, with the script's path. */
+static void scripts(void) {
+  char line[400], dir[300], *path = getenv("PATH");
+  int s;
+  snprintf(line, sizeof line, "#! %s args\nrest\n", self);
+  check("a script", !strcmp(script(line, "./t.sh", &s), "5 [./t.sh] [one] [two words] a value\n") &&
+                        WEXITSTATUS(s) == 7);
+  snprintf(line, sizeof line, "#!%s args \r", self);
+  check("a script with the Mac's line ends", !strcmp(script(line, "./t.sh", &s), "5 [./t.sh] [one] [two words] a value\n") &&
+                                                  WEXITSTATUS(s) == 7);
+  strcpy(dir, self);
+  *strrchr(dir, '/') = 0;
+  setenv("PATH", dir, 1);
+  snprintf(line, sizeof line, "#!/usr/bin/env %s\n", strrchr(self, '/') + 1);
+  script(line, "./t.sh", &s);
+  check("a script for env", WIFEXITED(s) && WEXITSTATUS(s) == 99); /* its first argument is ./t.sh: no such child */
+  if (path)
+    setenv("PATH", path, 1);
+  else
+    unsetenv("PATH");
+  script("no script\n", "./t.sh", &s);
+  check("text that is no script", s == ENOEXEC);
+  script("#!./t.sh\n", "./t.sh", &s);
+  check("a script for itself", s == ELOOP);
+  script("#!/none/such\n", "./t.sh", &s);
+  check("a script for nothing", s == ENOENT);
+  unlink("t.sh");
+}
+
 /* flock and fcntl's locks, in one program and between two. */
 static void locks(void) {
   int p[2], q[2], a, b, mode;
@@ -407,6 +458,7 @@ static void parent(void) {
   locks();
   interrupts();
 
+  scripts();
   self = "no such program";
   check("ENOENT", start(-1, -1, -1, "args", NULL) < 0 && errno == ENOENT);
   check("ECHILD", waitpid(-1, &s, 0) < 0 && errno == ECHILD);

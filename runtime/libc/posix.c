@@ -764,6 +764,18 @@ int fchmod(int fd, mode_t mode) {
   hp.fileParam.ioNamePtr = name;
   hp.fileParam.ioVRefNum = fcb.ioFCBVRefNum;
   hp.fileParam.ioDirID = fcb.ioFCBParID;
+  if (FMPB(PBHGetFInfoSync, &hp) == noErr && hp.fileParam.ioFlFndrInfo.fdType != 'APPL' &&
+      hp.fileParam.ioFlFndrInfo.fdType != 'appe' &&
+      !(hp.fileParam.ioFlFndrInfo.fdFlags & MAC_EXEC) != !(mode & 0111)) {
+    HParamBlockRec un = hp;
+    un.fileParam.ioDirID = fcb.ioFCBParID;
+    if (hp.fileParam.ioFlAttrib & 1)
+      FMPB(PBHRstFLockSync, &un);
+    hp.fileParam.ioFlFndrInfo.fdFlags ^= MAC_EXEC;
+    hp.fileParam.ioDirID = fcb.ioFCBParID;
+    FMPB(PBHSetFInfoSync, &hp);
+  }
+  hp.fileParam.ioDirID = fcb.ioFCBParID;
   err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
   return err == noErr ? 0 : fail(err);
 }
