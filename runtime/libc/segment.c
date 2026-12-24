@@ -23,12 +23,16 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #if defined(__powerpc__)
 #include <errno.h>
+#include <fcntl.h>
+#include <setjmp.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <CodeFragments.h>
 #include <Files.h>
 #include <Gestalt.h>
+#include <MacMemory.h>
 #include <Processes.h>
 #include <Timer.h>
 #include <macsegment.h>
@@ -41,7 +45,7 @@ struct segment {
   char *stubs;                          /* the first function's stub */
   char *volatile base;                  /* the code, or NULL when it is out */
   CFragConnectionID conn;
-  unsigned long spare;
+  volatile unsigned long live;          /* 0: its slots are stubs again (age) */
 };
 
 #define MAGIC 0x53454754UL /* 'SEGT' */
@@ -49,7 +53,7 @@ struct segment {
 
 /* The linker finds this by its name and magic number, and fills it. */
 struct {
-  unsigned long magic, count;
+  unsigned long magic, count;           /* TRACED | the number of segments */
   struct segment *table;
   char *data;                           /* the program's data section */
 } __mac_segment_config = {MAGIC, 0, 0, 0};
@@ -63,13 +67,39 @@ struct slot {
   unsigned long data, code;
 };
 
+#define TRACED 0x80000000UL             /* linked with --segment-trace */
+#define COUNT (config.count & ~TRACED)
+
+/* --segment-trace: every call into a segment goes through a slot, and a slot
+   gets the real address only when its own function is called. So each function
+   is seen once, at its first call: trace has its segment and its place in the
+   table of slots, in the order of the calls. */
+#define TRACE_MAX 262144UL
+static struct called {
+  unsigned short segment, slot;
+} *trace;
+static unsigned long traced;            /* how many; more than TRACE_MAX are not kept */
+
+/* Memory comes back in two steps. To age a segment points its slots at the
+   stubs again and leaves its code in memory: always safe, and the next call
+   only sets the slots. A segment that is still aged when memory is short has
+   not been called since, and goes first. */
+#define AGE_BYTES (4UL * 1024 * 1024)   /* loads between two agings */
+#define RESERVE (3UL * 1024 * 1024)     /* temporary memory that loading leaves */
+static unsigned long since_aging;
+
 static struct __mac_segments_info info;
+static unsigned long reclaim(unsigned long n);
+static void age(void);
 static FSSpec program;
 static int known;                       /* 1: program is set */
 static int vectors;                     /* 1: the processor has AltiVec */
 
 extern int __mac_threads_exist(void);   /* thread.c */
-extern unsigned long __mac_mp_live(void); /* mp.c */
+extern int __mac_mp_stop_world(void);   /* mp.c, the next two too */
+extern void __mac_mp_start_world(void);
+extern int __mac_mp_stopped_stack(int i, char **lo, char **hi);
+extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
 extern const struct __mac_stack *__mac_main_stack(void);
 
 /* The routine in assembly and what it calls are in one section: the assembler
@@ -96,22 +126,26 @@ static void put(char *text, const char *s) {
   strncat(text, s, 200 - strlen(text));
 }
 
+/* Writes v in decimal, with its zero byte, at p. */
+static void number(char *p, long v) {
+  char digits[12];
+  int n = 0;
+  unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
+  do
+    digits[n++] = (char)('0' + u % 10);
+  while (u /= 10);
+  if (v < 0)
+    *p++ = '-';
+  while (n)
+    *p++ = digits[--n];
+  *p = 0;
+}
+
 static __attribute__((noreturn)) void failed(unsigned long n, OSErr err) {
-  char text[204] = "cannot load segment ", number[12];
-  long v[2] = {(long)n, err};
-  int i;
-  for (i = 0; i < 2; i++) {
-    char *p = number + sizeof number - 1;
-    unsigned long u = v[i] < 0 ? 0UL - (unsigned long)v[i] : (unsigned long)v[i];
-    *p = 0;
-    do
-      *--p = (char)('0' + u % 10);
-    while (u /= 10);
-    if (v[i] < 0)
-      *--p = '-';
-    put(text, i ? " of the program: error " : "");
-    put(text, p);
-  }
+  char text[204] = "cannot load segment ";
+  number(text + strlen(text), (long)n + 1);
+  put(text, " of the program: error ");
+  number(text + strlen(text), err);
   put(text, err == memFullErr || err == cfragNoPrivateMemErr || err == cfragNoClientMemErr
                 ? " (not enough memory)\n" : "\n");
   write(2, text, strlen(text));
@@ -130,8 +164,60 @@ static void set_slots(const struct segment *s, const char *code, int in) {
       *(const char *volatile *)(config.data + t[h->functions + i].data) =
           code + t[h->functions + i].code;
   __asm__ volatile("sync" : : : "memory");
+  if (in && (config.count & TRACED))
+    return;
   for (i = 0; i < h->functions; i++)
     *(const char *volatile *)(config.data + t[i].data) = in ? code + t[i].code : s->stubs + STUB * i;
+}
+
+extern void (*__mac_segments_report)(void); /* exit.c */
+
+/* The segments' use, on stderr at exit (MAC_MEMORY_REPORT). A program linked
+   with --segment-trace also writes its trace to the file that MAC_SEGMENT_TRACE
+   names: a line "SEGMENT CODE-OFFSET" (from 1, hexadecimal) for each function,
+   which tools/link/segment-order.py turns into the names for --segment-order. */
+static void report(void) {
+  unsigned long v[10], i;
+  static const char *const names[] = {"segments: count=", " loaded=", " kbytes=", " loaded_kbytes=",
+                                      " peak_kbytes=", " loads=", " unloads=", " load_ms=",
+                                      " rearmed=", " refused="};
+  struct __mac_segments_info m;
+  static char lines[4096];
+  size_t n = 0;
+  const char *name;
+  int fd, k;
+  char text[40];
+  __mac_segments_get_info(&m);
+  v[0] = m.count, v[1] = m.loaded, v[2] = m.bytes / 1024, v[3] = m.loaded_bytes / 1024;
+  v[4] = m.peak_bytes / 1024, v[5] = m.loads, v[6] = m.unloads, v[7] = m.microseconds / 1000;
+  v[8] = m.rearmed, v[9] = m.refused;
+  for (i = 0; i < 10; i++) {
+    text[0] = 0;
+    put(text, names[i]);
+    number(text + strlen(text), (long)v[i]);
+    write(2, text, strlen(text));
+  }
+  write(2, "\n", 1);
+  name = getenv("MAC_SEGMENT_TRACE");
+  if (!name || !trace || (fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
+    return;
+  for (i = 0; i < traced && i < TRACE_MAX; i++) {
+    const char *code = config.table[trace[i].segment].base;
+    const struct header *h = (const struct header *)code;
+    unsigned long at = ((const struct slot *)(code + h->table))[trace[i].slot].code;
+    if (n > sizeof lines - 20) {
+      write(fd, lines, n);
+      n = 0;
+    }
+    number(lines + n, trace[i].segment + 1);
+    n += strlen(lines + n);
+    lines[n++] = ' ';
+    for (k = 28; k >= 0; k -= 4)
+      lines[n++] = "0123456789abcdef"[at >> k & 15];
+    lines[n++] = '\n';
+  }
+  write(fd, lines, n);
+  close(fd);
 }
 
 /* Loads a segment; on the main thread. */
@@ -149,13 +235,25 @@ static void load(void *arg) {
   Microseconds(&from);
   if (!known)
     find_program();
+  if ((config.count & TRACED) && !trace) {
+    OSErr e;
+    Handle t = TempNewHandle(TRACE_MAX * sizeof *trace, &e);
+    if (t) {
+      HLock(t);
+      trace = (struct called *)*t;
+    }
+  }
+  /* The Code Fragment Manager takes the last byte that is free, which the
+     system and the other programs need: free code before it comes to that. */
+  if ((unsigned long)TempFreeMem() < s->size + RESERVE)
+    reclaim(s->size + RESERVE);
   for (again = 0;; again = 1) {
     code = NULL;
     text[0] = 0;
     err = known ? GetDiskFragment(&program, s->offset, s->size, "\psegment", kPrivateCFragCopy, &conn,
                                   &code, text)
                 : fnfErr;
-    if (err == noErr || again || !__mac_segments_unload())
+    if (err == noErr || again || !reclaim(4 * s->size))
       break;
   }
   if (err == noErr && ((const struct header *)code)->magic != MAGIC)
@@ -165,6 +263,11 @@ static void load(void *arg) {
   s->conn = conn;
   set_slots(s, code, 1);
   s->base = code;
+  s->live = 1;
+  __mac_memory_reclaim = reclaim;
+  __mac_segments_report = report;
+  if ((since_aging += s->size) >= AGE_BYTES)
+    age();
   info.loads++;
   info.loaded++;
   info.loaded_bytes += s->size;
@@ -175,10 +278,31 @@ static void load(void *arg) {
 }
 
 /* The C part of a fault. */
-TOGETHER void __mac_segment_load(unsigned long n) {
-  int saved = errno;
-  __mac_blue_call(load, &n);
-  errno = saved;
+TOGETHER void __mac_segment_load(unsigned long n, char *volatile *slot) {
+  struct segment *s = &config.table[n];
+  if (!s->base) {
+    int saved = errno;
+    __mac_blue_call(load, &n);
+    errno = saved;
+  } else {
+    /* aged: this thread is not parked, so the code stays */
+    s->live = 1;
+    set_slots(s, s->base, 1);
+    __atomic_fetch_add(&info.rearmed, 1, __ATOMIC_RELAXED);
+  }
+  if (slot && (config.count & TRACED)) {
+    char *stub = *slot, *code = s->base;
+    unsigned long i = (unsigned long)(stub - s->stubs) / STUB, at;
+    const struct header *h = (const struct header *)code;
+    if (stub < s->stubs || i >= h->functions)
+      return;                           /* another thread was first */
+    at = __atomic_fetch_add(&traced, 1, __ATOMIC_RELAXED);
+    if (trace && at < TRACE_MAX) {
+      trace[at].segment = (unsigned short)n;
+      trace[at].slot = (unsigned short)i;
+    }
+    *slot = code + ((const struct slot *)(code + h->table))[i].code;
+  }
 }
 
 /* A stub comes here: r12 is the address of the slot, r0 the segment's number,
@@ -217,7 +341,7 @@ TOGETHER __attribute__((naked)) void __mac_segment_fault(void) {
       "addi 9, 11, 160\n\t.long 0x7d8049ce\n\t"
       "addi 9, 11, 176\n\t.long 0x7da049ce\n\t"
       "1:\n\t"
-      "lwz 3, 100(1)\n\t"
+      "lwz 3, 100(1)\n\tlwz 4, 96(1)\n\t"
       "bl .__mac_segment_load\n\tnop\n\t"
       "lwz 3, 104(1)\n\tcmpwi 3, 0\n\tbeq 2f\n\t"
       "addi 11, 1, 239\n\trlwinm 11, 11, 0, 0, 27\n\t"
@@ -249,49 +373,117 @@ TOGETHER __attribute__((naked)) void __mac_segment_fault(void) {
 }
 
 int __mac_segment_preload(unsigned long n) {
-  if (n >= config.count)
+  if (n >= COUNT)
     return -1;
-  __mac_segment_load(n);
+  __mac_segment_load(n, NULL);
   return 0;
 }
 
-unsigned long __mac_segments_unload(void) {
-  const struct __mac_stack *stack = __mac_main_stack();
-  char *sp = __builtin_frame_address(0);
-  unsigned long i, bytes = 0;
-  if (!info.loaded || __mac_mp_on_task() || __mac_mp_live() || __mac_threads_exist() || !stack ||
-      sp < stack->lo || sp >= stack->hi)
-    return 0;
-  for (i = 0; i < config.count; i++) {
+static void age(void) {
+  unsigned long i;
+  since_aging = 0;
+  if (config.count & TRACED)
+    return;
+  for (i = 0; i < COUNT; i++) {
     struct segment *s = &config.table[i];
-    char *base = s->base;
-    char *const *p;
-    if (!base)
-      continue;
-    /* A word on the stack that points into the segment may be a return
-       address. */
-    for (p = (char *const *)((unsigned long)sp & ~3UL); (char *)p + 4 <= stack->hi; p++)
-      if (*p >= base && *p < base + s->size)
-        break;
-    if ((char *)p + 4 <= stack->hi)
-      continue;
-    set_slots(s, base, 0);
-    s->base = NULL;
-    CloseConnection(&s->conn);
-    info.unloads++;
-    info.loaded--;
-    info.loaded_bytes -= s->size;
-    bytes += s->size;
+    if (s->base && s->live) {
+      s->live = 0;
+      set_slots(s, s->base, 0);
+    }
   }
+}
+
+static unsigned long in_use[8192 / 32]; /* a bit for each segment */
+
+/* Marks the segments that a word of [lo, hi) points into. */
+static void mark(char *lo, char *hi, char *first, char *last) {
+  char *const *p;
+  for (p = (char *const *)((unsigned long)lo & ~3UL); (char *)(p + 1) <= hi; p++) {
+    char *at = *p;
+    unsigned long i;
+    if (at < first || at >= last)
+      continue;
+    for (i = 0; i < COUNT; i++) {
+      char *base = config.table[i].base;
+      if (base && at >= base && at < base + config.table[i].size) {
+        in_use[i / 32] |= 1UL << i % 32;
+        break;
+      }
+    }
+  }
+}
+
+/* Frees the segments that no thread is in, the aged ones first, until a block
+   of want bytes fits in temporary memory (want 0: all of them). */
+static __attribute__((noinline)) unsigned long unload(unsigned long want) {
+  const struct __mac_stack *stack = __mac_main_stack();
+  jmp_buf registers;
+  char *sp = __builtin_frame_address(0), *lo, *hi, *first = (char *)~0UL, *last = NULL;
+  unsigned long i, bytes = 0;
+  int pass, k;
+  if (!info.loaded || COUNT > sizeof in_use * 8 || __mac_threads_exist() || !stack || sp < stack->lo ||
+      sp >= stack->hi || !__mac_mp_stop_world()) {
+    info.refused++;
+    return 0;
+  }
+  setjmp(registers); /* on the stack, to be looked at too */
+  __asm__ volatile("" : : "r"(registers) : "memory");
+  memset(in_use, 0, sizeof in_use);
+  for (i = 0; i < COUNT; i++) {
+    char *base = config.table[i].base;
+    if (base && base < first)
+      first = base;
+    if (base && base + config.table[i].size > last)
+      last = base + config.table[i].size;
+  }
+  mark(sp, stack->hi, first, last);
+  for (k = 0; __mac_mp_stopped_stack(k, &lo, &hi); k++)
+    if (lo)
+      mark(lo, hi, first, last);
+  for (pass = 0; pass < 2; pass++)
+    for (i = 0; i < COUNT; i++) {
+      struct segment *s = &config.table[i];
+      char *base = s->base;
+      Size grow;
+      if (!base || (pass == 0 && s->live) || in_use[i / 32] >> i % 32 & 1)
+        continue;
+      set_slots(s, base, 0);
+      s->base = NULL;
+      CloseConnection(&s->conn);
+      info.unloads++;
+      info.loaded--;
+      info.loaded_bytes -= s->size;
+      bytes += s->size;
+      if (want && bytes >= want && (unsigned long)TempMaxMem(&grow) >= want)
+        goto done;
+    }
+done:
+  __mac_mp_start_world();
+  age(); /* what is called from now on is what is needed */
   return bytes;
+}
+
+static unsigned long reclaim(unsigned long n) {
+  static int busy;
+  unsigned long bytes;
+  if (busy || __mac_mp_on_task())
+    return 0;
+  busy = 1;
+  bytes = unload(n);
+  busy = 0;
+  return bytes;
+}
+
+unsigned long __mac_segments_unload(void) {
+  return __mac_mp_on_task() ? 0 : unload(0);
 }
 
 void __mac_segments_get_info(struct __mac_segments_info *out) {
   unsigned long i;
   *out = info;
-  out->count = config.count;
+  out->count = COUNT;
   out->bytes = 0;
-  for (i = 0; i < config.count; i++)
+  for (i = 0; i < COUNT; i++)
     out->bytes += config.table[i].size;
 }
 #endif

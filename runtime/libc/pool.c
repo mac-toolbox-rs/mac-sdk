@@ -607,14 +607,21 @@ static int cap_ok(unsigned long n) {
   return overflow_max == 0xFFFFFFFFUL || (held <= overflow_max && n <= overflow_max - held);
 }
 
+/* segment.c sets it once a segment is in: frees code that is not in use
+   until a block of n bytes fits in temporary memory; 0 when it freed none. */
+unsigned long (*__mac_memory_reclaim)(unsigned long n);
+
 static Handle temp_take(unsigned long n) {
   OSErr err;
   Handle h;
   if (!have_temp || !cap_ok(n))
     return NULL;
-  if (temp_free() < n + keep_free)
+  if (temp_free() < n + keep_free &&
+      (!__mac_memory_reclaim || !__mac_memory_reclaim(n + keep_free) || temp_free() < n + keep_free))
     return NULL;
   h = TempNewHandle((Size)n, &err);
+  if ((!h || err != noErr) && __mac_memory_reclaim && __mac_memory_reclaim(n))
+    h = TempNewHandle((Size)n, &err);
   if (!h || err != noErr)
     return NULL;
   HLock(h);
@@ -665,6 +672,8 @@ static int grow_chunk(size_t size) {
     n = pool / 4;
   if (n > CHUNK_MAX)
     n = CHUNK_MAX;
+  if (pool / 16 > n)
+    n = pool / 16; /* a large pool: NCHUNKS chunks can then double it */
   if (low_water > n && __mac_mp)
     n = low_water; /* the tasks' headroom in one chunk */
   if (size + 64 > n)

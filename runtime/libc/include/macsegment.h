@@ -17,6 +17,8 @@ struct __mac_segments_info {
   unsigned long peak_bytes;                 /* the most in memory at a time */
   unsigned long loads, unloads;             /* how often */
   unsigned long microseconds;               /* spent loading */
+  unsigned long rearmed;                    /* calls into a segment that was marked as idle but still in memory */
+  unsigned long refused;                    /* attempts to free that found a thread running */
 };
 void __mac_segments_get_info(struct __mac_segments_info *out);
 
@@ -26,9 +28,12 @@ void __mac_segments_get_info(struct __mac_segments_info *out);
 int __mac_segment_preload(unsigned long n);
 
 /* Gives back the memory of every segment that no function is running in, and
-   gives how many bytes that were. The next call into one loads it again. It
-   does nothing (0) while the program has other threads, whose stacks it does
-   not look at, and when it is not called on the main thread. */
+   gives how many bytes that were. The next call into one loads it again. The C
+   library does this by itself, for as many segments as needed, when temporary
+   memory runs out. It does nothing (0) unless it is called on the main thread
+   while all other threads (Multiprocessing Services tasks) wait in the C
+   library, nor while there are cooperative threads. A task that the program
+   made itself with MPCreateTask is not seen: its code must be resident. */
 unsigned long __mac_segments_unload(void);
 
 #ifdef __cplusplus
