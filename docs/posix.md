@@ -79,7 +79,7 @@ library then puts these folders into `/`, beside the volumes:
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |
-| `dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr` | `dlopen(NULL)` gives a handle for the program. `dlsym` finds no symbol, and all other `dlopen` calls fail. |
+| `dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr` | `dlopen(NULL)` gives a handle for the program, in which `dlsym` finds no symbol. On PowerPC, `dlopen` prepares a plug-in that `pef-ld --shared` linked, with the Code Fragment Manager. To share its C library with the plug-in, link the program with `pef-ld --plugin-host tools/link/plugin-host.json`, and the plug-in with `--imports tools/link/plugin-host.json`. On 68k, all other `dlopen` calls fail. |
 | `clock_gettime`, `clock_getres` | `CLOCK_MONOTONIC` and `CLOCK_REALTIME`. See [Clocks](#clocks). |
 | `getentropy` | It gives up to 256 random bytes. See [Random bytes](#random-bytes). |
 

@@ -1,7 +1,8 @@
-/* The dynamic loader functions for the classic Mac OS. A program is one
- * static application, so dlopen(NULL) gives a handle for the program,
- * dlsym finds nothing in it, and every other dlopen fails
- * (runtime/libc/posix.c).
+/* The dynamic loader functions for the classic Mac OS. On PowerPC, dlopen
+ * prepares a plug-in (a shared library in PEF, which `pef-ld --shared`
+ * makes) with the Code Fragment Manager. dlopen(NULL) gives a handle for the
+ * program, in which dlsym finds nothing. On 68k every other dlopen fails
+ * (runtime/libc/dlfcn.c).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
