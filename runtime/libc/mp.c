@@ -60,6 +60,7 @@
 #include "macos.h"
 #include <macmem.h>
 #include "mp.h"
+#include "proc.h"
 
 /* route.h renames write to the unrouted __mac_blue_write in this file; the
    reports below must use the routed one (route.c), which is safe on a task. */
@@ -228,6 +229,15 @@ static struct mp_thread *slot_of(char *sp) {
 /* Tells if sp is on the main thread's own stack. */
 static int on_main_stack(char *sp) {
   return main_stack && sp <= main_stack->hi && sp >= main_stack->lo;
+}
+
+int __mac_on_main(void) {
+  return main_stack ? on_main_stack(stack_pointer()) : !__mac_mp;
+}
+
+void __mac_mp_nap(int ms) {
+  AbsoluteTime when = AddDurationToAbsolute(ms, UpTime());
+  MPDelayUntil(&when);
 }
 
 /* 0 on the main thread (and the C library's proxy threads, which are
@@ -448,6 +458,7 @@ void __mac_mp_wake_word(volatile uint32_t *addr) {
      (can_wake: the File Manager's Gestalt test). */
 static MPSemaphoreID waker_sem;
 static volatile uint32_t wake_sent;
+static volatile int hook_off;   /* _exit has begun its last part */
 
 void __mac_mp_wake_main(void) {
   if (!can_wake || !task_self())
@@ -1438,11 +1449,16 @@ void __mac_mp_blue_poll(void) {
   if (now != last) {
     long *a5 = *(long **)0x904;
     last = now;
+    if (on_main && !hook_off)
+      __mac_proc_hook();        /* signals, and the children's output (proc.c) */
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
       in_poll = 1;
-      EventAvail(0, &ev);
+      if (__mac_me || __mac_children)
+        WaitNextEvent(0, &ev, 1, NULL); /* EventAvail gives a child no time */
+      else
+        EventAvail(0, &ev);
       in_poll = 0;
       errno = saved;
     }
@@ -1480,7 +1496,6 @@ void __mac_mp_blue_poll(void) {
    the Toolbox itself may move memory there). Not covered: what tracks the
    mouse without an event call (a StillDown loop: 0 calls in TR-X-1). */
 static UniversalProcPtr old_gne, old_wne;
-static volatile int hook_off;
 
 /* _exit (exit.c), before the console's last wait: the patches serve no
    more, as that wait does not (console.c). */
@@ -1526,6 +1541,8 @@ static pascal Boolean gne_patch(short mask, EventRecord *ev) {
   Boolean r;
   int top = on_main_stack(stack_pointer()) && !in_poll;
   event_hook();
+  if (top && !hook_off)
+    __mac_proc_hook();
   if (top)
     main_sys_enter(0);
   r = (Boolean)CallUniversalProc(old_gne, GNE_INFO, mask, ev);
@@ -1539,6 +1556,8 @@ static pascal Boolean wne_patch(short mask, EventRecord *ev, long sleep, RgnHand
   Boolean r;
   int top = on_main_stack(stack_pointer()) && !in_poll;
   event_hook();
+  if (top && !hook_off)
+    __mac_proc_hook();
   if (top)
     main_sys_enter(sleep);
   r = (Boolean)CallUniversalProc(old_wne, WNE_INFO, mask, ev, sleep, rgn);

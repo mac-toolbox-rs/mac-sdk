@@ -4,7 +4,8 @@
  * atexit functions run. _exit closes the console file and quits to the
  * Finder.
  *
- * Mac OS has no exit status. _exit writes the status to ApplScratch
+ * A program that posix_spawn started gets its arguments from its parent,
+ * and gives its status back (proc.c). Otherwise Mac OS has no exit status. _exit writes the status to ApplScratch
  * (0x0A78, 12 bytes that belong to the application) before it quits, so
  * that the CPU emulators (tools/simppc.py and tools/sim68k.py with
  * --exit-status) can give it to the test that ran the program. Mac OS
@@ -17,6 +18,7 @@
 #include <SegLoad.h>
 #include "macos.h"
 #include "mp.h"
+#include "proc.h"
 
 /* The first long of ApplScratch: the exit status for the emulators. */
 #define EXIT_STATUS_AT ((volatile long *)0x0A78)
@@ -35,7 +37,9 @@ extern int __mac_pool_failed;
 
 void __crt_main(void) {
   static char name[32];
-  static char *argv[2] = { name, NULL };
+  static char *own_argv[2] = { name, NULL };
+  char **argv = own_argv;
+  int argc = 1;
   const unsigned char *app;
   unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
@@ -51,8 +55,14 @@ void __crt_main(void) {
   for (i = 0; i < n; i++)
     name[i] = (char)app[1 + i];
   name[n] = 0;
+#if defined(__powerpc__)
+  __mac_proc_attach(&argc, &argv); /* the arguments and descriptors of a parent (proc.c) */
+#endif
   __libc_init_array();          /* static constructors */
-  exit(main(1, argv));
+#if defined(__powerpc__)
+  __mac_proc_run_main(argc, argv); /* comes back when main runs here */
+#endif
+  exit(main(argc, argv));
 }
 
 /* exit runs the exit hooks and then _exit's work (the sockets'
@@ -337,7 +347,10 @@ void _exit(int status) {
      as standard error). In MP mode this is the main thread (a task's _exit
      came here as a request, above); a cooperative thread's _exit makes the
      call itself, which a Thread Manager thread may. */
-  __mac_host_exit(status);
+#if defined(__powerpc__)
+  if (!__mac_proc_exit(status)) /* a parent gets it otherwise (proc.c) */
+#endif
+    __mac_host_exit(status);
   *EXIT_STATUS_AT = status;
   __mac_console_close();
   ExitToShell();

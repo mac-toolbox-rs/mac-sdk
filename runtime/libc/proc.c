@@ -1,0 +1,435 @@
+/* A program that another program started (proc.h has the design): its
+ * arguments, environment, current folder and descriptors come from its
+ * parent, and its exit status goes there. Every PowerPC program has this
+ * file. A program that the Finder started has no parent entry, and nothing
+ * here changes for it.
+ *
+ * A command-line tool should run its main in a Multiprocessing Services
+ * task: it then runs preemptively, beside the program that started it, the
+ * other tools of a pipeline and the rest of the Mac, and a signal ends it
+ * even while it computes. A program asks for it with
+ *
+ *     const unsigned long __mac_main_task_stack = 1024 * 1024;
+ *
+ * the size of main's stack, which comes from the application heap as every
+ * thread's does. main is then on a thread that must not call the Toolbox;
+ * C library calls work on every thread (mp.h). Link such a program with
+ * --background-only: it has no windows and no menu bar.
+ *
+ * Copyright (C) clang-retro contributors.
+ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+#if defined(__powerpc__)
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <Events.h>
+#include <Files.h>
+#include <Gestalt.h>
+#include <MacMemory.h>
+#include <Processes.h>
+#include <Quickdraw.h>
+#include <Windows.h>
+#include "macos.h"
+#include "mp.h"
+#include "proc.h"
+
+extern const unsigned long __mac_main_task_stack;
+extern char **environ;
+
+/* From InterfaceLib of System 7.5: weak, so that programs still start on
+   the PowerPC Systems before it. */
+extern pascal OSErr new_gestalt_value(OSType selector, long value)
+    __asm__("__imp_NewGestaltValue") __attribute__((__weak__));
+
+struct sh_proc *__mac_me;
+unsigned long __mac_pid = 1;
+void (*__mac_children)(void);
+void (*__mac_children_stop)(void);
+void (*__mac_children_end)(void);
+int (*__mac_console_idle)(int want);
+volatile int __mac_con_want;
+
+/* ---- the use of the shared locks ---- */
+
+static volatile long in_shared;
+static volatile int closing;
+
+void __mac_sh_enter(void) {
+  __atomic_add_fetch(&in_shared, 1, __ATOMIC_ACQ_REL);
+  if (closing && __mac_mp_on_task()) {
+    __mac_sh_leave();
+    for (;;)
+      __mac_mp_nap(1000);       /* until the program is gone */
+  }
+}
+
+void __mac_sh_leave(void) {
+  __atomic_sub_fetch(&in_shared, 1, __ATOMIC_ACQ_REL);
+}
+
+struct sh_table *__mac_sh_table(int make) {
+  static struct sh_table *table;
+  long v;
+  if (table)
+    return table;
+  if (__mac_gestalt(SH_SELECTOR, &v) == noErr && v) {
+    if (((struct sh_table *)v)->magic == SH_MAGIC)
+      table = (struct sh_table *)v;
+    return table;
+  }
+  if (!make || !new_gestalt_value)
+    return NULL;
+  table = (struct sh_table *)NewPtrSysClear(sizeof *table);
+  if (!table)
+    return NULL;
+  table->magic = SH_MAGIC;
+  if (new_gestalt_value(SH_SELECTOR, (long)table) != noErr) {
+    DisposePtr((Ptr)table);
+    table = NULL;
+  }
+  return table;
+}
+
+pid_t getpid(void) {
+  return (pid_t)__mac_pid;
+}
+
+/* ---- the console of a child ---- */
+
+static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
+  struct sh_con *c = obj;
+  int turns = 0;
+  long got;
+  if (n == 0)
+    return 0;
+  for (;;) {
+    got = __mac_ring_read(c->in, buf, n);
+    if (got)
+      return got;
+    if (__atomic_exchange_n(&c->eof, 0, __ATOMIC_ACQ_REL) || !c->owner)
+      return 0;
+    if (nonblock) {
+      errno = EAGAIN;
+      return -1;
+    }
+    if (!c->want)
+      c->want = 1;
+    __mac_ring_pause(&turns);
+  }
+}
+
+static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
+  struct sh_con *c = obj;
+  size_t done = 0;
+  int turns = 0;
+  while (done < n) {
+    long k;
+    if (!c->owner) {
+      errno = EIO;
+      return done ? (long)done : -1;
+    }
+    k = __mac_ring_write(c->out, (const char *)buf + done, n - done);
+    done += (size_t)k;
+    if (done == n)
+      break;
+    if (nonblock) {
+      if (done)
+        break;
+      errno = EAGAIN;
+      return -1;
+    }
+    if (k)
+      turns = 0;
+    __mac_ring_pause(&turns);
+  }
+  return (long)done;
+}
+
+static short rcon_ready(void *obj) {
+  struct sh_con *c = obj;
+  return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0);
+}
+
+static int rcon_close(void *obj) {
+  (void)obj;
+  return 0;
+}
+
+static long rcon_nread(void *obj) {
+  return (long)((struct sh_con *)obj)->in->len;
+}
+
+static int rcon_direct(void *obj) {
+  (void)obj;
+  return 1;
+}
+
+const struct __mac_fd_ops __mac_rcon_ops = {rcon_read,  rcon_write,  rcon_ready, rcon_close, rcon_nread,
+                                            S_IFCHR, rcon_direct, NULL,       NULL};
+
+/* ---- the start ---- */
+
+static void note_windows(void);
+
+/* This program's entry. The parent writes the serial number in it when the
+   launch call comes back; if this program should run before that, the
+   entry without a number of the program that launched it is the one. */
+static struct sh_proc *find_me(struct sh_table *t, const ProcessSerialNumber *psn) {
+  ProcessInfoRec info;
+  int i;
+  for (i = 0; i < SH_PROCS; i++)
+    if (t->procs[i].state == SH_LAUNCHED && t->procs[i].pid == psn->lowLongOfPSN &&
+        t->procs[i].pid_high == (unsigned long)psn->highLongOfPSN)
+      return &t->procs[i];
+  memset(&info, 0, sizeof info);
+  info.processInfoLength = sizeof info;
+  if (GetProcessInformation((ProcessSerialNumber *)psn, &info) != noErr)
+    return NULL;
+  for (i = 0; i < SH_PROCS; i++)
+    if (t->procs[i].state == SH_LAUNCHED && !t->procs[i].pid && t->procs[i].launching &&
+        t->procs[i].parent == info.processLauncher.lowLongOfPSN) {
+      t->procs[i].pid = psn->lowLongOfPSN;
+      t->procs[i].pid_high = psn->highLongOfPSN;
+      return &t->procs[i];
+    }
+  return NULL;
+}
+
+int __mac_proc_attach(int *argc, char ***argv) {
+  ProcessSerialNumber psn;
+  struct sh_table *t;
+  struct sh_proc *me;
+  char *s, **v;
+  int i, k;
+  if (GetCurrentProcess(&psn) != noErr)
+    return 0;
+  __mac_pid = psn.lowLongOfPSN;
+  if (!(t = __mac_sh_table(0)))
+    return 0;
+  if (!(me = find_me(t, &psn)))
+    return 0;
+  note_windows();
+  s = malloc(me->strings_size + (size_t)(me->argc + me->envc + 2) * sizeof *v + 8);
+  if (!s)
+    return 0;
+  __mac_me = me;
+  v = (char **)s;
+  s += (size_t)(me->argc + me->envc + 2) * sizeof *v;
+  memcpy(s, me->strings, me->strings_size);
+  *argc = me->argc;
+  *argv = v;
+  for (i = 0; i < me->argc; i++, s += strlen(s) + 1)
+    *v++ = s;
+  *v++ = NULL;
+  environ = v;
+  for (i = 0; i < me->envc; i++, s += strlen(s) + 1)
+    *v++ = s;
+  *v = NULL;
+  if (HSetVol(NULL, me->vref, me->dir) == noErr)
+    __mac_cwd_set(me->vref, me->dir);
+  for (k = 0; k < me->nobjs; k++) {
+    int fds[SH_FDS], n = 0;
+    for (i = 0; i < SH_FDS; i++)
+      if (me->fds[i] == k)
+        fds[n++] = i;
+    if (__mac_fd_import(&me->objs[k], fds, n) < 0)
+      __mac_sh_release(&me->objs[k]);
+  }
+  __mac_need_quickdraw();       /* the library's waits then let the parent run */
+  me->state = SH_ATTACHED;
+  return 1;
+}
+
+/* ---- the end, and signals ---- */
+
+static int dying;               /* the signal that ends the program */
+
+void __mac_sh_unheld(void *p, int kind) {
+  int i;
+  if (!__mac_me)
+    return;
+  for (i = 0; i < __mac_me->nobjs; i++)
+    if (__mac_me->objs[i].p == p && __mac_me->objs[i].kind == kind && __mac_me->objs[i].held) {
+      __mac_me->objs[i].held = 0;
+      return;
+    }
+}
+
+void __mac_sh_release(struct sh_obj *o) {
+  if (!__atomic_exchange_n(&o->held, 0, __ATOMIC_ACQ_REL))
+    return;
+  if (o->kind == SH_FILE) {
+    struct sh_file *f = o->p;
+    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0)
+      FSClose(f->ref);
+  } else if (o->kind == SH_PIPE_R || o->kind == SH_PIPE_W) {
+    struct sh_pipe *p = o->p;
+    __mac_ll_lock(&p->lk);
+    if (o->kind == SH_PIPE_R)
+      p->readers--;
+    else
+      p->writers--;
+    if (p->readers == 0 && p->writers == 0)
+      p->used = 0;
+    __mac_ll_unlock(&p->lk);
+  }
+}
+
+int __mac_proc_exit(int status) {
+  int child = __mac_me != NULL;
+  if (__mac_children_end)
+    __mac_children_end();       /* the last output of the children */
+  if (__mac_sh_table(0)) {
+    unsigned long until = TickCount() + 120;
+    closing = 1;
+    while (__mac_mp && in_shared && TickCount() < until)
+      MPYield();
+    __mac_fd_close_all();
+  }
+  if (__mac_me) {
+    __mac_me->status = dying ? dying : (status & 0xFF) << 8;
+    __mac_me->state = SH_EXITED;
+    __mac_me = NULL;
+  }
+  return child;
+}
+
+void __mac_proc_signals(void) {
+  long sig;
+  void (*was)(int);
+  if (!__mac_me || !__mac_me->sig)
+    return;
+  sig = __atomic_exchange_n(&__mac_me->sig, 0, __ATOMIC_ACQ_REL);
+  if (!sig)
+    return;
+  was = signal((int)sig, SIG_DFL);
+  if (was == SIG_IGN && sig != SIGKILL) {
+    signal((int)sig, SIG_IGN);
+  } else if (was != SIG_DFL && was != SIG_ERR && sig != SIGKILL) {
+    signal((int)sig, was);
+    raise((int)sig);
+  } else if (sig != SIGCHLD) {
+    dying = (int)sig;
+    _exit(128 + (int)sig);
+  }
+}
+
+/* ---- the main thread's waits ---- */
+
+/* The Event Manager needs an initialised QuickDraw. */
+void __mac_need_quickdraw(void) {
+  static QDGlobals qd_globals;
+  long *a5 = *(long **)0x904;
+  if (a5 && !*a5)
+    InitGraf(&qd_globals.thePort);
+}
+
+/* The low-memory global WindowList. A new process does not start with 0
+   there, so its first value is kept: a program that never makes a window
+   must not come to the front (two that did stopped the Mac). */
+#define WINDOW_LIST (*(long *)0x9D6)
+static long first_windows;
+
+/* Inside the program's own event calls (mp.c's patches of them): signals,
+   the children's output, and a program that a shell started comes to the
+   front when it shows its first window, as one does that the Finder
+   started. */
+void __mac_proc_hook(void) {
+  if (__mac_children)
+    __mac_children();
+  if (!__mac_me)
+    return;
+  if (__mac_me->sig)
+    __mac_proc_signals();
+  if (!__mac_me->shown && WINDOW_LIST && WINDOW_LIST != first_windows && FrontWindow()) {
+    ProcessSerialNumber psn = {0, kCurrentProcess};
+    __mac_me->shown = 1;
+    SetFrontProcess(&psn);
+  }
+}
+
+static void note_windows(void) {
+  first_windows = WINDOW_LIST;
+}
+
+int __mac_idle(void) {
+  static int inside;
+  EventRecord ev;
+  int stop = 0;
+  if (inside) {
+    __mac_wait();
+    return 0;
+  }
+  inside = 1;
+  __mac_proc_signals();
+  if (__mac_children)
+    __mac_children();
+  __mac_need_quickdraw();
+  if (__mac_mp)
+    __mac_mp_blue_poll();
+  if (__mac_console_idle) {
+    int got = __mac_console_idle(__mac_con_want);
+    if (got & CON_LINE)
+      __mac_con_want = 2;       /* spawn.c gives the line to the child */
+    stop = got & CON_STOP;
+    if (stop && __mac_children_stop)
+      __mac_children_stop();
+  } else {
+    WaitNextEvent(0, &ev, 1, NULL);
+  }
+  inside = 0;
+  return stop;
+}
+
+/* ---- main in a task ---- */
+
+static int main_argc;
+static char **main_argv;
+int main(int argc, char **argv);
+
+static void *main_task(void *arg) {
+  (void)arg;
+  exit(main(main_argc, main_argv));
+}
+
+/* The main thread, while main runs in its task: it makes the calls that
+   the tasks ask for (its event calls serve them, mp.c), and ends the
+   program when the Mac shuts down or a signal comes. */
+void __mac_proc_run_main(int argc, char **argv) {
+  pthread_attr_t attr;
+  pthread_t t;
+  int r;
+  if (!__mac_mp || !__mac_main_task_stack)
+    return;
+  __mac_need_quickdraw();
+  main_argc = argc;
+  main_argv = argv;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, __mac_main_task_stack);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  r = pthread_create(&t, &attr, main_task, NULL);
+  if (r) {
+    static const char say[] = "not enough memory for the stack of main\n";
+    write(2, say, sizeof say - 1);
+    _exit(126);
+  }
+  for (;;) {
+    EventRecord ev;
+    __mac_proc_signals();
+    if (__mac_children)
+      __mac_children();
+    __mac_mp_blue_poll();
+    if (WaitNextEvent(everyEvent, &ev, 2, NULL) && ev.what == 23 /* kHighLevelEvent */ &&
+        ev.message == 'aevt' && *(long *)&ev.where == 'quit') {
+      dying = SIGTERM;
+      _exit(128 + SIGTERM);
+    }
+  }
+}
+#endif

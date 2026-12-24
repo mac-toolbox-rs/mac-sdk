@@ -678,3 +678,75 @@ int fstatvfs(int a0, struct statvfs * a1) {
   if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct fstatvfs_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(fstatvfs_t, &x); return x.r; }
   return __mac_blue_fstatvfs(a0, a1);
 }
+
+int __mac_blue_posix_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const *, char *const *);
+struct posix_spawn_x { pid_t * a0; const char * a1; const posix_spawn_file_actions_t * a2; const posix_spawnattr_t * a3; char *const * a4; char *const * a5; int r; };
+static void posix_spawn_t(void *p) { struct posix_spawn_x *x = p; x->r = __mac_blue_posix_spawn(x->a0, x->a1, x->a2, x->a3, x->a4, x->a5); }
+int posix_spawn(pid_t * a0, const char * a1, const posix_spawn_file_actions_t * a2, const posix_spawnattr_t * a3, char *const * a4, char *const * a5) {
+  if (__mac_mp_on_task()) { struct posix_spawn_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; x.a4 = a4; x.a5 = a5; __mac_blue_call(posix_spawn_t, &x); return x.r; }
+  return __mac_blue_posix_spawn(a0, a1, a2, a3, a4, a5);
+}
+
+int __mac_blue_posix_spawnp(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const *, char *const *);
+struct posix_spawnp_x { pid_t * a0; const char * a1; const posix_spawn_file_actions_t * a2; const posix_spawnattr_t * a3; char *const * a4; char *const * a5; int r; };
+static void posix_spawnp_t(void *p) { struct posix_spawnp_x *x = p; x->r = __mac_blue_posix_spawnp(x->a0, x->a1, x->a2, x->a3, x->a4, x->a5); }
+int posix_spawnp(pid_t * a0, const char * a1, const posix_spawn_file_actions_t * a2, const posix_spawnattr_t * a3, char *const * a4, char *const * a5) {
+  if (__mac_mp_on_task()) { struct posix_spawnp_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; x.a4 = a4; x.a5 = a5; __mac_blue_call(posix_spawnp_t, &x); return x.r; }
+  return __mac_blue_posix_spawnp(a0, a1, a2, a3, a4, a5);
+}
+
+pid_t __mac_blue_waitpid(pid_t, int *, int);
+struct waitpid_x { pid_t a0; int * a1; int a2; pid_t r; };
+static void waitpid_t(void *p) { struct waitpid_x *x = p; x->r = __mac_blue_waitpid(x->a0, x->a1, x->a2); }
+pid_t waitpid(pid_t a0, int * a1, int a2) {
+  if (__mac_mp_on_task()) { struct waitpid_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call_wait(waitpid_t, &x); return x.r; }
+  return __mac_blue_waitpid(a0, a1, a2);
+}
+
+int __mac_blue_kill(pid_t, int);
+struct kill_x { pid_t a0; int a1; int r; };
+static void kill_t(void *p) { struct kill_x *x = p; x->r = __mac_blue_kill(x->a0, x->a1); }
+int kill(pid_t a0, int a1) {
+  if (__mac_mp_on_task()) { struct kill_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(kill_t, &x); return x.r; }
+  return __mac_blue_kill(a0, a1);
+}
+
+int __mac_blue_execve(const char *, char *const *, char *const *);
+struct execve_x { const char * a0; char *const * a1; char *const * a2; int r; };
+static void execve_t(void *p) { struct execve_x *x = p; x->r = __mac_blue_execve(x->a0, x->a1, x->a2); }
+int execve(const char * a0, char *const * a1, char *const * a2) {
+  if (__mac_mp_on_task()) { struct execve_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call_wait(execve_t, &x); return x.r; }
+  return __mac_blue_execve(a0, a1, a2);
+}
+
+int __mac_blue_mac_spawn_kind(pid_t, int);
+struct mac_spawn_kind_x { pid_t a0; int a1; int r; };
+static void mac_spawn_kind_t(void *p) { struct mac_spawn_kind_x *x = p; x->r = __mac_blue_mac_spawn_kind(x->a0, x->a1); }
+int mac_spawn_kind(pid_t a0, int a1) {
+  if (__mac_mp_on_task()) { struct mac_spawn_kind_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call_wait(mac_spawn_kind_t, &x); return x.r; }
+  return __mac_blue_mac_spawn_kind(a0, a1);
+}
+
+int __mac_blue_mac_spawn_forget(pid_t, int);
+struct mac_spawn_forget_x { pid_t a0; int a1; int r; };
+static void mac_spawn_forget_t(void *p) { struct mac_spawn_forget_x *x = p; x->r = __mac_blue_mac_spawn_forget(x->a0, x->a1); }
+int mac_spawn_forget(pid_t a0, int a1) {
+  if (__mac_mp_on_task()) { struct mac_spawn_forget_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(mac_spawn_forget_t, &x); return x.r; }
+  return __mac_blue_mac_spawn_forget(a0, a1);
+}
+
+int __mac_blue_mac_open(const char *, char *const *);
+struct mac_open_x { const char * a0; char *const * a1; int r; };
+static void mac_open_t(void *p) { struct mac_open_x *x = p; x->r = __mac_blue_mac_open(x->a0, x->a1); }
+int mac_open(const char * a0, char *const * a1) {
+  if (__mac_mp_on_task()) { struct mac_open_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(mac_open_t, &x); return x.r; }
+  return __mac_blue_mac_open(a0, a1);
+}
+
+int __mac_blue_mac_is_tool(const char *);
+struct mac_is_tool_x { const char * a0; int r; };
+static void mac_is_tool_t(void *p) { struct mac_is_tool_x *x = p; x->r = __mac_blue_mac_is_tool(x->a0); }
+int mac_is_tool(const char * a0) {
+  if (__mac_mp_on_task()) { struct mac_is_tool_x x; x.a0 = a0; __mac_blue_call(mac_is_tool_t, &x); return x.r; }
+  return __mac_blue_mac_is_tool(a0);
+}

@@ -1,0 +1,181 @@
+/* Programs that start programs (PowerPC): what the parent (spawn.c), the
+ * child (proc.c), the descriptors (fd.c) and the pipes (pipe.c) share.
+ *
+ * Mac OS has no fork, and no program is given arguments, descriptors or an
+ * exit status. But all programs run in one address space, and a File
+ * Manager reference number means the same file in all of them. So a parent
+ * and its children share one table in the system heap (struct sh_table,
+ * found with a Gestalt selector, made by the first program that needs it,
+ * and kept until the Mac restarts):
+ *
+ *   a file      is its reference number and its position, both shared, as
+ *               a POSIX file description is. The last program that closes
+ *               it closes the file.
+ *   a pipe      is a ring of bytes with a lock. An MP task reads and
+ *               writes it itself, so the two ends run at the same time.
+ *   the console stays the parent's: a child's output goes into a ring that
+ *               the parent shows whenever it waits, and a child's read asks
+ *               the parent for a line.
+ *   a process   has the arguments, the environment, the current folder and
+ *               the descriptors for the child, and its exit status for the
+ *               parent.
+ *
+ * The rings and slots are never given back to the system heap, only used
+ * again, so starting many programs does not fragment it.
+ *
+ * Copyright (C) clang-retro contributors.
+ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+#ifndef MAC_PROC_H
+#define MAC_PROC_H
+#if defined(__powerpc__)
+#include <stddef.h>
+#include <Files.h>
+
+#define SH_SELECTOR 'cRpr'
+#define SH_MAGIC 0x63527031UL   /* 'cRp1': the layout below */
+enum { SH_PROCS = 32, SH_FILES = 96, SH_PIPES = 48, SH_CONS = 8, SH_FDS = 32, SH_OBJS = 16 };
+
+struct sh_file {
+  volatile long lk;             /* the position */
+  volatile long refs;           /* descriptions that name it; 0: free */
+  long pos;
+  short ref;
+};
+
+struct sh_pipe {
+  volatile long lk;
+  volatile long readers, writers; /* descriptions of each end */
+  volatile unsigned long head, len;
+  unsigned long size;
+  volatile long used;           /* 0: free */
+  char *buf;
+};
+
+struct sh_con {
+  volatile long used;
+  volatile unsigned long owner; /* the program with the console; 0: gone */
+  struct sh_pipe *out, *in;
+  volatile long want;           /* a child waits for a line */
+  volatile long eof;            /* the next read gives the end of the input */
+};
+
+enum { SH_NULL = 1, SH_FILE, SH_PIPE_R, SH_PIPE_W, SH_CONSOLE };
+struct sh_obj {
+  short kind;                   /* SH_... */
+  volatile short held;          /* the child's reference is not given back yet */
+  int flags;                    /* the open() flags */
+  void *p;
+};
+
+enum { SH_LAUNCHED = 1, SH_ATTACHED, SH_EXITED };
+struct sh_proc {
+  volatile long state;          /* 0: free */
+  unsigned long pid, parent;    /* the low longs of the serial numbers */
+  unsigned long pid_high;
+  volatile long status;         /* as waitpid gives it */
+  volatile long sig;            /* a signal for the child, or 0 */
+  volatile long launching;      /* the launch call has not come back */
+  volatile long shown;          /* the child has shown a window */
+  short vref;                   /* the current folder */
+  long dir;
+  int argc, envc;
+  FSSpec app;                   /* its file, also when a copy of it runs */
+  char *strings;                /* the arguments, then the environment */
+  unsigned long strings_size;
+  int nobjs;
+  struct sh_obj objs[SH_OBJS];
+  signed char fds[SH_FDS];      /* an index in objs, or -1 */
+};
+
+struct sh_table {
+  unsigned long magic;
+  volatile long lk;             /* the use of slots */
+  struct sh_proc procs[SH_PROCS];
+  struct sh_file files[SH_FILES];
+  struct sh_pipe pipes[SH_PIPES];
+  struct sh_con cons[SH_CONS];
+};
+
+/* The table, made when make is set (the main thread) and there is none.
+   NULL: there is none, or this System has no NewGestaltValue. */
+struct sh_table *__mac_sh_table(int make);
+
+/* This program's entry when a parent started it, or NULL. */
+extern struct sh_proc *__mac_me;
+/* The low long of this program's serial number (getpid). */
+extern unsigned long __mac_pid;
+
+/* __crt_main: finds the parent's entry, and takes the arguments, the
+   environment, the current folder and the descriptors. Gives 1 when there
+   is one. */
+int __mac_proc_attach(int *argc, char ***argv);
+/* _exit: gives the shared descriptors back, and the status to the parent.
+   Gives 1 when there is a parent. */
+int __mac_proc_exit(int status);
+void __mac_need_quickdraw(void);
+/* Acts on a signal from another program (the main thread, at its waits). */
+void __mac_proc_signals(void);
+/* Runs main in an MP task when the program asks for that
+   (__mac_main_task_stack). Comes back only if it does not. */
+void __mac_proc_run_main(int argc, char **argv);
+
+/* The main thread's wait for another program: sleeps for a tick, so that
+   the other programs and the MP tasks have the processor. Gives 1 when the
+   user interrupted (Command-period in the console window). */
+int __mac_idle(void);
+/* What the library does inside the program's own event calls (mp.c). */
+void __mac_proc_hook(void);
+/* What a parent does at its waits (spawn.c): shows the children's output
+   and reads the lines they ask for. */
+extern void (*__mac_children)(void);
+/* The user interrupted: SIGINT for the children (spawn.c). */
+extern void (*__mac_children_stop)(void);
+/* This program ends (spawn.c). */
+extern void (*__mac_children_end)(void);
+/* The console window's part of __mac_idle, when there is a window: waits at
+   most a tick for an event and handles it. want: a child waits for a line,
+   so what is typed is shown and edited (it is kept for later otherwise).
+   Gives CON_... bits. */
+enum { CON_STOP = 1, CON_LINE = 2 };
+extern int (*__mac_console_idle)(int want);
+/* fd.c: the console, whatever descriptors 0 to 2 are now. */
+long __mac_con_in(void *buf, size_t n);
+long __mac_con_out(const void *buf, size_t n);
+/* 1: a child waits for a line; 2: the window has it */
+extern volatile int __mac_con_want;
+
+/* Around every use of a lock in the shared table: a program that ends waits
+   until its tasks are out of them, and a task that comes later stops. */
+void __mac_sh_enter(void);
+void __mac_sh_leave(void);
+
+/* mp.c */
+int __mac_on_main(void);        /* on the main thread's own stack */
+void __mac_mp_nap(int ms);      /* a task sleeps */
+
+/* fd.c. export describes descriptor fd for a child, and counts one more
+   reference: 0, or an errno. import makes a description for obj in the
+   child and gives it to the count descriptors listed. */
+int __mac_fd_export(int fd, struct sh_obj *out);
+int __mac_fd_import(const struct sh_obj *obj, const int *fds, int count);
+int __mac_fd_cloexec(int fd);   /* -1: not open; else the flag */
+int __mac_fd_same(int a, int b);
+void __mac_fd_close_all(void);
+/* Takes back a reference (of an export, or of a child that has ended). */
+void __mac_sh_release(struct sh_obj *obj);
+/* The child gave its reference to p back itself. */
+void __mac_sh_unheld(void *p, int kind);
+
+/* pipe.c */
+extern const struct __mac_fd_ops __mac_pipe_ops;
+struct sh_pipe *__mac_sh_new_pipe(void);
+long __mac_ring_read(struct sh_pipe *p, void *buf, size_t n);  /* never waits */
+long __mac_ring_write(struct sh_pipe *p, const void *buf, size_t n);
+void __mac_ring_pause(int *turns);
+int __mac_pipe_export(void *obj, struct sh_obj *out);
+void *__mac_pipe_import(const struct sh_obj *obj);
+
+/* proc.c: a child's console */
+extern const struct __mac_fd_ops __mac_rcon_ops;
+#endif
+#endif

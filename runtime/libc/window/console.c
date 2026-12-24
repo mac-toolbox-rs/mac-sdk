@@ -34,6 +34,7 @@
 #include "../macos.h"
 #if defined(__powerpc__)
 #include "../mp.h"
+#include "../proc.h"
 #endif
 
 #define MAXCOLS 80
@@ -86,6 +87,10 @@ static void draw_all(void) {
   for (r = 0; r < rows; r++)
     draw_row(r);
 }
+
+#if defined(__powerpc__)
+static int window_idle(int want);
+#endif
 
 static void open_window(void) {
   Rect bounds, screen;
@@ -142,6 +147,9 @@ static void open_window(void) {
   MoveWindow(win, (short)(screen.left + 8), (short)(screen.top + 44), true);
   ShowWindow(win);
   state = 1;
+#if defined(__powerpc__)
+  __mac_console_idle = window_idle;
+#endif
 }
 
 static void newline(void) {
@@ -280,10 +288,62 @@ static void update(EventRecord *ev) {
   EndUpdate(w);
 }
 
+/* What an event is for the console: a character, or one of these. */
+enum { NOTHING = -1, STOPPED = -2, ENDED = -3 };
+
+static int take_event(EventRecord *ev) {
+  WindowPtr w;
+  switch (ev->what) {
+  case keyDown:
+  case autoKey: {
+    char c = (char)(ev->message & charCodeMask);
+    if ((ev->modifiers & cmdKey) && c == '.')
+      return STOPPED;
+    if ((ev->modifiers & cmdKey) && (c == 'd' || c == 'D'))
+      return ENDED;
+    if (!(ev->modifiers & cmdKey))
+      return (unsigned char)c;
+    break;
+  }
+  case updateEvt:
+    update(ev);
+    break;
+  case mouseDown:
+    switch (FindWindow(ev->where, &w)) {
+    case inSysWindow:
+      SystemClick(ev, w);
+      break;
+    case inDrag:
+      DragWindow(w, ev->where, &(**GetGrayRgn()).rgnBBox);
+      break;
+    case inGoAway:
+      if (w == win && TrackGoAway(w, ev->where))
+        return ENDED;
+      break;
+    case inContent:
+      if (w == win && state < 0)
+        return ENDED;           /* the program has ended */
+      SelectWindow(w);
+      break;
+    }
+    break;
+  }
+  return NOTHING;
+}
+
+/* Typed while nobody read: read later, as on a terminal. */
+static unsigned char ahead[128];
+static int nahead;
+
 /* Waits for one key (or the end of input): its character, or -1. */
 static int next_key(void) {
   EventRecord ev;
-  WindowPtr w;
+  int c;
+  if (nahead && state > 0) {
+    c = ahead[0];
+    BlockMoveData(ahead + 1, ahead, --nahead);
+    return c;
+  }
   for (;;) {
 #if defined(__powerpc__)
     /* MP mode, while the program runs (a read): a wait of the library like
@@ -296,45 +356,88 @@ static int next_key(void) {
        as they were. */
     if (__mac_mp && state > 0)
       __mac_mp_wait();
+    if (__mac_children && state > 0)
+      __mac_children();         /* what programs in the background write */
 #endif
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;
-    switch (ev.what) {
-    case keyDown:
-    case autoKey: {
-      char c = (char)(ev.message & charCodeMask);
-      if ((ev.modifiers & cmdKey) && (c == '.' || c == 'd' || c == 'D'))
-        return -1;
-      if (!(ev.modifiers & cmdKey))
-        return (unsigned char)c;
-      break;
-    }
-    case updateEvt:
-      update(&ev);
-      break;
-    case mouseDown:
-      switch (FindWindow(ev.where, &w)) {
-      case inSysWindow:
-        SystemClick(&ev, w);
-        break;
-      case inDrag:
-        DragWindow(w, ev.where, &(**GetGrayRgn()).rgnBBox);
-        break;
-      case inGoAway:
-        if (w == win && TrackGoAway(w, ev.where))
-          return -1;
-        break;
-      case inContent:
-        if (w == win && state < 0)
-          return -1;            /* the program has ended */
-        SelectWindow(w);
-        break;
-      }
-      break;
-    }
+    c = take_event(&ev);
+    if (c != NOTHING)
+      return c < 0 ? -1 : c;
   }
 }
+
+/* Puts a typed character in the line and on the screen. Gives 1 when the
+   line is complete. */
+static int edit(int c) {
+  if (c == '\b') {              /* Delete: the last character, all its bytes */
+    if (have) {
+      while (have > 1 && (line[have - 1] & 0xC0) == 0x80)
+        have--;
+      have--;
+      put("\b", 1);
+    }
+    return 0;
+  }
+  if (c == '\r' || c == '\n') {
+    line[have++] = '\n';
+    put("\n", 1);
+    return 1;
+  }
+  if (have < (int)sizeof line - 4) {
+    char ch = (char)c;          /* MacRoman on the screen, UTF-8 in the line */
+    unsigned long u = c < 0x80 ? (unsigned long)c : roman_hi[c - 0x80];
+    if (u < 0x80) {
+      line[have++] = (char)u;
+    } else if (u < 0x800) {
+      line[have++] = (char)(0xC0 | u >> 6);
+      line[have++] = (char)(0x80 | (u & 0x3F));
+    } else {
+      line[have++] = (char)(0xE0 | u >> 12);
+      line[have++] = (char)(0x80 | (u >> 6 & 0x3F));
+      line[have++] = (char)(0x80 | (u & 0x3F));
+    }
+    put(&ch, 1);
+  }
+  return 0;
+}
+
+#if defined(__powerpc__)
+/* __mac_console_idle (proc.h): the window while the program waits for
+   another one. */
+static int complete;            /* line has all of a line, for a child's read */
+
+static int window_idle(int want) {
+  EventRecord ev;
+  int c, r = 0;
+  if (want && !complete) {
+    if (given == have)
+      have = given = 0;
+    while (nahead && !complete) {
+      c = ahead[0];
+      BlockMoveData(ahead + 1, ahead, --nahead);
+      complete = edit(c);
+    }
+  }
+  if (WaitNextEvent(everyEvent, &ev, 1, NULL)) {
+    c = take_event(&ev);
+    if (c == STOPPED) {
+      nahead = 0;
+      if (!complete)
+        have = given = 0;
+      r = CON_STOP;
+    } else if (c == ENDED) {
+      eof = complete = want != 0;
+    } else if (c >= 0 && want && !complete) {
+      complete = edit(c);
+    } else if (c >= 0 && nahead < (int)sizeof ahead) {
+      ahead[nahead++] = (unsigned char)c;
+    }
+  }
+  return r | (want && complete ? CON_LINE : 0);
+}
+#endif
 
 void __mac_console_write(const void *buf, size_t n) {
   if (state == 0)
@@ -360,36 +463,16 @@ long __mac_console_read(void *buf, size_t n) {
         eof = 1;
         break;
       }
-      if (c == '\b') {          /* Delete: the last character, all its bytes */
-        if (have) {
-          while (have > 1 && (line[have - 1] & 0xC0) == 0x80)
-            have--;
-          have--;
-          put("\b", 1);
-        }
-        continue;
-      }
-      if (c == '\r' || c == '\n') {
-        line[have++] = '\n';
-        put("\n", 1);
+      if (edit(c))
         break;
-      }
-      if (have < (int)sizeof line - 4) {
-        char ch = (char)c;      /* MacRoman on the screen, UTF-8 in the line */
-        unsigned long u = c < 0x80 ? (unsigned long)c : roman_hi[c - 0x80];
-        if (u < 0x80) {
-          line[have++] = (char)u;
-        } else if (u < 0x800) {
-          line[have++] = (char)(0xC0 | u >> 6);
-          line[have++] = (char)(0x80 | (u & 0x3F));
-        } else {
-          line[have++] = (char)(0xE0 | u >> 12);
-          line[have++] = (char)(0x80 | (u >> 6 & 0x3F));
-          line[have++] = (char)(0x80 | (u & 0x3F));
-        }
-        put(&ch, 1);
-      }
     }
+  }
+#if defined(__powerpc__)
+  complete = 0;
+#endif
+  if (eof && given == have) {   /* once: a later read reads on */
+    eof = 0;
+    return 0;
   }
   while (given < have && k < (long)n)
     out[k++] = line[given++];

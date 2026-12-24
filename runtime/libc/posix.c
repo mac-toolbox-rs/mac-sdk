@@ -4,8 +4,8 @@
  * sigaction, the terminal functions, the process functions (fork,
  * waitpid, posix_spawn, pause) and the dynamic loader functions.
  *
- * The Mac has one user, no processes for a program to start, no
- * terminals, no pipes and no dynamic loader for these programs. The
+ * The Mac has one user, no terminals and no dynamic loader for these
+ * programs, and only PowerPC programs start others (spawn.c). The
  * functions for these things fail with the usual error, so that a
  * program can find out and continue (docs/posix.md).
  *
@@ -648,12 +648,14 @@ int pause(void) {
     nanosleep(&ts, NULL);
 }
 
-/* A program cannot make another process: fails with ENOSYS. */
+/* A program cannot make a copy of itself: fails with ENOSYS. posix_spawn
+   starts another program (spawn.c, PowerPC). */
 pid_t fork(void) {
   errno = ENOSYS;
   return -1;
 }
 
+#if !defined(__powerpc__)       /* PowerPC: spawn.c */
 /* A program cannot run another in its place: fails with ENOSYS. */
 int execve(const char *path, char *const argv[], char *const envp[]) {
   (void)path;
@@ -734,6 +736,8 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions,
   (void)fd;
   return 0;
 }
+
+#endif
 
 /* The handle that dlopen(NULL) gives: the program itself. */
 static char program;

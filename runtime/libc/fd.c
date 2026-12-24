@@ -18,6 +18,7 @@
 #include <sys/uio.h>
 #include "macos.h"
 #include "mp.h"
+#include "proc.h"
 
 /* The file type and creator that open(..., O_CREAT) gives a new file, as
    in MPW's C library: a TEXT file that SimpleText opens. A program may
@@ -44,6 +45,7 @@ struct ofd {
 #if defined(__powerpc__)
   volatile long lk;     /* a file's offset (read, write, lseek) */
   volatile long ek;     /* a file's length, while a write makes it longer */
+  struct sh_file *sh;   /* a file that another program has too (proc.h), or NULL */
 #endif
 };
 
@@ -66,8 +68,26 @@ static struct {
 static volatile long tab;
 #define TLOCK() (__mac_mp ? __mac_ll_lock(&tab) : (void)0)
 #define TUNLOCK() (__mac_mp ? __mac_ll_unlock(&tab) : (void)0)
-#define OLOCK(o) (__mac_mp ? __mac_ll_lock(&(o)->lk) : (void)0)
-#define OUNLOCK(o) (__mac_mp ? __mac_ll_unlock(&(o)->lk) : (void)0)
+/* A shared file's position is in the shared table, with a lock that the
+   other programs' tasks take too. The description's own lock comes first:
+   sh changes under it (__mac_fd_export). */
+static __inline__ void OLOCK(struct ofd *o) {
+  if (__mac_mp)
+    __mac_ll_lock(&o->lk);
+  if (o->sh) {
+    __mac_sh_enter();
+    __mac_ll_lock(&o->sh->lk);
+  }
+}
+static __inline__ void OUNLOCK(struct ofd *o) {
+  if (o->sh) {
+    __mac_ll_unlock(&o->sh->lk);
+    __mac_sh_leave();
+  }
+  if (__mac_mp)
+    __mac_ll_unlock(&o->lk);
+}
+#define POS(o) (*((o)->sh ? &(o)->sh->pos : &(o)->pos))
 #define ELOCK(o) (__mac_mp ? __mac_ll_lock(&(o)->ek) : (void)0)
 #define EUNLOCK(o) (__mac_mp ? __mac_ll_unlock(&(o)->ek) : (void)0)
 #else
@@ -75,6 +95,7 @@ static volatile long tab;
 #define TUNLOCK() ((void)0)
 #define OLOCK(o) ((void)0)
 #define OUNLOCK(o) ((void)0)
+#define POS(o) ((o)->pos)
 #define ELOCK(o) ((void)0)
 #define EUNLOCK(o) ((void)0)
 #endif
@@ -102,6 +123,11 @@ static int final(struct ofd *o) {
   int r = 0;
   if (o->ops) {
     r = o->ops->close(o->obj);
+#if defined(__powerpc__)
+  } else if (o->sh && (__mac_sh_unheld(o->sh, SH_FILE),
+                       __atomic_sub_fetch(&o->sh->refs, 1, __ATOMIC_ACQ_REL) > 0)) {
+    /* another program still has the file */
+#endif
   } else {
     ParamBlockRec pb;
     OSErr err;
@@ -265,6 +291,28 @@ static const struct __mac_fd_ops con_ops = {
   NULL, NULL, NULL,
 };
 
+/* The null device: /dev/null, and a standard descriptor that the parent of
+   this program had closed. */
+static long null_read(void *obj, void *buf, size_t n, int nonblock) {
+  (void)obj, (void)buf, (void)n, (void)nonblock;
+  return 0;
+}
+
+static long null_write(void *obj, const void *buf, size_t n, int nonblock) {
+  (void)obj, (void)buf, (void)nonblock;
+  return (long)n;
+}
+
+static int null_direct(void *obj) {
+  (void)obj;
+  return 1;
+}
+
+static const struct __mac_fd_ops null_ops = {
+  null_read, null_write, con_ready, con_close, con_nread, S_IFCHR,
+  null_direct, NULL, NULL,
+};
+
 /* The description of fd for a new descriptor (the table lock held), with
    one more descriptor counted. A console descriptor that has none gets a
    new one, which only the copy names. NULL when fd is not open (*err gets
@@ -392,6 +440,10 @@ int open(const char *path, int flags, ...) {
     file[len] = 0;
     path = file;
   }
+  if (strcmp(path, "/dev/null") == 0)
+    return __mac_fd_new(&null_ops, &fds, flags & ~O_TRUNC);
+  if (strcmp(path, "/dev/tty") == 0 && __mac_fd_console(0))
+    return dup(0);
   if (__mac_path(path, name) < 0)
     return -1;
   {
@@ -636,7 +688,8 @@ int dup2(int fd, int to) {
 /* The fcntl commands for descriptors: F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD,
    F_SETFD, F_GETFL and F_SETFL (O_APPEND and O_NONBLOCK; reads and writes
    of files never wait for long, so O_NONBLOCK changes nothing for them).
-   FD_CLOEXEC is kept, and means nothing: no program is ever started. */
+   A descriptor with FD_CLOEXEC does not go to the programs that this one
+   starts (posix_spawn). */
 int fcntl(int fd, int cmd, ...) {
   va_list ap;
   int arg, r = 0;
@@ -652,7 +705,7 @@ int fcntl(int fd, int cmd, ...) {
     return dup_from(fd, arg, 1);
 #endif
   }
-  if (std_console(fd))
+  if (std_console(fd))        /* always there for a child */
     return cmd == F_GETFL ? (fd == 0 ? O_RDONLY : O_WRONLY) : 0;
   TLOCK();
   o = fd >= 0 && fd < NFD ? fds[fd].o : NULL;
@@ -808,7 +861,7 @@ ssize_t read(int fd, void *buf, size_t n) {
     return count;
   }
   OLOCK(o);
-  err = file_io(o, 0, buf, &count, o->pos, 0, &o->pos);
+  err = file_io(o, 0, buf, &count, POS(o), 0, &POS(o));
   OUNLOCK(o);
   put(o);
   if (err != noErr && err != eofErr)
@@ -837,7 +890,7 @@ ssize_t write(int fd, const void *buf, size_t n) {
     return count;
   }
   OLOCK(o);
-  err = file_io(o, 1, (void *)buf, &count, o->pos, (o->flags & O_APPEND) != 0, &o->pos);
+  err = file_io(o, 1, (void *)buf, &count, POS(o), (o->flags & O_APPEND) != 0, &POS(o));
   OUNLOCK(o);
   put(o);
   if (err != noErr)
@@ -869,7 +922,7 @@ off_t lseek(int fd, off_t offset, int whence) {
   pb.ioParam.ioRefNum = o->ref;
   err = FMPB(PBGetEOFSync, &pb);
   eof = (long)pb.ioParam.ioMisc;
-  pos = o->pos;
+  pos = POS(o);
   if (err == noErr) {
     if (whence == SEEK_SET)
       pos = 0;
@@ -895,7 +948,7 @@ off_t lseek(int fd, off_t offset, int whence) {
   }
   EUNLOCK(o);
   if (err == noErr)
-    o->pos = pos;
+    POS(o) = pos;
   OUNLOCK(o);
   put(o);
   if (err == 1) {
@@ -968,7 +1021,7 @@ long __mac_fd_tell(int fd) {
   long pos;
   if (!o)
     return -1;
-  pos = o->ops ? -1 : o->pos;
+  pos = o->ops ? -1 : POS(o);
   put(o);
   return pos;
 }
@@ -985,7 +1038,15 @@ short __mac_fd_ref(int fd) {
 }
 
 int __mac_fd_console(int fd) {
-  return std_console(fd) || __mac_fd_ops(fd) == &con_ops;
+  const struct __mac_fd_ops *ops;
+  if (std_console(fd))
+    return 1;
+  ops = __mac_fd_ops(fd);
+#if defined(__powerpc__)
+  if (ops == &__mac_rcon_ops)
+    return 1;
+#endif
+  return ops == &con_ops;
 }
 
 /* Tells if fd is the console. */
@@ -1025,3 +1086,150 @@ ssize_t writev(int fd, const struct iovec *iov, int count) {
   }
   return total;
 }
+
+#if defined(__powerpc__)
+/* ---- descriptors for another program (proc.h) ---- */
+
+int __mac_fd_cloexec(int fd) {
+  int r = -1;
+  TLOCK();
+  if (fd >= 0 && fd < NFD && fds[fd].o)
+    r = fds[fd].cloexec != 0;
+  else if (fd >= 0 && fd < 3)
+    r = 0;
+  TUNLOCK();
+  return r;
+}
+
+/* Tells if two descriptors have one description, or are both the console
+   as it was at the start. */
+int __mac_fd_same(int a, int b) {
+  int r;
+  TLOCK();
+  r = a >= 0 && b >= 0 && a < NFD && b < NFD && fds[a].o == fds[b].o && (fds[a].o || (a < 3 && b < 3));
+  TUNLOCK();
+  return r;
+}
+
+/* A free file slot of the shared table with one reference, or NULL. */
+static struct sh_file *new_sh_file(void) {
+  struct sh_table *t = __mac_sh_table(1);
+  int i;
+  for (i = 0; t && i < SH_FILES; i++) {
+    long none = 0;
+    if (__atomic_compare_exchange_n(&t->files[i].refs, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      t->files[i].lk = 0;
+      return &t->files[i];
+    }
+  }
+  return NULL;
+}
+
+int __mac_fd_export(int fd, struct sh_obj *out) {
+  struct ofd *o;
+  int r = 0;
+  memset(out, 0, sizeof *out);
+  if (__mac_fd_console(fd)) {
+    out->kind = SH_CONSOLE;     /* spawn.c gives it the console */
+    out->flags = O_RDWR;
+    if (__mac_fd_ops(fd) == &__mac_rcon_ops)
+      out->p = __mac_fd_obj(fd, &__mac_rcon_ops, NULL);
+    return 0;
+  }
+  if (!(o = get(fd)))
+    return EBADF;
+  out->flags = o->flags;
+  if (!o->ops) {
+    OLOCK(o);
+    if (!o->sh) {
+      struct sh_file *f = new_sh_file();
+      if (f) {
+        f->ref = o->ref;
+        f->pos = o->pos;
+        __mac_sh_enter();
+        __mac_ll_lock(&f->lk);  /* OUNLOCK gives it back */
+        o->sh = f;
+      }
+    }
+    if (o->sh) {
+      __atomic_add_fetch(&o->sh->refs, 1, __ATOMIC_ACQ_REL);
+      out->kind = SH_FILE;
+      out->p = o->sh;
+    } else {
+      r = ENFILE;
+    }
+    OUNLOCK(o);
+  } else if (o->ops == &null_ops) {
+    out->kind = SH_NULL;
+  } else if (o->ops == &__mac_pipe_ops) {
+    r = __mac_pipe_export(o->obj, out);
+  } else {
+    r = ENOTSUP;                /* a socket, a named pipe or a folder */
+  }
+  put(o);
+  if (r == 0)
+    out->held = 1;
+  return r;
+}
+
+int __mac_fd_import(const struct sh_obj *obj, const int *list, int count) {
+  struct ofd *o;
+  const struct __mac_fd_ops *ops = NULL;
+  void *p = obj->p;
+  int i;
+  if (count == 0)
+    return -1;
+  if (obj->kind == SH_NULL) {
+    ops = &null_ops;
+    p = &fds;
+  } else if (obj->kind == SH_CONSOLE) {
+    ops = &__mac_rcon_ops;
+  } else if (obj->kind == SH_PIPE_R || obj->kind == SH_PIPE_W) {
+    ops = &__mac_pipe_ops;
+    if (!(p = __mac_pipe_import(obj)))
+      return -1;
+  }
+  TLOCK();
+  if ((o = new_ofd()) != NULL) {
+    o->flags = obj->flags;
+    o->ops = ops;
+    if (ops) {
+      o->obj = p;
+    } else {
+      o->sh = p;
+      o->ref = o->sh->ref;
+    }
+    o->nfds = count;
+    for (i = 0; i < count; i++) {
+      fds[list[i]].o = o;
+      fds[list[i]].cloexec = 0;
+    }
+  }
+  TUNLOCK();
+  return o ? 0 : -1;
+}
+
+/* The end of the program: gives back what other programs have too. The
+   tasks are out of the shared table by now (__mac_proc_exit). The system
+   closes the rest. */
+void __mac_fd_close_all(void) {
+  int fd, i;
+  for (i = 0; i < NFD; i++) {
+    struct ofd *o = &ofds[i];
+    if (!o->used || !(o->sh || o->ops == &__mac_pipe_ops))
+      continue;
+    for (fd = 0; fd < NFD; fd++)
+      if (fds[fd].o == o)
+        fds[fd].o = NULL;
+    final(o);
+  }
+}
+
+long __mac_con_in(void *buf, size_t n) {
+  return console_in(buf, n);
+}
+
+long __mac_con_out(const void *buf, size_t n) {
+  return console_out(1, buf, n);
+}
+#endif
