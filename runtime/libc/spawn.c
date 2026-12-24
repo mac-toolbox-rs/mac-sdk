@@ -395,7 +395,7 @@ static int find_app(const char *path, FSSpec *spec, unsigned short *flags) {
     err = FSpGetFInfo(spec, &info);
   if (err != noErr)
     return __mac_errno(err);
-  if (folder)
+  if (folder || info.fdType == 'fifo') /* a named pipe: who reads it waits for a writer */
     return EACCES;
   if (info.fdType != 'APPL' && info.fdType != 'appe')
     return ENOEXEC;

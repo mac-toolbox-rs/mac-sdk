@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <AppleEvents.h>
@@ -281,6 +282,12 @@ static void scripts(void) {
   script("#!/none/such\n", "./t.sh", &s);
   check("a script for nothing", s == ENOENT);
   unlink("t.sh");
+  if (mkfifo("t.sh", 0755) == 0) {
+    char *argv[] = {"t", NULL};
+    pid_t pid;
+    check("a named pipe is no script", posix_spawn(&pid, "./t.sh", NULL, NULL, argv, environ) == EACCES);
+    unlink("t.sh");
+  }
 }
 
 /* flock and fcntl's locks, in one program and between two. */
