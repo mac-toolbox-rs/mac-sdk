@@ -275,6 +275,7 @@ static pascal void *thread_entry(void *param) {
     __mac_stack_check();
     __mac_stack_current = NULL;
     t->has_job = 0;
+    __mac_thread_ended(t);
     t->done = 1;
     if (t->detached) {
       make_idle(t);
@@ -883,6 +884,8 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
     if (__mac_canceled())
       return -1;
 #endif
+    if (__mac_thread_signal())
+      return -1;
     yield();
   }
   if (rem) {
@@ -905,10 +908,27 @@ int usleep(useconds_t usec) {
    calls. EventAvail with an empty mask takes no event from the program.
    It is called only when the program has started QuickDraw (CurrentA5
    points to a port), because the Event Manager needs it. */
+#if defined(__powerpc__)
+static void wait_turn(void);
+#endif
 void __mac_wait(void) {
+#if !defined(__powerpc__)
   static unsigned long last;
   unsigned long now;
+#endif
 #if defined(__powerpc__)
+  __mac_doze_not();
+  wait_turn();
+}
+
+/* The same for a wait that is woken when it may end (__mac_changed). */
+void __mac_wait_woken(void) {
+  wait_turn();
+}
+
+static void wait_turn(void) {
+  static unsigned long last;
+  unsigned long now;
   if (!__mac_mp)
     __mac_proc_hook();          /* MP mode: __mac_mp_blue_poll does it */
 #endif

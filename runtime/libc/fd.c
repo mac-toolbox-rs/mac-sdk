@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include "macos.h"
@@ -117,10 +118,40 @@ static int allowed(struct ofd *o) {
   return 1;
 }
 
+#if defined(__powerpc__)
+/* The file of a description, for its locks (filelock.c). */
+static int identity(struct ofd *o, struct __mac_file_id *id) {
+  FCBPBRec fcb;
+  if (o->ops)
+    return -1;
+  memset(&fcb, 0, sizeof fcb);
+  fcb.ioRefNum = o->ref;
+  if (FMPB(PBGetFCBInfoSync, &fcb) != noErr)
+    return -1;
+  id->vref = fcb.ioFCBVRefNum;
+  id->num = fcb.ioFCBFlNm;
+  return 0;
+}
+
+/* The locks that a close takes away: the program's own on the file, and,
+   when nobody has the description any more, the description's. */
+static void let_go(struct ofd *o) {
+  struct __mac_file_id id;
+  if (identity(o, &id) == 0)
+    __mac_lock_closed(&id);
+  if (!o->sh)
+    __mac_lock_drop(o);
+}
+#endif
+
 /* Closes the file or the object of a description nobody uses any more, and
    frees the slot. */
 static int final(struct ofd *o) {
   int r = 0;
+#if defined(__powerpc__)
+  if (__mac_locks_used)
+    let_go(o);
+#endif
   if (o->ops) {
     r = o->ops->close(o->obj);
 #if defined(__powerpc__)
@@ -131,11 +162,19 @@ static int final(struct ofd *o) {
   } else {
     ParamBlockRec pb;
     OSErr err;
+#if defined(__powerpc__)
+    if (o->sh)
+      __mac_lock_drop(o->sh);   /* a lock that another program asked for */
+#endif
     memset(&pb, 0, sizeof pb);
     pb.ioParam.ioRefNum = o->ref;
     err = FMPB(PBCloseSync, &pb);
     if (err != noErr)
       r = fail(err);
+#if defined(__powerpc__)
+    if (__mac_away)
+      __mac_away_delete();
+#endif
   }
   TLOCK();
   o->ops = NULL;
@@ -444,6 +483,8 @@ int open(const char *path, int flags, ...) {
     return __mac_fd_new(&null_ops, &fds, flags & ~O_TRUNC);
   if (strcmp(path, "/dev/tty") == 0 && __mac_fd_console(0))
     return dup(0);
+  if (__mac_is_root(path))
+    return __mac_dir_open(path, flags);
   if (__mac_path(path, name) < 0)
     return -1;
   {
@@ -466,6 +507,15 @@ int open(const char *path, int flags, ...) {
 #endif
         return __mac_fifo_open(path, flags);
       }
+#if defined(__powerpc__)
+      /* The code of a program comes from its file while it runs (always with
+         virtual memory): who writes to the file changes the program. */
+      if (acc != O_RDONLY && (ci.hFileInfo.ioFlFndrInfo.fdType == 'APPL' || ci.hFileInfo.ioFlFndrInfo.fdType == 'appe') &&
+          __mac_runs(name)) {
+        errno = ETXTBSY;
+        return -1;
+      }
+#endif
     }
   }
   if (flags & O_CREAT) {
@@ -484,7 +534,9 @@ int open(const char *path, int flags, ...) {
     __mac_cwd(&vref, &dir);
     pb.ioParam.ioNamePtr = name;
     pb.ioParam.ioVRefNum = vref;
-    pb.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : acc == O_WRONLY ? fsWrPerm : fsRdWrPerm;
+    /* shared: as on Unix, a file may be open for writing more than once
+       (two programs open a lock file so, and ask flock who is first) */
+    pb.ioParam.ioPermssn = acc == O_RDONLY ? fsRdPerm : fsRdWrShPerm;
     pb.fileParam.ioDirID = dir;
     {
       unsigned long g = __mac_replace_gen();
@@ -538,6 +590,14 @@ int open(const char *path, int flags, ...) {
 int close(int fd) {
   struct ofd *o;
   int what = 0;
+#if defined(__powerpc__)
+  if (__mac_locks_used && !std_console(fd) && (o = get(fd)) != NULL) {
+    struct __mac_file_id id;
+    if (allowed(o) && identity(o, &id) == 0)
+      __mac_lock_closed(&id);
+    put(o);
+  }
+#endif
   TLOCK();
   o = fd >= 0 && fd < NFD ? fds[fd].o : NULL;
   if (o) {
@@ -685,6 +745,124 @@ int dup2(int fd, int to) {
   return to;
 }
 
+/* ---- locks (filelock.c; 68k: there is no other program that asks) ---- */
+
+#if defined(__powerpc__)
+/* Sets a lock, and waits for it when wait is set. */
+static int lock_wait(struct ofd *o, const struct __mac_file_id *id, int whole, int kind, long start, long end,
+                     int wait) {
+  int err, turns = 0;
+  for (;;) {
+    void *owner = !whole ? NULL : o->sh ? (void *)o->sh : (void *)o;
+    err = __mac_lock(id, owner, whole && o->sh, kind, start, end, NULL);
+    if (err != EAGAIN || !wait)
+      break;
+    __mac_ring_pause(&turns);
+    if (__mac_canceled() || __mac_thread_signal())
+      return -1;
+  }
+  if (err) {
+    errno = err;
+    return -1;
+  }
+  return 0;
+}
+#endif
+
+/* F_SETLK, F_SETLKW and F_GETLK: the program's locks on parts of a file. */
+static int lock_range(int fd, int cmd, struct flock *l) {
+  struct ofd *o;
+  int r = -1;
+  if (std_console(fd) || !(o = use(fd))) {
+    if (std_console(fd))
+      errno = EINVAL;
+    return -1;
+  }
+  if (o->ops || (l->l_type != F_RDLCK && l->l_type != F_WRLCK && l->l_type != F_UNLCK)) {
+    errno = EINVAL;
+  } else if (cmd != F_GETLK && ((l->l_type == F_RDLCK && (o->flags & O_ACCMODE) == O_WRONLY) ||
+                                (l->l_type == F_WRLCK && (o->flags & O_ACCMODE) == O_RDONLY))) {
+    errno = EBADF;
+  } else {
+#if defined(__powerpc__)
+    struct __mac_file_id id;
+    ParamBlockRec pb;
+    long long start = l->l_start, end;
+    memset(&pb, 0, sizeof pb);
+    pb.ioParam.ioRefNum = o->ref;
+    if (l->l_whence == SEEK_CUR) {
+      start += POS(o);
+    } else if (l->l_whence == SEEK_END) {
+      FMPB(PBGetEOFSync, &pb);
+      start += (long)pb.ioParam.ioMisc;
+    }
+    end = l->l_len == 0 ? 0x7FFFFFFF : start + l->l_len - 1;
+    if (l->l_len < 0) {
+      end = start - 1;
+      start += l->l_len;
+    }
+    if (end > 0x7FFFFFFF)
+      end = 0x7FFFFFFF;
+    if (start < 0 || end < start || identity(o, &id) != 0) {
+      errno = EINVAL;
+    } else if (cmd == F_GETLK) {
+      struct __mac_lock_info who;
+      __mac_lock(&id, NULL, 0, l->l_type == F_WRLCK ? 2 : 1, (long)start, (long)end, &who);
+      if (who.pid) {
+        l->l_type = who.excl ? F_WRLCK : F_RDLCK;
+        l->l_whence = SEEK_SET;
+        l->l_start = who.start;
+        l->l_len = who.end == 0x7FFFFFFF ? 0 : who.end - who.start + 1;
+        l->l_pid = (short)who.pid;
+      } else {
+        l->l_type = F_UNLCK;
+      }
+      r = 0;
+    } else {
+      r = lock_wait(o, &id, 0, l->l_type == F_WRLCK ? 2 : l->l_type == F_RDLCK, (long)start, (long)end,
+                    cmd == F_SETLKW);
+    }
+#else
+    if (cmd == F_GETLK)
+      l->l_type = F_UNLCK;
+    r = 0;
+#endif
+  }
+  put(o);
+  return r;
+}
+
+/* Locks an open file, for it and the copies of its descriptor. */
+int flock(int fd, int op) {
+  struct ofd *o;
+  int r = 0;
+  if (std_console(fd))
+    return 0;
+  if (!(o = use(fd)))
+    return -1;
+  if (o->ops) {
+    put(o);
+    errno = EBADF;
+    return -1;
+  }
+#if defined(__powerpc__)
+  {
+    struct __mac_file_id id;
+    int how = op & ~LOCK_NB;
+    if (how != LOCK_SH && how != LOCK_EX && how != LOCK_UN) {
+      errno = EINVAL;
+      r = -1;
+    } else if (identity(o, &id) == 0) { /* a volume without file numbers: no lock */
+      r = lock_wait(o, &id, 1, how == LOCK_EX ? 2 : how == LOCK_SH, 0, 0x7FFFFFFF, !(op & LOCK_NB));
+    }
+  }
+#else
+  (void)op;
+#endif
+  put(o);
+  return r;
+}
+
 /* The fcntl commands for descriptors: F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD,
    F_SETFD, F_GETFL and F_SETFL (O_APPEND and O_NONBLOCK; reads and writes
    of files never wait for long, so O_NONBLOCK changes nothing for them).
@@ -705,6 +883,8 @@ int fcntl(int fd, int cmd, ...) {
     return dup_from(fd, arg, 1);
 #endif
   }
+  if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW)
+    return lock_range(fd, cmd, (struct flock *)arg);
   if (std_console(fd))        /* always there for a child */
     return cmd == F_GETFL ? (fd == 0 ? O_RDONLY : O_WRONLY) : 0;
   TLOCK();
@@ -848,6 +1028,7 @@ ssize_t read(int fd, void *buf, size_t n) {
   struct ofd *o;
 #if defined(__powerpc__)
   __mac_breathe();
+  __mac_thread_signal();      /* one that came before: its handler runs */
   if (__mac_canceled())
     return -1;
 #endif
@@ -882,6 +1063,7 @@ ssize_t write(int fd, const void *buf, size_t n) {
   struct ofd *o;
 #if defined(__powerpc__)
   __mac_breathe();
+  __mac_thread_signal();      /* one that came before: its handler runs */
   if (__mac_canceled())
     return -1;
 #endif
@@ -1156,6 +1338,7 @@ int __mac_fd_export(int fd, struct sh_obj *out) {
       if (f) {
         f->ref = o->ref;
         f->pos = o->pos;
+        __mac_lock_moved(o, f);
         __mac_sh_enter();
         __mac_ll_lock(&f->lk);  /* OUNLOCK gives it back */
         o->sh = f;
@@ -1222,11 +1405,33 @@ int __mac_fd_import(const struct sh_obj *obj, const int *list, int count) {
 /* The end of the program: gives back what other programs have too. The
    tasks are out of the shared table by now (__mac_proc_exit). The system
    closes the rest. */
+int __mac_fd_only_here(const struct __mac_file_id *f) {
+  int i, here = 0, shared = 0;
+  for (i = 0; i < NFD; i++) {
+    struct ofd *o = &ofds[i];
+    struct __mac_file_id id;
+    int file;
+    TLOCK();
+    file = o->used && !o->ops && o->nfds > 0;
+    if (file)
+      o->calls++;
+    TUNLOCK();
+    if (!file)
+      continue;
+    if (identity(o, &id) == 0 && id.vref == f->vref && id.num == f->num) {
+      here = 1;
+      shared |= o->sh != NULL;
+    }
+    put(o);
+  }
+  return here && !shared;
+}
+
 void __mac_fd_close_all(void) {
   int fd, i;
   for (i = 0; i < NFD; i++) {
     struct ofd *o = &ofds[i];
-    if (!o->used || !(o->sh || o->ops == &__mac_pipe_ops || (o->ops && S_ISCHR(o->ops->mode))))
+    if (!o->used || !(o->sh || (!o->ops && __mac_away) || o->ops == &__mac_pipe_ops || (o->ops && S_ISCHR(o->ops->mode))))
       continue;
     for (fd = 0; fd < NFD; fd++)
       if (fds[fd].o == o)

@@ -222,6 +222,7 @@ static void serve(void) {
     else
       my_con->eof = 1;
     my_con->want = 0;
+    __mac_changed();
   }
   if (!my_con->want)
     __mac_con_want = 0;
@@ -263,6 +264,7 @@ static void signal_all(struct sh_con *c, int sig, int mine) {
   for (i = 0; t && i < SH_PROCS; i++)
     if (t->procs[i].state == SH_ATTACHED && t->procs[i].sig != SIGKILL && is_on(t, i, c, mine))
       t->procs[i].sig = sig;
+  __mac_changed();
 }
 
 void __mac_con_signal(struct sh_con *c, int sig) {
@@ -435,6 +437,35 @@ static int running(const FSSpec *spec, ProcessSerialNumber *psn) {
       return 1;
   }
   return 0;
+}
+
+struct runs {
+  const unsigned char *name;
+  short vref;
+  long dir;
+  int yes;
+};
+static void look_for_it(void *arg) {
+  struct runs *r = arg;
+  ProcessSerialNumber psn;
+  FSSpec spec;
+  r->yes = FSMakeFSSpec(r->vref, r->dir, r->name, &spec) == noErr && running(&spec, &psn);
+}
+
+/* Whether the application with this Mac path from the current folder runs now. */
+int __mac_runs(const unsigned char *name) {
+  struct runs r;
+  long attr;
+  if (__mac_gestalt(gestaltOSAttr, &attr) != noErr || !(attr & 8 /* the Process Manager is there */))
+    return 0;
+  r.name = name;
+  r.yes = 0;
+  __mac_cwd(&r.vref, &r.dir);
+  if (__mac_mp_on_task())
+    __mac_blue_call(look_for_it, &r);
+  else
+    look_for_it(&r);
+  return r.yes;
 }
 
 /* The SIZE flags of the program at spec (its processMode bits), or 0. */
@@ -653,7 +684,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   ProcessSerialNumber psn;
   FSSpec spec, app;
   unsigned short fflags;
-  int map[SH_FDS], opened[SH_FDS], nopened = 0, i, j, e;
+  int map[SH_FDS], opened[SH_FDS], nopened = 0, i, j, e, at_root;
   short vref;
   long dir;
   if (!t)
@@ -673,6 +704,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   if (!(p = new_proc(t)))
     return EAGAIN;
   __mac_cwd(&vref, &dir);
+  at_root = __mac_at_root;
   if ((e = strings_in(p, argv, envp, path)) != 0)
     goto out;
   p->app = app;
@@ -719,6 +751,8 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
     }
   }
   __mac_cwd(&p->vref, &p->dir);
+  if (__mac_at_root)
+    p->dir = ALL_VOLUMES;
 
   for (i = 0; !e && i < SH_FDS; i++) {
     struct sh_obj *o = &p->objs[p->nobjs];
@@ -774,6 +808,7 @@ out:
     close(opened[--nopened]);
   if (HSetVol(NULL, vref, dir) == noErr)
     __mac_cwd_set(vref, dir);
+  __mac_at_root = at_root;
   if (e)
     free_proc(p);
   return e;
@@ -879,7 +914,7 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     if (turns++ && __mac_on_main())
       __mac_idle();
     else
-      __mac_wait();
+      __mac_wait_woken();
   }
 }
 

@@ -10,8 +10,8 @@ have the function. A program can find the failure and continue.
 | Functions | Behavior |
 | --- | --- |
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
-| `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
-| `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
+| `open` | A file can be open for writing more than once, as on Unix (`fsRdWrShPerm`). The file of an application that runs now cannot be opened for writing (`ETXTBSY`, PowerPC): rename it first, which works. A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
+| `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
@@ -22,7 +22,7 @@ have the function. A program can find the failure and continue.
 | `access` | It tells if the item exists. `W_OK` fails with `EACCES` for a locked file. |
 | `chmod` | It locks a file when the mode has no write permission, and unlocks it otherwise. |
 | `futimens` | It sets the modification date of an open file. `UTIME_NOW` and `UTIME_OMIT` work. |
-| `chdir` | It sets the current folder (`PBHSetVol`). |
+| `chdir` | It sets the current folder (`PBHSetVol`). `/`, the list of the volumes, can be the current folder too: relative paths then start with the name of a volume. The File Manager has no such folder, so its default folder stays. `..` of a volume is `/`. |
 | `realpath` | It gives the absolute POSIX path, without `.` and `..`. The item must exist. |
 | `readlink` | There are no symbolic links: it fails with `EINVAL`. |
 | `link`, `symlink`, `symlinkat` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
@@ -44,7 +44,9 @@ have the function. A program can find the failure and continue.
 | `getsid` | The program is the only process of its session. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
-| `flock` | It always succeeds: no other program uses the lock. |
+| `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
+| `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
+| `pthread_kill` | See [Threads](threads.md#functions). |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |
@@ -126,6 +128,22 @@ that it starts gets its descriptors from `posix_spawn` (below).
   descriptor is the console again. `open` never gives 0, 1 or 2.
 - The change is for the full program. All threads use the same
   descriptors.
+
+## File locks
+
+Mac OS has no locks that programs ask each other about. The library keeps
+them in a table in the system heap (`filelock.c`, PowerPC), so programs that
+use this library see each other's locks. They are advisory, as on Unix: a
+`read` or a `write` does not look at them.
+
+- A `flock` belongs to the open file. `dup` and `posix_spawn` share it. It
+  goes when the last descriptor is closed.
+- An `fcntl` lock belongs to the program, and goes when the program closes
+  any descriptor of the file. The two kinds do not see each other.
+- The locks of a program that ended without the library's exit (a crash) are
+  taken away when they stop another program.
+- `ENOLCK`: the table is full (256 locks).
+- On 68k they always succeed: there is no table.
 
 ## Starting programs
 
@@ -240,10 +258,10 @@ it. At the end of the last program on the terminal `poll` gives
 full POSIX path of the folder (`/Volume/Folder`). Thus it stays correct
 after `chdir`.
 
-- `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat` and
+- `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat` and
   `readlinkat` put the path of the folder before a relative name. Then
   they do the same as `open`, `unlink` (or `rmdir` with
-  `AT_REMOVEDIR`), `chmod`, `mkdir`, `rename` and `readlink`.
+  `AT_REMOVEDIR`), `stat`, `chmod`, `mkdir`, `rename` and `readlink`.
 - `fchdir` makes the folder the current folder.
 - `AT_FDCWD` is the current folder. A name that starts with `/` is a full
   path, and the descriptor is not used.

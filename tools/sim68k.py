@@ -102,7 +102,7 @@ TRAPS = {
     # What the C library's console window uses.
     0xA8A7: ("SetRect", 12, 0), 0xA887: ("TextFont", 2, 0),
     0xA88A: ("TextSize", 2, 0), 0xA88B: ("GetFontInfo", 4, 0),
-    0xA8A3: ("EraseRect", 4, 0), 0xA885: ("DrawText", 8, 0),
+    0xA8A3: ("EraseRect", 4, 0), 0xA8A4: ("InvertRect", 4, 0), 0xA885: ("DrawText", 8, 0),
     0xA91D: ("SizeWindow", 10, 0), 0xA91B: ("MoveWindow", 10, 0),
     0xA915: ("ShowWindow", 4, 0), 0xA914: ("DisposeWindow", 4, 0),
     0xA970: ("GetNextEvent", 6, 2), 0xA9B4: ("SystemTask", 0, 0),
@@ -126,7 +126,7 @@ TRAPS = {
     0xA935: ("InsertMenu", 6, 0), 0xA937: ("DrawMenuBar", 0, 0),
     0xA94D: ("AppendResMenu", 8, 0),
 }
-QUIET = {"SystemTask", "EraseRect", "MoveTo", "TickCount",   # not printed
+QUIET = {"SystemTask", "EraseRect", "InvertRect", "MoveTo", "TickCount",   # not printed
          "HideWindow", "SetWTitle", "GetWRefCon", "ForeColor", "BackColor",
          "GetPort", "GlobalToLocal", "LocalToGlobal", "GetMouse",
          "WaitNextEvent", "MenuSelect", "HiliteMenu", "CopyBits",

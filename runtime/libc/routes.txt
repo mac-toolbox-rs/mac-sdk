@@ -95,6 +95,7 @@ mprotect|int|void *,size_t,int
 openat|int|VARARGS|wait
 unlinkat|int|int,const char *,int|fm
 fchmodat|int|int,const char *,mode_t,int|fm
+fstatat|int|int,const char *,struct stat *,int|fm
 mkdirat|int|int,const char *,mode_t|fm
 renameat|int|int,const char *,int,const char *|fm
 readlinkat|ssize_t|int,const char *,char *,size_t|fm

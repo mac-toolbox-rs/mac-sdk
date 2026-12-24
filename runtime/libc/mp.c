@@ -50,6 +50,7 @@
 #include <unistd.h>
 #include <Events.h>
 #include <Files.h>
+#include <Gestalt.h>
 #include <Multiprocessing.h>
 #include <DriverServices.h>
 #include <Threads.h>
@@ -458,6 +459,7 @@ void __mac_mp_wake_word(volatile uint32_t *addr) {
      (can_wake: the File Manager's Gestalt test). */
 static MPSemaphoreID waker_sem;
 static volatile uint32_t wake_sent;
+static volatile uint32_t wake_own, wake_rest; /* whom the waker wakes: this program, others */
 static volatile int hook_off;   /* _exit has begun its last part */
 
 void __mac_mp_wake_main(void) {
@@ -465,10 +467,29 @@ void __mac_mp_wake_main(void) {
     return;
   if (__atomic_exchange_n(&wake_sent, 1, __ATOMIC_ACQ_REL))
     return;
-  if (waker_sem)
+  if (waker_sem) {
+    __atomic_store_n(&wake_own, 1, __ATOMIC_RELEASE);
     MPSignalSemaphore(waker_sem);
-  else
+  } else {
     WakeUpProcess(&our_psn);
+  }
+}
+
+int __mac_mp_can_wake(void) {
+  return can_wake;
+}
+
+/* Wakes the programs that sleep until something changes (proc.c). */
+int __mac_mp_wake_others(void) {
+  if (!__mac_mp || !task_self())
+    return 0;
+  if (!can_wake)
+    return 1;                   /* they look again themselves */
+  if (!waker_sem)
+    return 0;
+  if (!__atomic_exchange_n(&wake_rest, 1, __ATOMIC_ACQ_REL))
+    MPSignalSemaphore(waker_sem);
+  return 1;
 }
 
 /* ---- the main thread's share of the blue task (pacing) ----
@@ -1429,7 +1450,17 @@ static void serve_tasks(void) {
   workers_service();
 }
 
+static void blue_poll(int events);
+
 void __mac_mp_blue_poll(void) {
+  blue_poll(1);
+}
+
+void __mac_mp_serve_poll(void) {
+  blue_poll(0);
+}
+
+static void blue_poll(int events) {
   static unsigned long last;
   unsigned long now;
   unsigned long long outer = 0;
@@ -1453,7 +1484,7 @@ void __mac_mp_blue_poll(void) {
     last = now;
     if (on_main && !hook_off)
       __mac_proc_hook();        /* signals, and the children's output (proc.c) */
-    if (a5 && *a5) {
+    if (events && a5 && *a5) {
       EventRecord ev;
       Boolean got = false;
       in_poll = 1;
@@ -1601,6 +1632,7 @@ int __mac_mp_sched_yield(void) {
   return 0;
 }
 
+#define NAP_US 50000ULL
 int __mac_mp_nanosleep(const struct timespec *req) {
   unsigned long long us = (unsigned long long)req->tv_sec * 1000000 +
                           (unsigned long)((req->tv_nsec + 999) / 1000);
@@ -1609,14 +1641,19 @@ int __mac_mp_nanosleep(const struct timespec *req) {
     __mac_mp_task_check();
     while (now_us() < end) {
       unsigned long long left = end - now_us();
-      AbsoluteTime when = AddDurationToAbsolute(duration_of(left), UpTime());
+      AbsoluteTime when;
+      if (__mac_thread_signal())
+        return -1;
+      if (left > NAP_US)
+        left = NAP_US;          /* pthread_kill does not wake it */
+      when = AddDurationToAbsolute(duration_of(left), UpTime());
       MPDelayUntil(&when);
     }
     return 0;
   }
   __mac_mp_blue_poll();
   while (now_us() < end) {
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return -1;
     __mac_mp_blue_poll();
   }
@@ -1691,6 +1728,22 @@ static void io_init(void) {
     __mac_cwd_set(pb.ioWDVRefNum, pb.ioWDDirID);
 }
 
+/* AltiVec: at a switch between tasks Mac OS keeps only the vector registers
+   whose bit in VRSAVE is set. The main thread starts with one of them and a
+   task with none, and a compiler for this target need not set the bits
+   (LLVM's does not without its PPCMacVRSAVE pass). Code with vector
+   registers then loses their values now and then. So every thread marks all
+   of them. The Thread Manager leaves VRSAVE alone: the cooperative threads
+   have the main thread's. */
+/* Gestalt.h does not name them */
+enum { PROCESSOR_FEATURES = 'ppcf', HAS_VECTORS = 4 };
+static int has_vectors;
+
+static void keep_vectors(void) {
+  if (has_vectors)
+    __asm__ volatile("mtspr 256, %0" : : "r"(0xFFFFFFFFul));
+}
+
 /* The flags, for tests: bit 0 files, bit 1 sockets, bit 2 WakeUpProcess. */
 int __mac_mp_io_flags(void) {
   return __mac_mp_fm | __mac_mp_net << 1 | can_wake << 2;
@@ -1699,6 +1752,10 @@ int __mac_mp_io_flags(void) {
 void __mac_mp_init(void) {
   extern const struct __mac_stack *__mac_main_stack(void);
   extern int __mac_pool_mp_ok(void);
+  long features;
+  has_vectors = Gestalt(PROCESSOR_FEATURES, &features) == noErr &&
+                (features & 1L << HAS_VECTORS);
+  keep_vectors();
   main_stack = __mac_main_stack();
   if (__mac_thread_config_mode() != MAC_THREAD_CONFIG_AUTO)
     return;
@@ -1912,6 +1969,7 @@ static OSStatus worker_entry(void *param) {
   struct mp_thread *t = param;
   char *sp = stack_pointer();
   uint32_t s;
+  keep_vectors();
   MPSetTaskStorageValue(tls_index, (TaskStorageValue)t);
   t->hi = sp + 64;
   t->lo = t->size > LO_SLACK + TASK_RESERVE + 1024 ? sp - t->size + LO_SLACK : NULL;
@@ -1965,6 +2023,7 @@ static OSStatus worker_entry(void *param) {
     if (t->values)
       memset(t->values, 0, t->nvalues * sizeof *t->values); /* the table stays */
     t->err = 0;
+    __mac_thread_ended(t);
     __atomic_store_n(&t->has_job, 0, __ATOMIC_RELEASE);
     s = RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &s, DONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -2026,7 +2085,10 @@ static OSStatus waker_entry(void *param) {
   (void)param;
   for (;;) {
     MPWaitOnSemaphore(waker_sem, kDurationForever);
-    WakeUpProcess(&our_psn);
+    if (__atomic_exchange_n(&wake_own, 0, __ATOMIC_ACQ_REL))
+      WakeUpProcess(&our_psn);
+    if (__atomic_exchange_n(&wake_rest, 0, __ATOMIC_ACQ_REL))
+      __mac_wake_sleepers();
   }
   return TASK_DONE;
 }

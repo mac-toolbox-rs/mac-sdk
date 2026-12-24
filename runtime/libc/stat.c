@@ -77,6 +77,19 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   short vref;
   long dir;
   memset(pb, 0, sizeof *pb);
+  if (__mac_is_root(path)) {    /* a folder, with the startup disk's dates */
+    HParamBlockRec vp;
+    name[0] = 0;
+    memset(&vp, 0, sizeof vp);
+    vp.volumeParam.ioVolIndex = 1;
+    if (FMPB(PBHGetVInfoSync, &vp) == noErr) {
+      pb->dirInfo.ioDrCrDat = vp.volumeParam.ioVCrDate;
+      pb->dirInfo.ioDrMdDat = vp.volumeParam.ioVLsMod;
+    }
+    pb->dirInfo.ioFlAttrib = ATTR_DIR;
+    pb->dirInfo.ioDrDirID = ALL_VOLUMES;
+    return noErr;
+  }
   if (path[0] == 0 || (path[0] == '.' && path[1] == 0)) {
     /* The current folder itself. */
     if (!__mac_has_hfs())
@@ -264,6 +277,10 @@ int mkdir(const char *path, mode_t mode) {
   Str255 name;
   OSErr err;
   (void)mode;
+  if (__mac_is_root(path)) {
+    errno = EEXIST;
+    return -1;
+  }
   if (__mac_path(path, name) < 0)
     return -1;
   memset(&pb, 0, sizeof pb);
@@ -311,6 +328,10 @@ int utime(const char *path, const struct utimbuf *times) {
   OSErr err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
+  if (__mac_is_root(path)) {
+    errno = EPERM;
+    return -1;
+  }
   if (times) {
     date = __mac_time_to_date(times->modtime);
   } else {

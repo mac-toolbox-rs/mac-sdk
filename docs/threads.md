@@ -188,6 +188,10 @@ so the C library divides the work:
   without it a thread could only use the heap's free space at that moment.
 - `pthread_once`.
 - `sched_yield`, `nanosleep`, `usleep` and `clock_gettime`.
+- `pthread_kill`: Mac OS cannot interrupt a thread, so the handler runs when
+  the thread itself comes to its next `read` or `write`, or while it waits in
+  `nanosleep`, in `poll`, or for a pipe, a terminal or a file lock. That wait
+  then ends with `EINTR`.
 
 ## Thread-local variables
 
@@ -241,6 +245,11 @@ cannot compile thread-local variables.
   (`runtime/atomic.c`). They are atomic between threads (on PowerPC
   they hold a spin lock, so also between MP tasks), but not with
   respect to interrupt code such as completion routines.
+
+- AltiVec: Mac OS saves a task's vector registers only when its VRSAVE
+  register marks them. The library marks all of them for the main thread and
+  for each MP thread, so code that does not keep VRSAVE (Rust's) works too.
+  `tests/vectors.c` checks it, on a Mac or in QEMU.
 
 ## Tests
 

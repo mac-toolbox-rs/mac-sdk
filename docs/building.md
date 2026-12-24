@@ -223,13 +223,15 @@ links both archives before `libmacrt.a`, and starts the program at
 - with `tools/macapp.py --console window`, a console window instead:
   `stdout` and `stderr` show in a window in Monaco 9 that opens on the
   first output or input, wraps at its width and scrolls up when full,
+  has a blinking cursor while the program reads, follows the escape
+  sequences that move the cursor and clear (`ESC [ H`, `ESC [ 2J`),
   and `stdin` reads the lines typed into it (Delete takes back a
   character; Command-D, Command-period or the close box is the end of
   input). Reading first flushes `stdout`, so a prompt with no newline
   shows. The window initializes the Toolbox when it opens, unless the
   program sets `_console_toolbox` to 0 first because it has done that
   itself. When the program ends, the window stays until a key is
-  pressed or it is clicked.
+  pressed or it is clicked. After a click in its close box it goes at once.
 - with the host agent (the system extension "Rust Host Agent", driver
   `.RDbg`, built by `agent/` of github.com/mac-toolbox-rs/toolchain,
   which ships it as `share/classic-mac/agent.bin`) installed and a
@@ -329,8 +331,9 @@ links both archives before `libmacrt.a`, and starts the program at
   shows an alert that says how much memory to give it in the Finder's
   Get Info window, and quits (`MEMC_NO_ALERT`: it shrinks the pool
   instead). `tools/meminfo.py` shows a program's SIZE and plan, and
-  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT` writes
-  it to `stderr` at exit). `__mac_temp_alloc` and `__mac_temp_free` give
+  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT`,
+  or the environment variable `MAC_MEMORY_REPORT`, writes it to `stderr`
+  at exit). `__mac_temp_alloc` and `__mac_temp_free` give
   a locked block of temporary memory outside the pool.
 - `time`, `gettimeofday` and `ftime` from `GetDateTime`, in UTC: the first call
   reads the time zone set in the Map control panel (`ReadLocation`)

@@ -287,6 +287,10 @@ static void check_at2(void) {
   check("fstatvfs of the console", fstatvfs(1, &v1) < 0 && errno == EINVAL && fstatvfs(25, &v1) < 0 &&
                                        errno == EBADF);
   close(fd);
+  check("fstatat", fstatat(dfd, "a.txt", &st, 0) == 0 && S_ISREG(st.st_mode) &&
+                       fstatat(dfd, "in", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
+                       fstatat(AT_FDCWD, "at2/a.txt", &st, 0) == 0 && fstatat(dfd, "none", &st, 0) < 0 &&
+                       errno == ENOENT);
   check("renameat", renameat(dfd, "a.txt", dfd, "in/b.txt") == 0 && stat("at2/in/b.txt", &st) == 0 &&
                         renameat(dfd, "in/b.txt", AT_FDCWD, "c.txt") == 0 && stat("c.txt", &st) == 0 &&
                         renameat(AT_FDCWD, "c.txt", dfd, "c.txt") == 0);
@@ -416,6 +420,38 @@ int main(int argc, char **argv) {
     check("readdir of the volumes", seen == 1);
     if (d)
       closedir(d);
+    {
+      /* "/" as the current folder: its items are the volumes. */
+      char was[1024], full[1100], buf2[1024];
+      check("stat /", stat("/", &st) == 0 && S_ISDIR(st.st_mode) && st.st_ino == 1);
+      check("getcwd before", getcwd(was, sizeof was) != NULL);
+      snprintf(full, sizeof full, "%s/dir/one.txt", was);
+      check("chdir /", chdir("/") == 0 && getcwd(buf2, sizeof buf2) && strcmp(buf2, "/") == 0);
+      check("relative in /", stat(full + 1, &st) == 0 && st.st_size == 2);
+      check("a volume in /", stat("Sim", &st) == 0 && S_ISDIR(st.st_mode));
+      check("not in /", stat("dir", &st) != 0 && errno == ENOENT);
+      check("open in /", (fd = open(full + 1, O_RDONLY)) >= 0 && close(fd) == 0);
+      check(". and .. in /", stat(".", &st) == 0 && st.st_ino == 1 && stat("..", &st) == 0 &&
+                                 st.st_ino == 1 && stat("../Sim/..", &st) == 0 && st.st_ino == 1);
+      d = opendir(".");
+      seen = 0;
+      while (d && (e = readdir(d)) != NULL)
+        seen += strcmp(e->d_name, "Sim") == 0 ? 1 : 8;
+      check("readdir of . in /", seen == 1);
+      if (d)
+        closedir(d);
+      check("realpath in /", realpath("Sim/..", buf2) && strcmp(buf2, "/") == 0 &&
+                                 realpath("Sim", buf2) && strcmp(buf2, "/Sim") == 0);
+      check("/ stays", mkdir("/", 0777) < 0 && errno == EEXIST && rmdir("/") < 0 && errno == EBUSY &&
+                           unlink("/") < 0 && rename("/", "x") < 0 && open("/", O_WRONLY) < 0);
+      check("chdir to a volume", chdir("Sim") == 0 && getcwd(buf2, sizeof buf2) && strcmp(buf2, "/Sim") == 0);
+      check(".. of a volume", stat("..", &st) == 0 && st.st_ino == 1 && chdir("..") == 0 &&
+                                  getcwd(buf2, sizeof buf2) && strcmp(buf2, "/") == 0);
+      check("chdir back", chdir(was) == 0 && getcwd(buf2, sizeof buf2) && strcmp(buf2, was) == 0 &&
+                              stat("dir/one.txt", &st) == 0);
+      check("..", chdir("dir") == 0 && stat("../dir/one.txt", &st) == 0 && chdir("..") == 0 &&
+                      getcwd(buf2, sizeof buf2) && strcmp(buf2, was) == 0);
+    }
     check("rmdir not empty", rmdir("dir") != 0 && errno == ENOTEMPTY);
     remove("dir/one.txt");
     remove("dir/two.txt");

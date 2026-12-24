@@ -1,6 +1,6 @@
 /* Folder descriptors and the calls that take a folder descriptor
- * (openat, unlinkat, fchmodat, mkdirat, renameat, readlinkat, symlinkat,
- * fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
+ * (openat, unlinkat, fstatat, fchmodat, mkdirat, renameat, readlinkat,
+ * symlinkat, fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
  * symlink. libc++'s std::filesystem uses them.
  *
  * open() of a folder gives a folder descriptor (O_RDONLY only). The
@@ -176,6 +176,17 @@ int fchmodat(int dirfd, const char *name, mode_t mode, int flags) {
   if (!path)
     return -1;
   return chmod(path, mode);
+}
+
+/* Describes the item name relative to the folder of dirfd (see stat). The
+   Mac has no symbolic links, so AT_SYMLINK_NOFOLLOW changes nothing. */
+int fstatat(int dirfd, const char *restrict name, struct stat *restrict st, int flags) {
+  char buf[PATH_MAX];
+  const char *path = at_path(dirfd, name, buf);
+  (void)flags;
+  if (!path)
+    return -1;
+  return stat(path, st);
 }
 
 /* Makes the folder name relative to the folder of dirfd (see mkdir). */

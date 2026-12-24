@@ -13,9 +13,6 @@
 #include "mp.h"
 
 #define ATTR_DIR 0x10
-/* "/", whose items are the volumes: the ID that the File Manager gives as
-   the parent of each volume's root (2). */
-#define ALL_VOLUMES 1
 #define VOLUME_ROOT 2
 
 /* The DIR fields: fd holds the volume reference number, count the folder's
@@ -34,7 +31,7 @@ DIR *opendir(const char *path) {
   Str255 name;
   struct mac_dir *m;
   DIR *d;
-  if (path[0] == '/' && path[strspn(path, "/")] == 0) {
+  if (__mac_is_root(path)) {
     pb.dirInfo.ioVRefNum = 0;
     pb.dirInfo.ioDrDirID = ALL_VOLUMES;
     pb.dirInfo.ioFlAttrib = ATTR_DIR;
@@ -268,7 +265,9 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
     return NULL;
   }
   path[--at] = 0;
-  for (;;) {
+  if (dir == ALL_VOLUMES)
+    path[--at] = '/';
+  while (dir != ALL_VOLUMES) {
     memset(&pb, 0, sizeof pb);
     pb.dirInfo.ioNamePtr = name;
     pb.dirInfo.ioVRefNum = vol;
@@ -313,5 +312,7 @@ char *getcwd(char *buf, size_t size) {
   short vref;
   long dir;
   __mac_cwd(&vref, &dir);
+  if (__mac_at_root)
+    dir = ALL_VOLUMES;
   return __mac_folder_path(vref, dir, buf, size);
 }

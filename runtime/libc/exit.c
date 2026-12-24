@@ -351,8 +351,9 @@ void _exit(int status) {
     __mac_pool_failed = 0;
     __mac_pool_oom_note();
   }
-  /* MEMC_REPORT: the pool's use, while the console is still open */
-  if (__mac_pool_flags() & 0x0010) {
+  /* MEMC_REPORT, or MAC_MEMORY_REPORT in the environment: the pool's use,
+     while the console is still open */
+  if ((__mac_pool_flags() & 0x0010) || getenv("MAC_MEMORY_REPORT")) {
     static int reported;
     if (!reported) {
       reported = 1;

@@ -6,16 +6,54 @@
 #include <stdint.h>
 #include <string.h>
 #include "macos.h"
+#include "mp.h"
 
-int __mac_path(const char *path, Str255 out) {
+/* The current folder is "/", the list of volumes. The File Manager has no
+   such folder, so its default folder stays where it was, and convert below
+   gives a full Mac path for every relative one. */
+volatile int __mac_at_root;
+
+/* How deep the current folder is: 1 for the root of a volume. */
+static int cwd_level(void) {
+  CInfoPBRec pb;
+  short vref;
+  long dir;
+  int level = 1;
+  if (!__mac_has_hfs())
+    return 1;                   /* the 64K ROM has no folders */
+  __mac_cwd(&vref, &dir);
+  for (;; level++) {
+    memset(&pb, 0, sizeof pb);
+    pb.dirInfo.ioVRefNum = vref;
+    pb.dirInfo.ioFDirIndex = -1;
+    pb.dirInfo.ioDrDirID = dir;
+    if (FMPB(PBGetCatInfoSync, &pb) != noErr)
+      return 256;               /* not known: ".." stays the File Manager's */
+    if (pb.dirInfo.ioDrDirID == 2 || pb.dirInfo.ioDrParID <= 1)
+      return level;
+    dir = pb.dirInfo.ioDrParID;
+  }
+}
+
+/* Does the work of __mac_path. Sets *root, and gives an empty name, when
+   the path is "/", which has no Mac path. */
+static int convert(const char *path, Str255 out, int *root) {
   const char *p = path;
   unsigned n = 0;
-  int slash = 0;
+  int slash = 0, colon = 0, full = path[0] == '/' || __mac_at_root;
+  int level = 0;                /* folders that out goes down, less those up */
+  int base = 0;                 /* cwd_level, less the folders gone up; 0: not read */
 
-  for (; *p; p++)
+  *root = 0;
+  for (; *p; p++) {
     if (*p == '/')
       slash = 1;
-  if (!slash) {
+    if (*p == ':')
+      colon = 1;
+  }
+  if (path[0] == '.' && path[1] == '.' && path[2] == 0)
+    slash = 1;
+  if (!slash && (!__mac_at_root || colon)) {
     /* A Mac path (or a plain name in the current folder). */
     for (p = path; *p; p++) {
       if (n == 255)
@@ -26,13 +64,10 @@ int __mac_path(const char *path, Str255 out) {
     return 0;
   }
   p = path;
-  if (*p == '/') {
-    /* Absolute: the first component is the volume name. */
-    while (*p == '/')
-      p++;
-  } else {
+  while (*p == '/')
+    p++;                        /* full: the first component is the volume name */
+  if (!full)
     out[++n] = ':';             /* relative to the current folder */
-  }
   while (*p) {
     const char *c = p;
     unsigned len = 0;
@@ -41,9 +76,21 @@ int __mac_path(const char *path, Str255 out) {
     if (len == 1 && c[0] == '.') {
       /* "." adds nothing */
     } else if (len == 2 && c[0] == '.' && c[1] == '.') {
-      if (n == 255)
-        goto toolong;
-      out[++n] = ':';           /* "::" is the parent folder */
+      if (!full && level == 0 && base == 0)
+        base = cwd_level();
+      if (full ? level <= 1 : level == 0 && base == 1) {
+        full = 1;               /* up from a volume: "/", which is its own parent */
+        n = 0;
+        level = 0;
+      } else {
+        if (n == 255)
+          goto toolong;
+        out[++n] = ':';         /* "::" is the parent folder */
+        if (full || level > 0)
+          level--;
+        else
+          base--;
+      }
     } else if (len) {
       unsigned i;
       if (n + len + 1 > 255)
@@ -51,6 +98,7 @@ int __mac_path(const char *path, Str255 out) {
       for (i = 0; i < len; i++)
         out[++n] = (unsigned char)(c[i] == ':' ? '/' : c[i]);
       out[++n] = ':';
+      level++;
     }
     p = c + len;
     while (*p == '/')
@@ -63,18 +111,35 @@ int __mac_path(const char *path, Str255 out) {
     for (i = 1; i < n; i++)
       if (out[i] == ':')
         colons++;
-    if (colons || path[0] != '/')
+    if (colons || !full)
       n--;
   }
   out[0] = (unsigned char)n;
+  *root = full && n == 0;
   return 0;
 toolong:
   errno = ENAMETOOLONG;
   return -1;
 }
 
+int __mac_path(const char *path, Str255 out) {
+  int root;
+  if (convert(path, out, &root) < 0)
+    return -1;
+  if (root) {                   /* nothing can be done to it */
+    errno = EBUSY;
+    return -1;
+  }
+  return 0;
+}
+
+int __mac_is_root(const char *path) {
+  Str255 name;
+  int root;
+  return convert(path, name, &root) == 0 && root;
+}
+
 #if defined(__powerpc__)
-#include "mp.h"
 
 /* The library's current folder in MP mode (mp.h). The two words are kept
    with a sequence number, so a task never reads one folder's volume with
@@ -104,8 +169,10 @@ void __mac_cwd(short *vref, long *dir) {
        (HSetVol, Standard File): read it again, and keep it for the tasks. */
     WDPBRec pb;
     memset(&pb, 0, sizeof pb);
-    if (PBHGetVolSync(&pb) == noErr && (pb.ioWDVRefNum != cwd_vref || pb.ioWDDirID != cwd_dir))
+    if (PBHGetVolSync(&pb) == noErr && (pb.ioWDVRefNum != cwd_vref || pb.ioWDDirID != cwd_dir)) {
       __mac_cwd_set(pb.ioWDVRefNum, pb.ioWDDirID);
+      __mac_at_root = 0;
+    }
   }
   do {
     q = __atomic_load_n(&cwd_seq, __ATOMIC_ACQUIRE);

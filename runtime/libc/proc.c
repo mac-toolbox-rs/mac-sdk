@@ -100,6 +100,10 @@ struct sh_table *__mac_sh_table(int make) {
 static struct sh_ptys *ptys;
 const struct __mac_fd_ops *__mac_pty_ops;
 
+OSErr __mac_gestalt_new(OSType selector, long value) {
+  return new_gestalt_value ? new_gestalt_value(selector, value) : __mac_unimpErr;
+}
+
 struct sh_ptys *__mac_sh_ptys(int make) {
   struct sh_ptys *t;
   long v;
@@ -160,10 +164,12 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
     /* A terminal set to give what there is: after VTIME tenths of a second. */
     if (p && !(p->t.c_lflag & ICANON) && !p->t.c_cc[VMIN] && TickCount() - start >= 6UL * p->t.c_cc[VTIME])
       return 0;
-    if (!c->want)
+    if (!c->want) {
       c->want = 1;
+      __mac_changed();
+    }
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return -1;
   }
 }
@@ -191,7 +197,7 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return done ? (long)done : -1;
   }
   return (long)done;
@@ -200,8 +206,10 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
 static short rcon_ready(void *obj) {
   struct sh_con *c = obj;
   /* On a terminal a poll asks for the line that a read would get. */
-  if (!c->want && !c->in->len && !c->eof && __mac_pty_of(c))
+  if (!c->want && !c->in->len && !c->eof && __mac_pty_of(c)) {
     c->want = 1;
+    __mac_changed();
+  }
   return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0) |
          (c->owner ? 0 : POLLHUP);
 }
@@ -285,7 +293,9 @@ int __mac_proc_attach(int *argc, char ***argv) {
   for (i = 0; i < me->envc; i++, s += strlen(s) + 1)
     *v++ = s;
   *v = NULL;
-  if (HSetVol(NULL, me->vref, me->dir) == noErr)
+  if (me->dir == ALL_VOLUMES)
+    __mac_at_root = 1;
+  else if (HSetVol(NULL, me->vref, me->dir) == noErr)
     __mac_cwd_set(me->vref, me->dir);
   __mac_sh_ptys(0);
   for (k = 0; k < me->nobjs; k++) {
@@ -298,6 +308,7 @@ int __mac_proc_attach(int *argc, char ***argv) {
   }
   __mac_need_quickdraw();       /* the library's waits then let the parent run */
   me->state = SH_ATTACHED;
+  __mac_changed();
   return 1;
 }
 
@@ -321,8 +332,10 @@ void __mac_sh_release(struct sh_obj *o) {
     return;
   if (o->kind == SH_FILE) {
     struct sh_file *f = o->p;
-    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0)
+    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+      __mac_lock_drop(f);
       FSClose(f->ref);
+    }
   } else if (o->kind == SH_PIPE_R || o->kind == SH_PIPE_W) {
     struct sh_pipe *p = o->p;
     __mac_ll_lock(&p->lk);
@@ -340,17 +353,19 @@ int __mac_proc_exit(int status) {
   int child = __mac_me != NULL;
   if (__mac_children_end)
     __mac_children_end();       /* the last output of the children */
-  if (__mac_sh_table(0)) {
+  if (__mac_sh_table(0) || __mac_locks_used || __mac_away) {
     unsigned long until = TickCount() + 120;
     closing = 1;
     while (__mac_mp && in_shared && TickCount() < until)
       MPYield();
     __mac_fd_close_all();
+    __mac_lock_exit();
   }
   if (__mac_me) {
     __mac_me->status = dying ? dying : (status & 0xFF) << 8;
     __mac_me->state = SH_EXITED;
     __mac_me = NULL;
+    __mac_changed();
   }
   return child;
 }
@@ -482,7 +497,118 @@ void __mac_proc_hook(void) {
     ProcessSerialNumber psn = {0, kCurrentProcess};
     __mac_me->shown = 1;
     SetFrontProcess(&psn);
+  } else if (__mac_me->shown == 1 && own_windows() && FrontWindow()) {
+    /* In front now: the window was made behind and is still inactive, and
+       with the linkers' SIZE flags (doesActivateOnFGSwitch) Mac OS leaves
+       that to the program. SelectWindow gives it its activate event. */
+    ProcessSerialNumber psn = {0, kCurrentProcess}, front;
+    Boolean same = false;
+    if (GetFrontProcess(&front) == noErr && SameProcess(&psn, &front, &same) == noErr && same) {
+      __mac_me->shown = 2;
+      if (!((WindowPeek)FrontWindow())->hilited)
+        SelectWindow(FrontWindow());
+    }
   }
+}
+
+/* ---- sleeping while another program works (proc.h) ---- */
+
+static struct sh_doze *dozes;
+static int my_bed = -1;
+static unsigned long seen, quiet, hurry;
+
+static struct sh_doze *doze_table(void) {
+  long v;
+  if (dozes)
+    return dozes;
+  if (__mac_gestalt(SH_DOZE_SELECTOR, &v) == noErr && v) {
+    if (((struct sh_doze *)v)->magic == SH_DOZE_MAGIC)
+      dozes = (struct sh_doze *)v;
+    return dozes;
+  }
+  if (!new_gestalt_value || !(dozes = (struct sh_doze *)NewPtrSysClear(sizeof *dozes)))
+    return NULL;
+  dozes->magic = SH_DOZE_MAGIC;
+  if (new_gestalt_value(SH_DOZE_SELECTOR, (long)dozes) != noErr) {
+    DisposePtr((Ptr)dozes);
+    dozes = NULL;
+  }
+  return dozes;
+}
+
+/* A place in the table; those of programs that have ended are free. */
+static int find_bed(struct sh_doze *t) {
+  int i;
+  for (i = 0; i < SH_SLEEPERS; i++) {
+    unsigned long was = t->w[i].pid;
+    if (was && was != __mac_pid && !__mac_sh_gone(0, was))
+      continue;
+    if (__atomic_compare_exchange_n(&t->w[i].pid, &was, __mac_pid, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      t->w[i].asleep = 0;
+      return i;
+    }
+  }
+  return -1;
+}
+
+void __mac_doze_not(void) {
+  hurry = TickCount() + 2;
+}
+
+long __mac_doze(void) {
+  static int tried;
+  struct sh_doze *t = doze_table();
+  unsigned long now = TickCount(), n;
+  long d;
+  if (!t || (!__mac_mp && __mac_threads_running()) || (__mac_mp && !__mac_mp_can_wake()))
+    return 1;
+  if (my_bed < 0 && !tried) {
+    tried = 1;
+    my_bed = find_bed(t);
+  }
+  if (my_bed < 0)
+    return 1;
+  n = __atomic_load_n(&t->seq, __ATOMIC_ACQUIRE);
+  if (n != seen) {
+    seen = n;
+    quiet = now;
+    return 0;
+  }
+  if ((long)(hurry - now) > 0)
+    return 1;
+  d = (long)(now - quiet);
+  d = d < 4 ? 1 : d < 20 ? 3 : d < 60 ? 6 : DOZE_MAX;
+  __atomic_store_n(&t->w[my_bed].asleep, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&t->seq, __ATOMIC_SEQ_CST) != n)
+    return 0;
+  return d;
+}
+
+void __mac_dozed(void) {
+  if (my_bed >= 0)
+    dozes->w[my_bed].asleep = 0;
+}
+
+void __mac_wake_sleepers(void) {
+  int i;
+  for (i = 0; dozes && i < SH_SLEEPERS; i++) {
+    ProcessSerialNumber psn = {0, dozes->w[i].pid};
+    if (psn.lowLongOfPSN && dozes->w[i].asleep && __atomic_exchange_n(&dozes->w[i].asleep, 0, __ATOMIC_ACQ_REL) &&
+        psn.lowLongOfPSN != __mac_pid)
+      WakeUpProcess(&psn);
+  }
+}
+
+void __mac_changed(void) {
+  int i;
+  if (!dozes && (!__mac_on_main() || !doze_table()))
+    return;
+  __atomic_fetch_add(&dozes->seq, 1, __ATOMIC_SEQ_CST);
+  for (i = 0; i < SH_SLEEPERS; i++)
+    if (dozes->w[i].asleep && i != my_bed)
+      break;
+  if (i < SH_SLEEPERS && !__mac_mp_wake_others())
+    __mac_wake_sleepers();
 }
 
 static void note_windows(void) {
@@ -503,7 +629,7 @@ int __mac_idle(void) {
     __mac_children();
   __mac_need_quickdraw();
   if (__mac_mp)
-    __mac_mp_blue_poll();
+    __mac_mp_serve_poll();
   if (__mac_console_idle) {
     int got = __mac_console_idle(__mac_con_want);
     if (got & CON_LINE)
@@ -512,11 +638,18 @@ int __mac_idle(void) {
     if (stop && __mac_children_stop)
       __mac_children_stop();
   } else {
-    if (WaitNextEvent(__mac_wait_events(), &ev, 1, NULL))
+    Boolean got = WaitNextEvent(__mac_wait_events(), &ev, __mac_doze(), NULL);
+    __mac_dozed();
+    if (got)
       __mac_wait_event(&ev);
   }
   inside = 0;
   return stop;
+}
+
+long mac_idle_ticks(void) {
+  long n = __mac_doze();
+  return n > 0 ? n : 0;
 }
 
 static volatile int cancel_io;
@@ -584,11 +717,14 @@ void __mac_proc_run_main(int argc, char **argv) {
   }
   for (;;) {
     EventRecord ev;
+    Boolean got;
     __mac_proc_signals();
     if (__mac_children)
       __mac_children();
-    __mac_mp_blue_poll();
-    if (WaitNextEvent(everyEvent, &ev, 2, NULL) && ev.what == 23 /* kHighLevelEvent */ &&
+    __mac_mp_serve_poll();
+    got = WaitNextEvent(everyEvent, &ev, __mac_doze(), NULL);
+    __mac_dozed();
+    if (got && ev.what == 23 /* kHighLevelEvent */ &&
         ev.message == 'aevt' && *(long *)&ev.where == 'quit') {
       dying = SIGTERM;
       _exit(128 + SIGTERM);

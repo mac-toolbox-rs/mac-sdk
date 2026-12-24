@@ -54,6 +54,13 @@ int __mac_errno(OSErr err);
  * "Disk:a", and a name without "/" is used as it is (a Mac path). Returns
  * 0, or -1 with errno set when the path is too long. */
 int __mac_path(const char *path, Str255 out);
+/* Whether path is "/", the list of volumes, which __mac_path refuses (EBUSY);
+   and whether the current folder is. */
+int __mac_is_root(const char *path);
+extern volatile int __mac_at_root;
+/* The directory ID that stands for "/": what the File Manager gives as the
+   parent of a volume's root. */
+#define ALL_VOLUMES 1
 
 /* The File Manager reference number of file descriptor fd, or 0 when fd
    is not an open file (the console, or a closed descriptor). */
@@ -185,6 +192,11 @@ void __mac_dir_set_fd(DIR *d, int fd);
 /* Lets the other threads and the other programs run for a moment: the
    way to wait for a pipe, a socket or a driver. */
 void __mac_wait(void);
+
+/* pthread_kill (threadsig.c). A wait asks __mac_thread_signal: it runs the
+   handlers of the signals for this thread and gives 1, with EINTR. */
+int __mac_thread_signal(void);
+void __mac_thread_ended(void *thread);
 
 /* Calls fn, a function of the MPW C calling convention (68k), with
    nargs 4-byte arguments, and keeps the registers that clang keeps.

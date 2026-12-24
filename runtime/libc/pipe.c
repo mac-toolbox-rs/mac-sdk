@@ -55,6 +55,8 @@ long __mac_ring_read(struct sh_pipe *p, void *buf, size_t n) {
   }
   __mac_ll_unlock(&p->lk);
   __mac_sh_leave();
+  if (got)
+    __mac_changed();
   return (long)got;
 }
 
@@ -73,6 +75,8 @@ long __mac_ring_write(struct sh_pipe *p, const void *buf, size_t n) {
   }
   __mac_ll_unlock(&p->lk);
   __mac_sh_leave();
+  if (put)
+    __mac_changed();
   return (long)put;
 }
 
@@ -85,11 +89,11 @@ void __mac_ring_pause(int *turns) {
     if (t < 8)
       MPYield();
     else
-      __mac_mp_nap(t < 40 ? 1 : 4);
+      __mac_mp_nap(t < 40 ? 1 : t < 200 ? 4 : 12);
   } else if (t >= 4 && (__mac_me || __mac_children) && __mac_on_main()) {
     __mac_idle();
   } else {
-    __mac_wait();
+    __mac_wait_woken();
   }
 }
 
@@ -108,7 +112,7 @@ static long pipe_read(void *obj, void *buf, size_t n, int nonblock) {
       return -1;
     }
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return -1;
   }
 }
@@ -140,7 +144,7 @@ static long pipe_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);
-    if (__mac_canceled())
+    if (__mac_canceled() || __mac_thread_signal())
       return put ? (long)put : -1;
   }
   return (long)put;
@@ -173,6 +177,7 @@ static int pipe_close(void *obj) {
     p->used = 0;                /* the ring's memory stays for the next pipe */
   __mac_ll_unlock(&p->lk);
   __mac_sh_leave();
+  __mac_changed();
   if (none && e->local)
     free(p);
   free(e);

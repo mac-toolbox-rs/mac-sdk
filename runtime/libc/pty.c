@@ -122,8 +122,10 @@ static void pump(struct master *m) {
         n = 0;
       }
     } while (v < 256 && v != '\n' && m->head < m->done);
-    if (v == MARK_EOF)
+    if (v == MARK_EOF) {
       c->eof = 1;
+      __mac_changed();
+    }
     c->want = 0;
   }
   if (m->head == m->len)

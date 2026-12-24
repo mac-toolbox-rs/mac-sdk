@@ -68,7 +68,15 @@ int chdir(const char *path) {
   CInfoPBRec pb;
   WDPBRec wd;
   Str255 name;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err;
+  if (__mac_is_root(path)) {
+    /* First what the program itself did to the default folder: found later,
+       it would count as a change after this one. */
+    __mac_cwd(&wd.ioVRefNum, &wd.ioWDDirID);
+    __mac_at_root = 1;
+    return 0;
+  }
+  err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
   if (!(pb.hFileInfo.ioFlAttrib & 0x10)) {
@@ -82,6 +90,7 @@ int chdir(const char *path) {
   if (err != noErr)
     return fail(err);
   __mac_cwd_set(wd.ioVRefNum, wd.ioWDDirID);
+  __mac_at_root = 0;
   return 0;
 }
 
@@ -112,6 +121,8 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     if (!getcwd(out, PATH_MAX))
       goto failed;
     n = strlen(out);
+    if (n == 1)
+      n = 0;                    /* "/" */
   }
   while (*p) {
     size_t len = 0;
@@ -122,12 +133,9 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     if (len == 0 || (len == 1 && p[0] == '.')) {
       /* nothing */
     } else if (len == 2 && p[0] == '.' && p[1] == '.') {
-      /* Up one level, but not above the volume. */
-      size_t at = n;
-      while (at > 0 && out[at - 1] != '/')
-        at--;
-      if (at > 1)
-        n = at - 1;
+      /* Up one level; "/" is its own parent. */
+      while (n > 0 && out[--n] != '/')
+        ;
     } else {
       if (n + 1 + len + 1 > PATH_MAX) {
         errno = ENAMETOOLONG;
@@ -239,17 +247,6 @@ long sysconf(int name) {
   }
 }
 
-/* Locks a file for this program: there is no other program that uses
-   the lock, so the lock always succeeds. */
-int flock(int fd, int op) {
-  (void)op;
-  if (!__mac_fd_console(fd) && !__mac_fd_ref(fd)) {
-    errno = EBADF;
-    return -1;
-  }
-  return 0;
-}
-
 /* Gives the poll events of one descriptor that are true now. Files and
    the console are always ready: a read of the console waits for a
    line. Pipes and sockets tell for themselves. */
@@ -338,6 +335,10 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (deadline && __mac_microseconds() >= deadline))
       break;
+    if (__mac_thread_signal()) {
+      ready = -1;
+      break;
+    }
     {
       unsigned long long d = deadline;
       if (!all_listed) {
@@ -378,6 +379,8 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (timeout > 0 && (long)(end - TickCount()) <= 0))
       return ready;
+    if (__mac_thread_signal())
+      return -1;
     __mac_wait();
   }
 }

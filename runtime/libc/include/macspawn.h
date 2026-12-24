@@ -52,6 +52,13 @@ void mac_spawn_copies(int on);
    and clears it when the tool has returned. */
 void mac_cancel_io(int on);
 
+/* For a program with an event loop of its own that shows what other programs
+   write (a terminal): the sleep, in ticks, for its next WaitNextEvent. It is
+   0 when something has moved in a pipe or a terminal since the last call,
+   then 1, and more and more (at most 12) while nothing does; the call after
+   next is awake as soon as something moves (PowerPC). */
+long mac_idle_ticks(void);
+
 #ifdef __cplusplus
 }
 #endif
