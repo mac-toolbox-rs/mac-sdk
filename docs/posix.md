@@ -55,6 +55,8 @@ library then puts these folders into `/`, beside the volumes:
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
 | `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 64 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | PowerPC only. See [Starting programs](#starting-programs). |
+| `fork`, `vfork` | PowerPC only, and limited. See [fork](#fork). |
+| `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors, and no other limit. No limit can be changed (`EPERM`). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
@@ -82,7 +84,7 @@ library then puts these folders into `/`, beside the volumes:
 
 | Functions | Error |
 | --- | --- |
-| `fork` | `ENOSYS` |
+| `fork`, `vfork`, on 68k | `ENOSYS` |
 | `execve` and the other `exec` functions, on 68k | `ENOSYS` |
 | `waitpid`, on 68k | `ECHILD` |
 | `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
@@ -233,11 +235,31 @@ not enough of it for the program's partition (`--size`).
 - Mac OS closes the files that a program opened when it ends. So a child
   that runs on after its parent (`mac_spawn_forget`) must open its own.
 - `execve` starts the program, waits for it and exits with its status.
-- `fork` is not possible: there is one address space.
+- `fork` is limited: see below.
 
 `tests/spawn.c` checks this. The simulators do not start programs: run it
 in Mac OS.
 
+
+### fork
+
+A child cannot have a copy of the memory at the same addresses, because all
+programs share one address space. `fork` (and `vfork`, the same) covers the
+usual use: `fork`, then `dup2`, `close`, `chdir`, `signal` or `setenv`, then an
+`exec` function or `_exit`.
+
+- The child is the calling thread itself, and the parent waits until the
+  child calls `exec`, `_exit` or `exit`. Then `fork` returns in the parent.
+- The parent gets back its registers and its whole stack, its descriptors,
+  its current folder, its signal handlers and its environment.
+- What the child changes in other variables and in the heap stays changed.
+- A child that does not call `exec` cannot run beside its parent. A write to a
+  pipe that only the parent reads fails with `EDEADLK` when the pipe is full
+  (64 KB).
+- In a program with other threads it fails with `EAGAIN`.
+- `exit` in a child flushes the files and runs no `atexit` function.
+
+New code should call `posix_spawn`, which has none of these limits.
 ## Terminals
 
 On PowerPC (System 7.5 or later) `openpty` (`<pty.h>`) makes a terminal

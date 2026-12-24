@@ -110,7 +110,6 @@ posix_spawn|int|pid_t *,const char *,const posix_spawn_file_actions_t *,const po
 posix_spawnp|int|pid_t *,const char *,const posix_spawn_file_actions_t *,const posix_spawnattr_t *,char *const *,char *const *
 waitpid|pid_t|pid_t,int *,int|wait
 kill|int|pid_t,int
-execve|int|const char *,char *const *,char *const *|wait
 mac_spawn_kind|int|pid_t,int|wait
 mac_spawn_forget|int|pid_t,int
 mac_open|int|const char *,char *const *

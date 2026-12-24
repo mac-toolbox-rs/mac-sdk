@@ -137,8 +137,11 @@ void __mac_pty_drop(struct sh_pty *p) {
     p->con = NULL;
 }
 
+pid_t __mac_fork_pid;
+pid_t (*__mac_fork_wait)(pid_t pid, int *status);
+
 pid_t getpid(void) {
-  return (pid_t)__mac_pid;
+  return __mac_fork_pid ? __mac_fork_pid : (pid_t)__mac_pid;
 }
 
 /* ---- the console of a child ---- */

@@ -806,14 +806,13 @@ int pause(void) {
     nanosleep(&ts, NULL);
 }
 
-/* A program cannot make a copy of itself: fails with ENOSYS. posix_spawn
-   starts another program (spawn.c, PowerPC). */
+#if !defined(__powerpc__)       /* PowerPC: fork.c, spawn.c */
+/* A program cannot make a copy of itself: fails with ENOSYS. */
 pid_t fork(void) {
   errno = ENOSYS;
   return -1;
 }
 
-#if !defined(__powerpc__)       /* PowerPC: spawn.c */
 /* A program cannot run another in its place: fails with ENOSYS. */
 int execve(const char *path, char *const argv[], char *const envp[]) {
   (void)path;

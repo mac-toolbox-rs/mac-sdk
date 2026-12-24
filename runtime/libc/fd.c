@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/file.h>
@@ -1425,6 +1426,50 @@ int __mac_fd_only_here(const struct __mac_file_id *f) {
     put(o);
   }
   return here && !shared;
+}
+
+
+/* fork.c: a copy of the table, whose descriptors hold their files too; NULL
+   without memory. */
+void *__mac_fds_save(void) {
+  int fd;
+  void *copy = malloc(sizeof fds);
+  if (!copy)
+    return NULL;
+  TLOCK();
+  memcpy(copy, fds, sizeof fds);
+  for (fd = 0; fd < NFD; fd++)
+    if (fds[fd].o)
+      fds[fd].o->nfds++;
+  TUNLOCK();
+  return copy;
+}
+
+/* Closes the descriptors and takes those of the copy, which is freed. */
+void __mac_fds_restore(void *copy) {
+  int fd;
+  for (fd = 0; fd < NFD; fd++) {
+    struct ofd *o;
+    int what = 0;
+    TLOCK();
+    o = fds[fd].o;
+    if (o)
+      what = drop(o);
+    memcpy(&fds[fd], (char *)copy + (size_t)fd * sizeof fds[0], sizeof fds[0]);
+    TUNLOCK();
+    if (o)
+      after_drop(o, what);
+  }
+  free(copy);
+}
+
+int __mac_fd_count(const struct __mac_fd_ops *ops, int (*is)(void *obj, void *arg), void *arg) {
+  int i, n = 0;
+  TLOCK();
+  for (i = 0; i < NFD; i++)
+    n += ofds[i].used && ofds[i].ops == ops && is(ofds[i].obj, arg);
+  TUNLOCK();
+  return n;
 }
 
 void __mac_fd_close_all(void) {

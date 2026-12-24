@@ -20,6 +20,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "macos.h"
+#include "macspawn.h"
 #include "mp.h"
 
 #if defined(__powerpc__)
@@ -215,6 +216,28 @@ int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, stru
   if (*result && strcmp(pw->pw_name, name) != 0)
     *result = NULL;
   return e;
+}
+
+/* macspawn.h */
+void mac_unix_root_again(void) {
+#if defined(__powerpc__)
+  __mac_root_again();
+#endif
+}
+
+const char *mac_unix_root(void) {
+  static char path[256];
+  const struct __mac_root *r = __mac_root();
+  if (!r)
+    return NULL;
+  {
+    unsigned i;
+    path[0] = '/';
+    for (i = 1; i < r->path[0]; i++)    /* not the last ":" */
+      path[i] = r->path[i] == ':' ? '/' : r->path[i] == '/' ? ':' : (char)r->path[i];
+    path[i] = 0;                        /* i <= 255 */
+  }
+  return path;
 }
 
 static struct passwd the_pw;

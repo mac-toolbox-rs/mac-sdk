@@ -163,7 +163,10 @@ static void check_posix(void) {
     check("sigaction", sigaction(SIGPIPE, &sa, &old) == 0 && old.sa_handler == SIG_DFL &&
                            sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_IGN);
     check("pipe", pipe(fds) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
-    check("fork fails", fork() < 0 && errno == ENOSYS && getgroups(0, NULL) == 0);
+    check("no groups", getgroups(0, NULL) == 0);
+#ifndef __powerpc__             /* tests/fork.c */
+    check("fork fails", fork() < 0 && errno == ENOSYS);
+#endif
     check("getppid, getpgrp, getpgid", getppid() == 1 && getpgrp() == getpid() && getpgid(0) == getpid());
     check("lchown", lchown("no such file", 0, 0) < 0 && errno == ENOENT);
     check("waitpid fails", waitpid(1, NULL, 0) < 0 && errno == ECHILD);

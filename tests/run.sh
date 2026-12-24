@@ -161,6 +161,10 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
       done
       CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \
         -o "$APPS/pty.bin" -- -Wall -Werror tests/pty.c >/dev/null
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \
+        -o "$APPS/forkmac.bin" -- -Wall -Werror tests/fork.c >/dev/null
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+        -o "$APPS/fork.bin" -- -Wall -Werror -DSIMULATED tests/fork.c >/dev/null
       CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
         -o "$APPS/vectors.bin" -- -Wall -Werror tests/vectors.c >/dev/null
       for o in ROOT NO_ROOT USER; do
@@ -211,6 +215,9 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     # The part of it that starts no programs.
     python3 tools/simppc.py --files "$APPS/pty.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
     grep -q "^all ok" "$APPS/sim.txt" || { echo "pty on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
+    # All of it but exec.
+    python3 tools/simppc.py --files "$APPS/fork.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^all ok" "$APPS/sim.txt" || { echo "fork on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
     for o in ROOT NO_ROOT USER; do
       python3 tools/simppc.py --files "$APPS/root-$o.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
       grep -q "^all ok" "$APPS/sim.txt" || { echo "the Unix root ($o):"; cat "$APPS/sim.txt"; exit 1; }

@@ -254,4 +254,15 @@ void __mac_cwd(short *vref, long *dir) {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   } while ((q & 1) || __atomic_load_n(&cwd_seq, __ATOMIC_RELAXED) != q);
 }
+
+/* The current folder itself, also outside MP mode; on the main thread. */
+void __mac_folder_now(short *vref, long *dir) {
+  WDPBRec pb;
+  __mac_cwd(vref, dir);
+  memset(&pb, 0, sizeof pb);
+  if (!__mac_mp && PBHGetVolSync(&pb) == noErr) {
+    *vref = pb.ioWDVRefNum;
+    *dir = pb.ioWDDirID;
+  }
+}
 #endif

@@ -315,6 +315,8 @@ static void __attribute__((__noreturn__)) park_task(void) {
 
 void exit(int status) {
 #if defined(__powerpc__)
+  if (__mac_fork_exit)
+    __mac_fork_exit(status, 1);
   if (__mac_mp_on_task()) {
     __mac_blue_call(exit_thunk, &status); /* comes back only if another exit runs */
     park_task();
@@ -329,8 +331,14 @@ void exit(int status) {
   exit_on_main(status);
 }
 
+#if defined(__powerpc__)
+void (*__mac_fork_exit)(int status, int flush);
+#endif
+
 void _exit(int status) {
 #if defined(__powerpc__)
+  if (__mac_fork_exit)
+    __mac_fork_exit(status, 0);
   if (__mac_mp_on_task()) {
     __mac_blue_call(_exit_thunk, &status); /* does not come back */
     park_task();
