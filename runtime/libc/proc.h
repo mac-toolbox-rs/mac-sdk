@@ -161,6 +161,15 @@ void __mac_proc_run_main(int argc, char **argv);
    the other programs and the MP tasks have the processor. Gives 1 when the
    user interrupted (Command-period in the console window). */
 int __mac_idle(void);
+/* The events that the main thread's waits take: Apple events (highLevelEventMask) in a program without an
+   event loop of its own (a tool: it is in the background only, or another
+   program started it and it has no windows), else 0. The Finder shuts the
+   Mac down only when every program has answered its quit event by ending. */
+short __mac_wait_events(void);
+/* Acts on an event that a wait took. */
+void __mac_wait_event(EventRecord *ev);
+/* The user, or the Finder at shutdown, quits the program: as SIGTERM. */
+void __mac_quit_asked(void);
 /* What the library does inside the program's own event calls (mp.c). */
 void __mac_proc_hook(void);
 /* What a parent does at its waits (spawn.c): shows the children's output

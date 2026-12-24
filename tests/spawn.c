@@ -23,6 +23,8 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <AppleEvents.h>
+#include <Processes.h>
 #include <unistd.h>
 #include <macspawn.h>
 
@@ -98,6 +100,16 @@ static int child(int argc, char **argv) {
 
 static const char *self;
 static int failed;
+
+/* As the Finder does at shutdown. */
+static int ask_to_quit(pid_t pid) {
+  ProcessSerialNumber psn = {0, (unsigned long)pid};
+  AEDesc to;
+  AppleEvent ev, reply;
+  AECreateDesc(typeProcessSerialNumber, &psn, sizeof psn, &to);
+  AECreateAppleEvent(kCoreEventClass, kAEQuitApplication, &to, kAutoGenerateReturnID, kAnyTransactionID, &ev);
+  return AESend(&ev, &reply, kAENoReply, kAENormalPriority, 0, NULL, NULL);
+}
 
 static void check(const char *what, int ok) {
   int e = errno;
@@ -281,6 +293,11 @@ static void parent(void) {
   kill(a, SIGINT);
   s = status_of(a);
   check("SIGINT to a sleeping program", WIFSIGNALED(s) && WTERMSIG(s) == SIGINT);
+  a = start(-1, -1, -1, "sleep", NULL);
+  mac_spawn_kind(a, 10000);
+  check("a request to quit", ask_to_quit(a) == 0);
+  s = status_of(a);
+  check("ends a sleeping program", WIFSIGNALED(s) && WTERMSIG(s) == SIGTERM);
   s = status_of(start(-1, -1, -1, "abort", NULL));
   check("abort", s > 0);
 

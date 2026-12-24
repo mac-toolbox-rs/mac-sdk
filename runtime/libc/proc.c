@@ -28,6 +28,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <AppleEvents.h>
 #include <Events.h>
 #include <Files.h>
 #include <Gestalt.h>
@@ -407,6 +408,44 @@ static long first_windows;
    the children's output, and a program that a shell started comes to the
    front when it shows its first window, as one does that the Finder
    started. */
+short __mac_wait_events(void) {
+  static int tool = -1;
+  if (tool < 0) {
+    ProcessSerialNumber psn = {0, kCurrentProcess};
+    ProcessInfoRec info;
+    memset(&info, 0, sizeof info);
+    info.processInfoLength = sizeof info;
+    tool = GetProcessInformation(&psn, &info) == noErr && (info.processMode & modeOnlyBackground);
+  }
+  if (!tool && !(__mac_me && WINDOW_LIST == first_windows))
+    return 0;
+  __mac_need_quickdraw();
+  return highLevelEventMask;
+}
+
+void __mac_quit_asked(void) {
+  void (*was)(int) = signal(SIGTERM, SIG_DFL);
+  if (was != SIG_DFL && was != SIG_IGN && was != SIG_ERR) {
+    signal(SIGTERM, was);
+    raise(SIGTERM);
+    return;
+  }
+  dying = SIGTERM;
+  _exit(128 + SIGTERM);
+}
+
+void __mac_wait_event(EventRecord *ev) {
+  AEEventHandlerUPP own;
+  long refcon;
+  if (ev->what != kHighLevelEvent)
+    return;
+  if (ev->message == kCoreEventClass && *(long *)&ev->where == kAEQuitApplication &&
+      AEGetEventHandler(kCoreEventClass, kAEQuitApplication, &own, &refcon, false) != noErr)
+    __mac_quit_asked();
+  else
+    AEProcessAppleEvent(ev);    /* one that the program has no handler for gets that answer */
+}
+
 void __mac_proc_hook(void) {
   if (__mac_children)
     __mac_children();
@@ -448,7 +487,8 @@ int __mac_idle(void) {
     if (stop && __mac_children_stop)
       __mac_children_stop();
   } else {
-    WaitNextEvent(0, &ev, 1, NULL);
+    if (WaitNextEvent(__mac_wait_events(), &ev, 1, NULL))
+      __mac_wait_event(&ev);
   }
   inside = 0;
   return stop;

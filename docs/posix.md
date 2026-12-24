@@ -153,6 +153,9 @@ change to be started so. Its parent gives it:
   A pipe is in memory that the programs share. The console is the
   parent's: what the child writes shows there, and it reads the lines
   typed there. Sockets, folders and memory files are not given;
+- a request to quit (the Finder sends it to each program when the Mac
+  shuts down) ends a tool, and a program in the console window, as
+  `SIGTERM` does, at its next wait in the library.
 - signals: `kill` of a child, and Command-period in the parent's console
   window (`SIGINT`), which the programs that the child started get too.
   A program acts on one when it calls the library.

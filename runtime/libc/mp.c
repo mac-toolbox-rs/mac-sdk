@@ -1448,20 +1448,24 @@ void __mac_mp_blue_poll(void) {
   }
   if (now != last) {
     long *a5 = *(long **)0x904;
+    int saved = errno;
+    short take = on_main && !hook_off ? __mac_wait_events() : 0;
     last = now;
     if (on_main && !hook_off)
       __mac_proc_hook();        /* signals, and the children's output (proc.c) */
     if (a5 && *a5) {
       EventRecord ev;
-      int saved = errno;
+      Boolean got = false;
       in_poll = 1;
-      if (__mac_me || __mac_children)
-        WaitNextEvent(0, &ev, 1, NULL); /* EventAvail gives a child no time */
+      if (take || __mac_me || __mac_children)
+        got = WaitNextEvent(take, &ev, __mac_me || __mac_children, NULL); /* EventAvail gives a child no time */
       else
         EventAvail(0, &ev);
       in_poll = 0;
-      errno = saved;
+      if (got)
+        __mac_wait_event(&ev);
     }
+    errno = saved;
   }
   __mac_blue_yield(); /* the proxies, and the main thread from a proxy */
   MPYield();
