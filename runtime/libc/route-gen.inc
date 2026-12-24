@@ -607,6 +607,38 @@ int fchmodat(int a0, const char * a1, mode_t a2, int a3) {
   return __mac_blue_fchmodat(a0, a1, a2, a3);
 }
 
+int __mac_blue_mkdirat(int, const char *, mode_t);
+struct mkdirat_x { int a0; const char * a1; mode_t a2; int r; };
+static void mkdirat_t(void *p) { struct mkdirat_x *x = p; x->r = __mac_blue_mkdirat(x->a0, x->a1, x->a2); }
+int mkdirat(int a0, const char * a1, mode_t a2) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct mkdirat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(mkdirat_t, &x); return x.r; }
+  return __mac_blue_mkdirat(a0, a1, a2);
+}
+
+int __mac_blue_renameat(int, const char *, int, const char *);
+struct renameat_x { int a0; const char * a1; int a2; const char * a3; int r; };
+static void renameat_t(void *p) { struct renameat_x *x = p; x->r = __mac_blue_renameat(x->a0, x->a1, x->a2, x->a3); }
+int renameat(int a0, const char * a1, int a2, const char * a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct renameat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(renameat_t, &x); return x.r; }
+  return __mac_blue_renameat(a0, a1, a2, a3);
+}
+
+ssize_t __mac_blue_readlinkat(int, const char *, char *, size_t);
+struct readlinkat_x { int a0; const char * a1; char * a2; size_t a3; ssize_t r; };
+static void readlinkat_t(void *p) { struct readlinkat_x *x = p; x->r = __mac_blue_readlinkat(x->a0, x->a1, x->a2, x->a3); }
+ssize_t readlinkat(int a0, const char * a1, char * a2, size_t a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct readlinkat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(readlinkat_t, &x); return x.r; }
+  return __mac_blue_readlinkat(a0, a1, a2, a3);
+}
+
+int __mac_blue_fchdir(int);
+struct fchdir_x { int a0; int r; };
+static void fchdir_t(void *p) { struct fchdir_x *x = p; x->r = __mac_blue_fchdir(x->a0); }
+int fchdir(int a0) {
+  if (__mac_mp_on_task()) { struct fchdir_x x; x.a0 = a0; __mac_blue_call(fchdir_t, &x); return x.r; }
+  return __mac_blue_fchdir(a0);
+}
+
 DIR * __mac_blue_fdopendir(int);
 struct fdopendir_x { int a0; DIR * r; };
 static void fdopendir_t(void *p) { struct fdopendir_x *x = p; x->r = __mac_blue_fdopendir(x->a0); }
@@ -637,4 +669,12 @@ static void statvfs_t(void *p) { struct statvfs_x *x = p; x->r = __mac_blue_stat
 int statvfs(const char * a0, struct statvfs * a1) {
   if (__mac_mp_on_task() && !__mac_mp_fm) { struct statvfs_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(statvfs_t, &x); return x.r; }
   return __mac_blue_statvfs(a0, a1);
+}
+
+int __mac_blue_fstatvfs(int, struct statvfs *);
+struct fstatvfs_x { int a0; struct statvfs * a1; int r; };
+static void fstatvfs_t(void *p) { struct fstatvfs_x *x = p; x->r = __mac_blue_fstatvfs(x->a0, x->a1); }
+int fstatvfs(int a0, struct statvfs * a1) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct fstatvfs_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(fstatvfs_t, &x); return x.r; }
+  return __mac_blue_fstatvfs(a0, a1);
 }

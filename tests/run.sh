@@ -214,7 +214,7 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     # the letter case of a name (--rename-dup). Then once for each change of
     # a name that the test makes, with an I/O error in that one: no file may
     # be lost.
-    for sim in "sim68k.py --os --exit-anywhere" simppc.py; do
+    for sim in "sim68k.py --os --exit-anywhere --steps 20000000" simppc.py; do
       case $sim in sim68k*) app=rename-68k ;; *) app=rename-ppc ;; esac
       for opt in "" --rename-dup; do
         python3 tools/$sim --files $opt "$APPS/$app.bin" >"$APPS/sim.txt" ||

@@ -106,6 +106,21 @@ EOF
 #define __STDIO_LOCKING 1
 #endif
 EOT
+    # picolibc's stdio.h has no renameat, which the Mac layer has (at.c).
+    cat >>"$out/include/stdio.h" <<'EOT'
+
+/* clang-retro: from the Mac layer (at.c). */
+#if __POSIX_VISIBLE >= 200809 && !defined(MAC_RENAMEAT_DECLARED)
+#define MAC_RENAMEAT_DECLARED
+#ifdef __cplusplus
+extern "C" {
+#endif
+int renameat(int, const char *, int, const char *);
+#ifdef __cplusplus
+}
+#endif
+#endif
+EOT
   fi
 
   # The Mac layer, one archive member per file. Each function and each

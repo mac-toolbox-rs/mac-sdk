@@ -1,6 +1,7 @@
 /* Folder descriptors and the calls that take a folder descriptor
- * (openat, unlinkat, fchmodat, fdopendir), and truncate, utimes,
- * statvfs, link and symlink. libc++'s std::filesystem uses them.
+ * (openat, unlinkat, fchmodat, mkdirat, renameat, readlinkat, symlinkat,
+ * fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
+ * symlink. libc++'s std::filesystem uses them.
  *
  * open() of a folder gives a folder descriptor (O_RDONLY only). The
  * descriptor keeps the full POSIX path of the folder, which
@@ -16,6 +17,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -176,6 +178,50 @@ int fchmodat(int dirfd, const char *name, mode_t mode, int flags) {
   return chmod(path, mode);
 }
 
+/* Makes the folder name relative to the folder of dirfd (see mkdir). */
+int mkdirat(int dirfd, const char *name, mode_t mode) {
+  char buf[PATH_MAX];
+  const char *path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  return mkdir(path, mode);
+}
+
+/* Renames or moves an item, each path relative to the folder of its own
+   descriptor (see rename). */
+int renameat(int fromfd, const char *from, int tofd, const char *to) {
+  char fbuf[PATH_MAX], tbuf[PATH_MAX];
+  const char *f = at_path(fromfd, from, fbuf), *t;
+  if (!f)
+    return -1;
+  t = at_path(tofd, to, tbuf);
+  if (!t)
+    return -1;
+  return rename(f, t);
+}
+
+/* The Mac has no symbolic links: fails with EINVAL for an item that
+   exists (see readlink). */
+ssize_t readlinkat(int dirfd, const char *restrict name, char *restrict out, size_t size) {
+  char buf[PATH_MAX];
+  const char *path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  return readlink(path, out, size);
+}
+
+/* Makes the folder of descriptor fd the current folder (see chdir). */
+int fchdir(int fd) {
+  void *h;
+  const char *dir = folder_get(fd, &h);
+  int r;
+  if (!dir)
+    return -1;
+  r = chdir(dir);
+  __mac_fd_put(h);
+  return r;
+}
+
 /* Starts a listing of the folder of descriptor fd. closedir closes fd. */
 DIR *fdopendir(int fd) {
   void *h;
@@ -224,16 +270,14 @@ int utimes(const char *path, const struct timeval tv[2]) {
   return utime(path, &t);
 }
 
-/* Gives the size and the free space of the volume of path. The block
-   size is the volume's allocation block size. */
-int statvfs(const char *restrict path, struct statvfs *restrict st) {
-  CInfoPBRec pb;
+/* Gives the size and the free space of volume vref, or the error err when
+   that is not noErr. The block size is the volume's allocation block
+   size. */
+static int vol_stat(OSErr err, short vref, struct statvfs *st) {
   HParamBlockRec vp;
-  Str255 name;
-  OSErr err = __mac_cat_info(path, &pb, name);
   if (err == noErr) {
     memset(&vp, 0, sizeof vp);
-    vp.volumeParam.ioVRefNum = pb.hFileInfo.ioVRefNum;
+    vp.volumeParam.ioVRefNum = vref;
     err = FMPB(PBHGetVInfoSync, &vp);
   }
   if (err != noErr) {
@@ -253,6 +297,39 @@ int statvfs(const char *restrict path, struct statvfs *restrict st) {
   return 0;
 }
 
+/* Gives the size and the free space of the volume of path. */
+int statvfs(const char *restrict path, struct statvfs *restrict st) {
+  CInfoPBRec pb;
+  Str255 name;
+  OSErr err = __mac_cat_info(path, &pb, name);
+  return vol_stat(err, pb.hFileInfo.ioVRefNum, st);
+}
+
+/* Gives the size and the free space of the volume of an open file or
+   folder. A pipe, a socket or the console is on no volume: EINVAL. */
+int fstatvfs(int fd, struct statvfs *st) {
+  FCBPBRec fcb;
+  Str255 name;
+  OSErr err;
+  short ref = __mac_fd_ref(fd);
+  void *h;
+  const char *dir;
+  int r;
+  if (ref) {
+    err = __mac_fcb_info(ref, &fcb, name);
+    return vol_stat(err, fcb.ioFCBVRefNum, st);
+  }
+  dir = folder_get(fd, &h);
+  if (!dir) {
+    if (errno == ENOTDIR)
+      errno = EINVAL;
+    return -1;
+  }
+  r = statvfs(dir, st);
+  __mac_fd_put(h);
+  return r;
+}
+
 /* The Mac has no hard links. */
 int link(const char *from, const char *to) {
   (void)from, (void)to;
@@ -266,4 +343,10 @@ int symlink(const char *from, const char *to) {
   (void)from, (void)to;
   errno = ENOTSUP;
   return -1;
+}
+
+/* Fails with ENOTSUP, as symlink. */
+int symlinkat(const char *from, int dirfd, const char *to) {
+  (void)dirfd;
+  return symlink(from, to);
 }

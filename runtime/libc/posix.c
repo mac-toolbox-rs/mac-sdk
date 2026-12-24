@@ -224,7 +224,7 @@ long sysconf(int name) {
    the lock, so the lock always succeeds. */
 int flock(int fd, int op) {
   (void)op;
-  if (fd >= 3 && !__mac_fd_ref(fd)) {
+  if (!__mac_fd_console(fd) && !__mac_fd_ref(fd)) {
     errno = EBADF;
     return -1;
   }
@@ -238,7 +238,7 @@ static short ready_events(int fd, short events) {
   const struct __mac_fd_ops *ops;
   void *obj, *h;
   short r;
-  if (fd < 3)
+  if (__mac_fd_console(fd))
     return events & (POLLIN | POLLOUT);
   if (!(h = __mac_fd_hold(fd, &ops, &obj)))
     return POLLNVAL;
@@ -403,6 +403,10 @@ int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *tv) {
 int ioctl(int fd, unsigned long op, void *param) {
   short ref = __mac_fd_ref(fd);
   const struct __mac_fd_ops *ops = __mac_fd_ops(fd);
+  if (__mac_fd_console(fd)) {
+    errno = ENOTTY;
+    return -1;
+  }
   if (ops) {
     void *obj = __mac_fd_obj(fd, ops, NULL);
     if (op == FIONREAD) {
@@ -420,11 +424,11 @@ int ioctl(int fd, unsigned long op, void *param) {
     errno = ENOTTY;
     return -1;
   }
-  if (fd >= 3 && !ref) {
+  if (!ref) {
     errno = EBADF;
     return -1;
   }
-  if (op == FIONREAD && ref) {
+  if (op == FIONREAD) {
     long eof, pos = __mac_fd_tell(fd);
     OSErr err = GetEOF(ref, &eof);
     if (err != noErr)
@@ -494,6 +498,49 @@ int tcflush(int fd, int queue) {
   return -1;
 }
 
+/* There are no terminals: fails with ENOTTY. */
+int tcsendbreak(int fd, int duration) {
+  (void)fd;
+  (void)duration;
+  errno = ENOTTY;
+  return -1;
+}
+
+/* There are no terminals, so none has a process group or a session: these
+   fail with ENOTTY. */
+pid_t tcgetpgrp(int fd) {
+  (void)fd;
+  errno = ENOTTY;
+  return -1;
+}
+
+int tcsetpgrp(int fd, pid_t group) {
+  (void)fd;
+  (void)group;
+  errno = ENOTTY;
+  return -1;
+}
+
+pid_t tcgetsid(int fd) {
+  (void)fd;
+  errno = ENOTTY;
+  return -1;
+}
+
+/* Gives an error number: ENODEV for the console, which has no path, and
+   ENOTTY for the other descriptors. */
+int ttyname_r(int fd, char *buf, size_t size) {
+  (void)buf;
+  (void)size;
+  return isatty(fd) ? ENODEV : ENOTTY;
+}
+
+/* No terminal has a name: gives NULL with errno set, as ttyname_r. */
+char *ttyname(int fd) {
+  errno = ttyname_r(fd, NULL, 0);
+  return NULL;
+}
+
 /* Gives the input speed in t. */
 speed_t cfgetispeed(const struct termios *t) { return t->c_ispeed; }
 
@@ -548,7 +595,7 @@ int fchmod(int fd, mode_t mode) {
   OSErr err;
   short ref = __mac_fd_ref(fd);
   if (!ref) {
-    if (fd >= 0 && fd < 3)
+    if (__mac_fd_console(fd))
       return 0;
     errno = EBADF;
     return -1;
@@ -562,6 +609,22 @@ int fchmod(int fd, mode_t mode) {
   hp.fileParam.ioDirID = fcb.ioFCBParID;
   err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
   return err == noErr ? 0 : fail(err);
+}
+
+/* Keeps the mask for the next umask, and gives the last one. Files on the
+   Mac have no permission bits, so it changes nothing else. */
+mode_t umask(mode_t mask) {
+  static mode_t cur = 022;
+  mode_t was = cur;
+  cur = mask & 0777;
+  return was;
+}
+
+/* A path always starts at the list of volumes: fails with ENOSYS. */
+int chroot(const char *path) {
+  (void)path;
+  errno = ENOSYS;
+  return -1;
 }
 
 /* The one user is in no other group. */

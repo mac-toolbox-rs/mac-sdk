@@ -95,7 +95,12 @@ mprotect|int|void *,size_t,int
 openat|int|VARARGS|wait
 unlinkat|int|int,const char *,int|fm
 fchmodat|int|int,const char *,mode_t,int|fm
+mkdirat|int|int,const char *,mode_t|fm
+renameat|int|int,const char *,int,const char *|fm
+readlinkat|ssize_t|int,const char *,char *,size_t|fm
+fchdir|int|int
 fdopendir|DIR *|int|fm
 truncate|int|const char *,off_t|wait,fm
 utimes|int|const char *,const struct timeval *|fm
 statvfs|int|const char *,struct statvfs *|fm
+fstatvfs|int|int,struct statvfs *|fd

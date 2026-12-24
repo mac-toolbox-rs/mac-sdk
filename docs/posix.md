@@ -9,13 +9,13 @@ have the function. A program can find the failure and continue.
 
 | Functions | Behavior |
 | --- | --- |
-| `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
+| `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
 | `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
-| `openat`, `unlinkat`, `fchmodat` | See [Folder descriptors](#folder-descriptors). |
+| `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |
-| `statvfs` | It gives the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. |
+| `statvfs`, `fstatvfs` | They give the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. `fstatvfs` of a pipe, a socket or the console fails with `EINVAL`. |
 | `pread`, `pwrite` | They read and write at an offset. The mark does not change. |
 | `fsync` | It writes the buffers of the file to the disk (`PBFlushFile`). |
 | `access` | It tells if the item exists. `W_OK` fails with `EACCES` for a locked file. |
@@ -24,7 +24,7 @@ have the function. A program can find the failure and continue.
 | `chdir` | It sets the current folder (`PBHSetVol`). |
 | `realpath` | It gives the absolute POSIX path, without `.` and `..`. The item must exist. |
 | `readlink` | There are no symbolic links: it fails with `EINVAL`. |
-| `link`, `symlink` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
+| `link`, `symlink`, `symlinkat` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
 | `mmap`, `munmap`, `msync`, `mprotect` | See [Memory mappings](#memory-mappings). |
 | `shm_open`, `shm_unlink` | A shared memory object is a file in the Temporary Items folder (in the current folder before System 7). |
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
@@ -36,6 +36,7 @@ have the function. A program can find the failure and continue.
 | `chown`, `fchown` | They succeed when the item exists: there is one user. |
 | `fchmod` | The same as `chmod`, for an open file. |
 | `getgroups` | No other groups (0). |
+| `umask` | It keeps the mask and gives the last one (`022` at the start). A file on the Mac has no permission bits, so the mask changes nothing. |
 | `getsid` | The program is the only process of its session. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
@@ -54,7 +55,9 @@ have the function. A program can find the failure and continue.
 | `fork`, `execve` and the other `exec` functions | `ENOSYS` |
 | `waitpid` | `ECHILD` |
 | `posix_spawn`, `posix_spawnp` | `ENOSYS` (the file action functions succeed and keep nothing) |
-| `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush` | `ENOTTY` |
+| `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
+| `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
+| `chroot` | `ENOSYS` |
 
 `cfmakeraw` and the `cfget*speed` and `cfset*speed` functions change
 only the `struct termios`.
@@ -88,15 +91,47 @@ steps; the calls of the C library wait for the `rename`.
 
 `tests/rename.c` checks this, also with an error at each step.
 
+## Standard input and output
+
+Descriptors 0, 1 and 2 are the console when the program starts. `dup2`
+puts a file, a pipe or a socket in the place of one of them, and `read`,
+`write`, `printf` and the others then use that. `dup` of 0, 1 or 2 gives a
+copy of the console descriptor, and `dup2` of the copy puts the console
+back:
+
+```c
+int saved = dup(1);
+int fd = open("out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+fflush(stdout);
+dup2(fd, 1);
+close(fd);
+run();                  /* its printf goes to out.txt */
+fflush(stdout);
+dup2(saved, 1);
+close(saved);
+```
+
+No program is started on the Mac, so this is how a shell gives a command
+that runs in its own process other standard files.
+
+- `isatty` is 1 for the console and its copies, and 0 for a descriptor
+  that `dup2` changed.
+- `close` of 0, 1 or 2 does not leave it without a use, as on Unix: the
+  descriptor is the console again. `open` never gives 0, 1 or 2.
+- The change is for the full program. All threads use the same
+  descriptors.
+
 ## Folder descriptors
 
 `open` of a folder gives a folder descriptor. The descriptor keeps the
 full POSIX path of the folder (`/Volume/Folder`). Thus it stays correct
 after `chdir`.
 
-- `openat`, `unlinkat` and `fchmodat` put the path of the folder before
-  a relative name. Then they do the same as `open`, `unlink` (or `rmdir`
-  with `AT_REMOVEDIR`) and `chmod`.
+- `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat` and
+  `readlinkat` put the path of the folder before a relative name. Then
+  they do the same as `open`, `unlink` (or `rmdir` with
+  `AT_REMOVEDIR`), `chmod`, `mkdir`, `rename` and `readlink`.
+- `fchdir` makes the folder the current folder.
 - `AT_FDCWD` is the current folder. A name that starts with `/` is a full
   path, and the descriptor is not used.
 - A descriptor of a file, a pipe or a socket gives `ENOTDIR`.
@@ -119,8 +154,8 @@ Manager. The functions above work the same from any thread:
   `lseek`, `pread`, `pwrite`, `fsync`, `close`, `stat`, `fstat`,
   `unlink`, `rename`, `mkdir`, `rmdir`, the directory calls, `getcwd`,
   `realpath`, `access`, `chmod`, `fchmod`, `chown`, `fchown`, `flock`,
-  `futimens`, `mkdtemp`, `openat`, `unlinkat`, `fchmodat`, `fdopendir`,
-  `truncate`, `utimes`, `statvfs`, `fcntl` on such a descriptor or on a
+  `futimens`, `mkdtemp`, `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`,
+  `readlinkat`, `fdopendir`, `truncate`, `utimes`, `statvfs`, `fstatvfs`, `fcntl` on such a descriptor or on a
   folder descriptor, and the others on
   paths and file descriptors) where Gestalt says that the File Manager
   is MP-safe (Mac OS 9). The C library copies each call's parameter
@@ -145,8 +180,8 @@ Manager. The functions above work the same from any thread:
   Manager and deferred tasks are MP-safe (Mac OS 9), and its own `poll`
   and `select` when every descriptor is a file or such a socket.
 - The main thread makes the other calls for the thread, at its next wait
-  in the library or in `WaitNextEvent` or `GetNextEvent`: `chdir` (it
-  sets the program's current folder), `fcntl` on a descriptor the
+  in the library or in `WaitNextEvent` or `GetNextEvent`: `chdir` and
+  `fchdir` (they set the program's current folder), `fcntl` on a descriptor the
   thread may not use itself, `dup2`, `ioctl`, pipes,
   FIFOs and `AF_UNIX` sockets, `mmap` and the other mapping calls,
   `shm_open`, `uname`, `gethostname`, the console, the resolver
