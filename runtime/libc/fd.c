@@ -507,6 +507,15 @@ int open(const char *path, int flags, ...) {
 #endif
         return __mac_fifo_open(path, flags);
       }
+#if defined(__powerpc__)
+      /* The code of a program comes from its file while it runs (always with
+         virtual memory): who writes to the file changes the program. */
+      if (acc != O_RDONLY && (ci.hFileInfo.ioFlFndrInfo.fdType == 'APPL' || ci.hFileInfo.ioFlFndrInfo.fdType == 'appe') &&
+          __mac_runs(name)) {
+        errno = ETXTBSY;
+        return -1;
+      }
+#endif
     }
   }
   if (flags & O_CREAT) {

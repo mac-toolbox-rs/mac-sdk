@@ -265,6 +265,8 @@ static void locks(void) {
     b = open("lock.tmp", O_RDWR | O_CLOEXEC);
     flock(a, LOCK_UN);
   }
+  check("a program that runs cannot be written to", open(self, O_WRONLY) < 0 && errno == ETXTBSY);
+  check("but read", close(open(self, O_RDONLY)) == 0);
   check("unlink of an open file", unlink("lock.tmp") == 0 && access("lock.tmp", F_OK) < 0 && errno == ENOENT);
   t[0] = 0;
   check("which can be used", write(a, "text", 4) == 4 && pread(b, t, 4, 0) == 4 && !strncmp(t, "text", 4));

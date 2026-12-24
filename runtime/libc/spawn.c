@@ -439,6 +439,35 @@ static int running(const FSSpec *spec, ProcessSerialNumber *psn) {
   return 0;
 }
 
+struct runs {
+  const unsigned char *name;
+  short vref;
+  long dir;
+  int yes;
+};
+static void look_for_it(void *arg) {
+  struct runs *r = arg;
+  ProcessSerialNumber psn;
+  FSSpec spec;
+  r->yes = FSMakeFSSpec(r->vref, r->dir, r->name, &spec) == noErr && running(&spec, &psn);
+}
+
+/* Whether the application with this Mac path from the current folder runs now. */
+int __mac_runs(const unsigned char *name) {
+  struct runs r;
+  long attr;
+  if (__mac_gestalt(gestaltOSAttr, &attr) != noErr || !(attr & 8 /* the Process Manager is there */))
+    return 0;
+  r.name = name;
+  r.yes = 0;
+  __mac_cwd(&r.vref, &r.dir);
+  if (__mac_mp_on_task())
+    __mac_blue_call(look_for_it, &r);
+  else
+    look_for_it(&r);
+  return r.yes;
+}
+
 /* The SIZE flags of the program at spec (its processMode bits), or 0. */
 static unsigned size_flags(const FSSpec *spec) {
   short was = CurResFile(), ref;

@@ -276,6 +276,8 @@ void __mac_lock_exit(void);
 extern int __mac_locks_used;    /* this program has made a lock */
 OSErr __mac_gestalt_new(OSType selector, long value);
 
+/* spawn.c: whether the application with this Mac path runs now. */
+int __mac_runs(const unsigned char *name);
 /* Has this program the file open, and gave it to no other one (fd.c)? */
 int __mac_fd_only_here(const struct __mac_file_id *f);
 /* files.c: files deleted while they were open, which go when they are closed. */
