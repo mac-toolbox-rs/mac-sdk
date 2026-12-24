@@ -10,6 +10,13 @@
 set -e
 cd "$(dirname "$0")/.."
 CLANG=${CLANG:-clang}
+# route.h and route-gen.inc are generated from routes.txt, and kept in git.
+ROUTES=$(mktemp -d "${TMPDIR:-/tmp}/routes.XXXXXX")
+cp runtime/libc/gen-routes.py runtime/libc/routes.txt "$ROUTES" && python3 "$ROUTES/gen-routes.py"
+for f in route.h route-gen.inc; do
+  cmp "$ROUTES/$f" "runtime/libc/$f" || { echo "run runtime/libc/gen-routes.py"; exit 1; }
+done
+rm -r "$ROUTES"
 SIZES=$(mktemp "${TMPDIR:-/tmp}/defsizes.XXXXXX")
 python3 tests/defsizes.py > "$SIZES"
 INLINES=$(mktemp "${TMPDIR:-/tmp}/inlines.XXXXXX")
@@ -152,7 +159,28 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+      -o "$APPS/longname-$cpu.bin" -- -Wall -Werror tests/longname.c >/dev/null
+    CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/exit-$cpu.bin" -- -Wall -Werror tests/exit.c >/dev/null
+    # It needs Mac OS to run (tests/spawn.c says how).
+    if [ $cpu = ppc ]; then
+      for o in "" --main-task; do
+        CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only $o \
+          -o "$APPS/spawn$o.bin" -- -Wall -Werror tests/spawn.c >/dev/null
+      done
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \
+        -o "$APPS/pty.bin" -- -Wall -Werror tests/pty.c >/dev/null
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \
+        -o "$APPS/forkmac.bin" -- -Wall -Werror tests/fork.c >/dev/null
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+        -o "$APPS/fork.bin" -- -Wall -Werror -DSIMULATED tests/fork.c >/dev/null
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+        -o "$APPS/vectors.bin" -- -Wall -Werror tests/vectors.c >/dev/null
+      for o in ROOT NO_ROOT USER; do
+        CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+          -o "$APPS/root-$o.bin" -- -Wall -Werror -D$o tests/root.c >/dev/null
+      done
+    fi
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
       tests/console.c >/dev/null
@@ -193,6 +221,16 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "libc on PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # The part of it that starts no programs.
+    python3 tools/simppc.py --files "$APPS/pty.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^all ok" "$APPS/sim.txt" || { echo "pty on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
+    # All of it but exec.
+    python3 tools/simppc.py --files "$APPS/fork.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^all ok" "$APPS/sim.txt" || { echo "fork on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
+    for o in ROOT NO_ROOT USER; do
+      python3 tools/simppc.py --files "$APPS/root-$o.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+      grep -q "^all ok" "$APPS/sim.txt" || { echo "the Unix root ($o):"; cat "$APPS/sim.txt"; exit 1; }
+    done
     # A NuBus Power Mac before Mac OS 7.5.2: no DriverServicesLib, so the
     # fine clock is Microseconds, not UpTime.
     python3 tools/simppc.py --files --nubus --input "typed\nline\n" \
@@ -224,6 +262,17 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
           echo "rename ($sim $opt):"; cat "$APPS/sim.txt"; exit 1
         fi
       done
+    done
+    # Names of more than 31 characters on a System without the calls for them.
+    # Those calls are weak imports: the program must start without them.
+    # (That long names work is checked on Mac OS 9.)
+    for sim in "sim68k.py --os --exit-anywhere --steps 20000000" simppc.py; do
+      case $sim in sim68k*) app=longname-68k ;; *) app=longname-ppc ;; esac
+      python3 tools/$sim --files "$APPS/$app.bin" >"$APPS/sim.txt" ||
+        { cat "$APPS/sim.txt"; exit 1; }
+      if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
+        echo "longname ($sim):"; cat "$APPS/sim.txt"; exit 1
+      fi
     done
     n=0
     until [ $n -gt 0 ] && grep -q "none failed" "$APPS/sim.txt"; do

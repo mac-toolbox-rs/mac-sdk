@@ -5,41 +5,77 @@ such as the portable layer of MFC. Some functions work as on Unix. The
 others fail with the usual error, because the classic Mac OS does not
 have the function. A program can find the failure and continue.
 
+## The Unix root (PowerPC)
+
+A Mac can have one folder with `usr`, `etc`, `home`, `tmp` and `var` in it, for the programs that expect those paths. The
+library then puts these folders into `/`, beside the volumes:
+
+| Path | Item |
+|---|---|
+| `/usr`, `/etc`, `/home`, `/tmp`, `/var` | the folder of that name in the Unix root |
+| `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
+| `/Volumes` | the volumes alone; a volume called `usr` is only there |
+| `/Disk/...` | a volume, as without a Unix root |
+| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The owner of the Mac is `mac`, whose home is a plain folder `home:mac` |
+
+- **Where it is:** the alias `Unix Root` in the Preferences folder leads to it, so that it can be moved or renamed; a program
+  that runs then still has the old place. The environment variable `UNIX_ROOT` (the folder's path) goes before the alias, and an
+  empty one means no root. A program looks once, at its first path, or before its first thread; `__mac_root_again()` makes it
+  look again.
+- **Without one** nothing changes: `/` has the volumes.
+- `getcwd` and `realpath` give an item one path: `/usr/bin`, also for `/bin` and for `/Disk/Unix/usr/bin`.
+- `getpwuid` and `getpwnam` know the one user who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root
+  the home is `/`.
+
+`tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
+
 ## Functions that work
 
 | Functions | Behavior |
 | --- | --- |
-| `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
-| `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
-| `openat`, `unlinkat`, `fchmodat` | See [Folder descriptors](#folder-descriptors). |
+| `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
+| `open` | A file can be open for writing more than once, as on Unix (`fsRdWrShPerm`). The file of an application that runs now cannot be opened for writing (`ETXTBSY`, PowerPC): rename it first, which works. A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
+| `mac_get_finder_info`, `mac_set_finder_info` | In `macfile.h`: the 16 bytes that the Finder keeps for a file (`FInfo`: the type, the creator, the flags). A copy of an application needs them and the resource fork. |
+| `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
+| `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |
-| `statvfs` | It gives the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. |
+| `statvfs`, `fstatvfs` | They give the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. `fstatvfs` of a pipe, a socket or the console fails with `EINVAL`. |
 | `pread`, `pwrite` | They read and write at an offset. The mark does not change. |
 | `fsync` | It writes the buffers of the file to the disk (`PBFlushFile`). |
 | `access` | It tells if the item exists. `W_OK` fails with `EACCES` for a locked file. |
 | `chmod` | It locks a file when the mode has no write permission, and unlocks it otherwise. |
 | `futimens` | It sets the modification date of an open file. `UTIME_NOW` and `UTIME_OMIT` work. |
-| `chdir` | It sets the current folder (`PBHSetVol`). |
+| `chdir` | It sets the current folder (`PBHSetVol`). `/`, the list of the volumes, can be the current folder too: relative paths then start with the name of a volume. The File Manager has no such folder, so its default folder stays. `..` of a volume is `/`. |
 | `realpath` | It gives the absolute POSIX path, without `.` and `..`. The item must exist. |
 | `readlink` | There are no symbolic links: it fails with `EINVAL`. |
-| `link`, `symlink` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
+| `link`, `symlink`, `symlinkat` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
 | `mmap`, `munmap`, `msync`, `mprotect` | See [Memory mappings](#memory-mappings). |
 | `shm_open`, `shm_unlink` | A shared memory object is a file in the Temporary Items folder (in the current folder before System 7). |
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
-| `pipe`, `pipe2` | A pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
+| `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 64 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
+| `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | PowerPC only. See [Starting programs](#starting-programs). |
+| `fork`, `vfork` | PowerPC only, and limited. See [fork](#fork). |
+| `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors, and no other limit. No limit can be changed (`EPERM`). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
 | `getuid`, `geteuid`, `getgid`, `getegid` | 0. |
-| `chown`, `fchown` | They succeed when the item exists: there is one user. |
+| `getppid` | The program that started this one with `posix_spawn`, or else 1. |
+| `getpgrp`, `getpgid` | The program itself: each is the only one of its process group. |
+| `chown`, `fchown`, `lchown` | They succeed when the item exists: there is one user. |
 | `fchmod` | The same as `chmod`, for an open file. |
 | `getgroups` | No other groups (0). |
+| `umask` | It keeps the mask and gives the last one (`022` at the start). A file on the Mac has no permission bits, so the mask changes nothing. |
 | `getsid` | The program is the only process of its session. |
+| `getrusage` | The user time is the time of `CLOCK_MONOTONIC`, because Mac OS does not count the processor time of a program. All other values are 0. |
+| `alarm` | It sends no signal and gives 0. |
 | `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
-| `flock` | It always succeeds: no other program uses the lock. |
+| `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
+| `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
+| `pthread_kill` | See [Threads](threads.md#functions). |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |
@@ -51,10 +87,16 @@ have the function. A program can find the failure and continue.
 
 | Functions | Error |
 | --- | --- |
-| `fork`, `execve` and the other `exec` functions | `ENOSYS` |
-| `waitpid` | `ECHILD` |
-| `posix_spawn`, `posix_spawnp` | `ENOSYS` (the file action functions succeed and keep nothing) |
-| `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush` | `ENOTTY` |
+| `fork`, `vfork`, on 68k | `ENOSYS` |
+| `execve` and the other `exec` functions, on 68k | `ENOSYS` |
+| `waitpid`, on 68k | `ECHILD` |
+| `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
+| `tcgetattr`, `tcsetattr`, `tcgetwinsize`, `tcsetwinsize`, `tcdrain`, `tcflush` | `ENOTTY`, but for a terminal of `openpty` (see [Terminals](#terminals)) |
+| `tcflow`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
+| `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
+| `chroot` | `ENOSYS` |
+| `sigaltstack` | `ENOSYS` |
+| `setsid` | `EPERM` (the program is the leader of its session) |
 
 `cfmakeraw` and the `cfget*speed` and `cfset*speed` functions change
 only the `struct termios`.
@@ -88,15 +130,190 @@ steps; the calls of the C library wait for the `rename`.
 
 `tests/rename.c` checks this, also with an error at each step.
 
+## Standard input and output
+
+Descriptors 0, 1 and 2 are the console when the program starts. `dup2`
+puts a file, a pipe or a socket in the place of one of them, and `read`,
+`write`, `printf` and the others then use that. `dup` of 0, 1 or 2 gives a
+copy of the console descriptor, and `dup2` of the copy puts the console
+back:
+
+```c
+int saved = dup(1);
+int fd = open("out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+fflush(stdout);
+dup2(fd, 1);
+close(fd);
+run();                  /* its printf goes to out.txt */
+fflush(stdout);
+dup2(saved, 1);
+close(saved);
+```
+
+A shell does this for a command that runs in its own process. A program
+that it starts gets its descriptors from `posix_spawn` (below).
+
+- `isatty` is 1 for the console and its copies, and 0 for a descriptor
+  that `dup2` changed.
+- `close` of 0, 1 or 2 does not leave it without a use, as on Unix: the
+  descriptor is the console again. `open` never gives 0, 1 or 2.
+- The change is for the full program. All threads use the same
+  descriptors.
+
+## File locks
+
+Mac OS has no locks that programs ask each other about. The library keeps
+them in a table in the system heap (`filelock.c`, PowerPC), so programs that
+use this library see each other's locks. They are advisory, as on Unix: a
+`read` or a `write` does not look at them.
+
+- A `flock` belongs to the open file. `dup` and `posix_spawn` share it. It
+  goes when the last descriptor is closed.
+- An `fcntl` lock belongs to the program, and goes when the program closes
+  any descriptor of the file. The two kinds do not see each other.
+- The locks of a program that ended without the library's exit (a crash) are
+  taken away when they stop another program.
+- `ENOLCK`: the table is full (256 locks).
+- On 68k they always succeed: there is no table.
+
+## Starting programs
+
+On PowerPC (System 7.5 or later) `posix_spawn` starts an application, and
+`waitpid` waits for its end:
+
+```c
+char *argv[] = {"sort", "-r", NULL};
+posix_spawn_file_actions_t acts;
+posix_spawn_file_actions_init(&acts);
+posix_spawn_file_actions_addopen(&acts, 0, "words.txt", O_RDONLY, 0);
+pid_t pid;
+int status, error = posix_spawn(&pid, "/Work/bin/sort", &acts, NULL, argv, environ);
+if (!error)
+  waitpid(pid, &status, 0);
+```
+
+A program with this C library (also a Rust program with `std`) needs no
+change to be started so. Its parent gives it:
+
+- the arguments and the environment;
+- the current folder (`posix_spawn_file_actions_addchdir`);
+- the descriptors below 32 that are not `O_CLOEXEC`, after the file
+  actions. A file has one position for all the programs that share it.
+  A pipe is in memory that the programs share. The console is the
+  parent's: what the child writes shows there, and it reads the lines
+  typed there. Sockets, folders and memory files are not given;
+- a request to quit (the Finder sends it to each program when the Mac
+  shuts down) ends a tool, and a program in the console window, as
+  `SIGTERM` does, at its next wait in the library.
+- signals: `kill` of a child, and Command-period in the parent's console
+  window (`SIGINT`), which the programs that the child started get too.
+  A program acts on one when it calls the library.
+
+Its exit status is `waitpid`'s. A program without this library runs as if
+the Finder had started it, and its status is 0.
+
+Each program is an application with memory of its own, which Mac OS takes
+back in one piece when the program ends: the free memory after many
+programs is as it was before the first one. `ENOMEM` means that there is
+not enough of it for the program's partition (`--size`).
+
+- **Tools.** Link a command-line program with
+  `macapp.py --background-only`: it has no menu bar and does not come to
+  the front. `mac_is_tool` tells such a program from others.
+- **Multitasking.** Mac OS gives the processor from one application to
+  another only when that one asks for events, and the library does that
+  in its waits and in `read` and `write`. A program that computes for long
+  keeps the others waiting. With `macapp.py --main-task` (`libmactask.a`)
+  its `main` runs in a preemptive task of Multiprocessing Services, and
+  the other programs go on beside it. The source does not change, but
+  `main` may not call the Toolbox.
+- **The same program twice.** Mac OS runs an application file only once.
+  A tool that runs already is started from a copy of its file, in the
+  Temporary Items folder. An application with windows gives `EBUSY`,
+  unless this program said with `mac_spawn_copies` that what it starts
+  are tools.
+- **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`
+  (does this child have the library?), `mac_spawn_forget` (let it run on),
+  `mac_open` (open documents, or bring a program to the front),
+  `mac_spawn_copies` (above) and `mac_cancel_io` (end a tool that runs as
+  a call, in a `SIGINT` handler).
+- Mac OS closes the files that a program opened when it ends. So a child
+  that runs on after its parent (`mac_spawn_forget`) must open its own.
+- `execve` starts the program, waits for it and exits with its status.
+- `fork` is limited: see below.
+
+`tests/spawn.c` checks this. The simulators do not start programs: run it
+in Mac OS.
+
+
+### fork
+
+A child cannot have a copy of the memory at the same addresses, because all
+programs share one address space. `fork` (and `vfork`, the same) covers the
+usual use: `fork`, then `dup2`, `close`, `chdir`, `signal` or `setenv`, then an
+`exec` function or `_exit`.
+
+- The child is the calling thread itself, and the parent waits until the
+  child calls `exec`, `_exit` or `exit`. Then `fork` returns in the parent.
+- The parent gets back its registers and its whole stack, its descriptors,
+  its current folder, its signal handlers and its environment.
+- What the child changes in other variables and in the heap stays changed.
+- A child that does not call `exec` cannot run beside its parent. A write to a
+  pipe that only the parent reads fails with `EDEADLK` when the pipe is full
+  (64 KB).
+- In a program with other threads it fails with `EAGAIN`.
+- `exit` in a child flushes the files and runs no `atexit` function.
+
+New code should call `posix_spawn`, which has none of these limits.
+## Terminals
+
+On PowerPC (System 7.5 or later) `openpty` (`<pty.h>`) makes a terminal
+for the programs that a program starts, as an SSH server or a terminal
+window needs:
+
+```c
+int master, slave;
+openpty(&master, &slave, NULL, NULL, &(struct winsize){24, 80});
+posix_spawn_file_actions_adddup2(&acts, slave, 0);      /* and 1 and 2 */
+posix_spawn_file_actions_addclose(&acts, master);
+posix_spawn(&pid, "/Work/brush", &acts, NULL, argv, environ);
+close(slave);
+```
+
+What the program writes to `master` is typed on the terminal, and what
+the programs on it write is read there. `poll` and `O_NONBLOCK` work on
+it. At the end of the last program on the terminal `poll` gives
+`POLLHUP`, and a read gives 0. When `master` closes, they get `SIGHUP`.
+
+- For the programs on it `isatty` is 1, `tcgetattr` and `tcsetattr` work,
+  and `TIOCGWINSZ` gives the size. It starts in line mode with echo:
+  Delete, Control-U and Control-W edit the line, Control-D ends the
+  input, and Control-C and Control-\ give `SIGINT` and `SIGQUIT` to all
+  the programs on it. `cfmakeraw` gives each key at once. The flags
+  `ICANON`, `ISIG`, `ECHO`, `ECHOE`, `ECHONL`, `IEXTEN`, `NOFLSH`,
+  `ICRNL`, `INLCR`, `IGNCR`, `OPOST` and `ONLCR` have an effect, and
+  `VMIN` when it is 0 (with `VTIME`).
+- In line mode each read gets one line, when it asks for it. What was
+  typed ahead stays for the program that reads next.
+- The program with `master` does this work in its `read`, `write` and
+  `poll` of it. So it must not stop making them while programs run there.
+- There is no job control (Control-Z does nothing), no `SIGWINCH`, and no
+  path for a terminal: `ttyname` gives `ENODEV`.
+- The Mac can have 8 consoles and terminals at the same time.
+
+`tests/pty.c` checks this.
+
 ## Folder descriptors
 
 `open` of a folder gives a folder descriptor. The descriptor keeps the
 full POSIX path of the folder (`/Volume/Folder`). Thus it stays correct
 after `chdir`.
 
-- `openat`, `unlinkat` and `fchmodat` put the path of the folder before
-  a relative name. Then they do the same as `open`, `unlink` (or `rmdir`
-  with `AT_REMOVEDIR`) and `chmod`.
+- `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat` and
+  `readlinkat` put the path of the folder before a relative name. Then
+  they do the same as `open`, `unlink` (or `rmdir` with
+  `AT_REMOVEDIR`), `stat`, `chmod`, `mkdir`, `rename` and `readlink`.
+- `fchdir` makes the folder the current folder.
 - `AT_FDCWD` is the current folder. A name that starts with `/` is a full
   path, and the descriptor is not used.
 - A descriptor of a file, a pipe or a socket gives `ENOTDIR`.
@@ -109,6 +326,28 @@ ones give them from there. A program can remove each item while it lists
 the folder, as `std::filesystem::remove_all` does. `rewinddir` reads the
 folder again.
 
+## Long file names
+
+A name in a path can have up to 255 characters on Mac OS 9 and on other
+Systems with the HFS Plus calls of the File Manager, on an HFS Plus
+volume (PowerPC programs). The older calls stop at 31 characters. For a
+longer name, the library (`runtime/libc/longname.c`) finds the item with
+the Unicode calls and gives the older calls the short name that the
+System makes for it (such as `librustc_std_workspace#C0C.rlib`). The
+program sees the full name, also from `readdir`, `getcwd` and
+`realpath`.
+
+- The program does not need these calls to start. They are weak imports,
+  and the library asks Gestalt for them. Without them, and in 68k
+  programs, a name of more than 31 characters fails as before.
+- Characters of a long name must be ASCII. If not, the call fails with
+  `ENAMETOOLONG`.
+- The full Mac path, with the short names in it, can have 255 characters.
+- `rename` with a long name takes the steps above, but the item can have
+  a free short name (`~rename00`, ...) between two steps.
+
+`tests/longname.c` checks this.
+
 ## Calls from preemptive threads
 
 With preemptive threads (PowerPC MP mode, see [Threads](threads.md)) a
@@ -119,8 +358,8 @@ Manager. The functions above work the same from any thread:
   `lseek`, `pread`, `pwrite`, `fsync`, `close`, `stat`, `fstat`,
   `unlink`, `rename`, `mkdir`, `rmdir`, the directory calls, `getcwd`,
   `realpath`, `access`, `chmod`, `fchmod`, `chown`, `fchown`, `flock`,
-  `futimens`, `mkdtemp`, `openat`, `unlinkat`, `fchmodat`, `fdopendir`,
-  `truncate`, `utimes`, `statvfs`, `fcntl` on such a descriptor or on a
+  `futimens`, `mkdtemp`, `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`,
+  `readlinkat`, `fdopendir`, `truncate`, `utimes`, `statvfs`, `fstatvfs`, `fcntl` on such a descriptor or on a
   folder descriptor, and the others on
   paths and file descriptors) where Gestalt says that the File Manager
   is MP-safe (Mac OS 9). The C library copies each call's parameter
@@ -145,8 +384,9 @@ Manager. The functions above work the same from any thread:
   Manager and deferred tasks are MP-safe (Mac OS 9), and its own `poll`
   and `select` when every descriptor is a file or such a socket.
 - The main thread makes the other calls for the thread, at its next wait
-  in the library or in `WaitNextEvent` or `GetNextEvent`: `chdir` (it
-  sets the program's current folder), `fcntl` on a descriptor the
+  in the library or in `WaitNextEvent` or `GetNextEvent`: `posix_spawn`,
+  `waitpid`, `kill`, `chdir` and
+  `fchdir` (they set the program's current folder), `fcntl` on a descriptor the
   thread may not use itself, `dup2`, `ioctl`, pipes,
   FIFOs and `AF_UNIX` sockets, `mmap` and the other mapping calls,
   `shm_open`, `uname`, `gethostname`, the console, the resolver
@@ -273,10 +513,11 @@ mapping is a block in the heap of the application:
 
 ## Headers
 
-The C library adds `dlfcn.h`, `sys/utsname.h`, `sys/uio.h` and the
+The C library adds `dlfcn.h`, `pty.h`, `sys/utsname.h`, `sys/uio.h` and the
 socket headers (`sys/socket.h`, `sys/un.h`, `netinet/in.h`,
 `netinet/tcp.h`, `arpa/inet.h` and `netdb.h`). Its `sys/ioctl.h` has
-`FIONREAD`, `FIONBIO` and `SIOCATMARK`. picolibc does not declare
+`FIONREAD`, `FIONBIO`, `SIOCATMARK`, `TIOCGWINSZ` and `TIOCSWINSZ`.
+picolibc does not declare
 `shm_open`, `shm_unlink`, `cfmakeraw` or `_SC_NPROCESSORS_ONLN`. Declare
 them in the program:
 

@@ -165,7 +165,8 @@ links both archives before `libmacrt.a`, and starts the program at
   `close`, `unlink` and `rename` (into another folder too, with
   `PBCatMove`, on the same volume). Paths are POSIX (`a/b` is `:a:b`
   under the application's folder, `/Disk/a` is `Disk:a`, `..` is the
-  parent); a name with no `/` is used as a Mac path as it is. New files
+  parent; `/usr` and the like can be folders too, see "The Unix root" in
+  `docs/posix.md`); a name with no `/` is used as a Mac path as it is. New files
   are `TEXT`/`ttxt` (set the globals `_ftype` and `_fcreator` to
   change that). Data is not converted: write `\r` for Mac line ends.
 - file information and folders over the catalog calls: `stat`,
@@ -223,13 +224,15 @@ links both archives before `libmacrt.a`, and starts the program at
 - with `tools/macapp.py --console window`, a console window instead:
   `stdout` and `stderr` show in a window in Monaco 9 that opens on the
   first output or input, wraps at its width and scrolls up when full,
+  has a blinking cursor while the program reads, follows the escape
+  sequences that move the cursor and clear (`ESC [ H`, `ESC [ 2J`),
   and `stdin` reads the lines typed into it (Delete takes back a
   character; Command-D, Command-period or the close box is the end of
   input). Reading first flushes `stdout`, so a prompt with no newline
   shows. The window initializes the Toolbox when it opens, unless the
   program sets `_console_toolbox` to 0 first because it has done that
   itself. When the program ends, the window stays until a key is
-  pressed or it is clicked.
+  pressed or it is clicked. After a click in its close box it goes at once.
 - with the host agent (the system extension "Rust Host Agent", driver
   `.RDbg`, built by `agent/` of github.com/mac-toolbox-rs/toolchain,
   which ships it as `share/classic-mac/agent.bin`) installed and a
@@ -329,8 +332,9 @@ links both archives before `libmacrt.a`, and starts the program at
   shows an alert that says how much memory to give it in the Finder's
   Get Info window, and quits (`MEMC_NO_ALERT`: it shrinks the pool
   instead). `tools/meminfo.py` shows a program's SIZE and plan, and
-  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT` writes
-  it to `stderr` at exit). `__mac_temp_alloc` and `__mac_temp_free` give
+  `__mac_memory_info` the pool's use at run time (`MEMC_REPORT`,
+  or the environment variable `MAC_MEMORY_REPORT`, writes it to `stderr`
+  at exit). `__mac_temp_alloc` and `__mac_temp_free` give
   a locked block of temporary memory outside the pool.
 - `time`, `gettimeofday` and `ftime` from `GetDateTime`, in UTC: the first call
   reads the time zone set in the Map control panel (`ReadLocation`)
@@ -346,9 +350,9 @@ links both archives before `libmacrt.a`, and starts the program at
   See docs/posix.md.
 - `exit` and `_exit` through `ExitToShell`. `exit` runs, on the main
   thread whichever thread calls it, the functions given to `atexit`,
-  `on_exit` and `__cxa_atexit` (the last registered first; the list,
-  of 64 entries, is the C library's own, so it does not depend on the
-  linker; C++ static destructors are on it, on both CPUs), then the
+  `on_exit` and `__cxa_atexit` (the last registered first; the list
+  is the C library's own, so it does not depend on the linker, and it
+  grows: a large C++ program has hundreds of entries; C++ static destructors are on it, on both CPUs), then the
   destructor table, last entry first (the functions with
   `__attribute__((destructor))`: those without a priority, then from the
   highest priority number to the lowest), then flushes each `FILE` that

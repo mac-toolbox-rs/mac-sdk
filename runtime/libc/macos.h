@@ -54,6 +54,79 @@ int __mac_errno(OSErr err);
  * "Disk:a", and a name without "/" is used as it is (a Mac path). Returns
  * 0, or -1 with errno set when the path is too long. */
 int __mac_path(const char *path, Str255 out);
+/* Whether path is a folder that the File Manager does not have, and which
+   __mac_path refuses (EBUSY): IS_ROOT for "/", with the volumes and the folders
+   of the Unix root, IS_VOLUMES for "/Volumes", with the volumes alone (only
+   with a Unix root), else 0; and the same of the current folder. */
+enum { IS_ROOT = 1, IS_VOLUMES };
+int __mac_is_root(const char *path);
+extern volatile int __mac_at_root;
+/* The directory IDs that stand for them. "/" has what the File Manager gives
+   as the parent of a volume's root. */
+#define ALL_VOLUMES 1
+#define VOLUMES_FOLDER (-2)
+#define ROOT_ID(is) ((is) == IS_VOLUMES ? VOLUMES_FOLDER : ALL_VOLUMES)
+#define ID_ROOT(id) ((id) == ALL_VOLUMES ? IS_ROOT : (id) == VOLUMES_FOLDER ? IS_VOLUMES : 0)
+
+/* The Unix root (root.c): the folder with "/usr", "/etc" and the others. */
+struct __mac_root {
+  short vref;
+  long dir;
+  Str255 path;                  /* its Mac path, with ":" at the end */
+  char user[32];                /* a user of Multiple Users, else "" */
+  short user_vref;              /* "/home/USER" is the folder "Unix" in this one */
+  long user_dir;
+  Str255 user_path;             /* the Mac path of that folder "Unix" */
+};
+#if defined(__powerpc__)
+/* NULL when there is none. The first call is on the main thread. */
+const struct __mac_root *__mac_root(void);
+/* Makes the next path look for it again: an installer has made one. */
+void __mac_root_again(void);
+/* Whether c is a folder of the root that is in "/"; *mac gets where it is in
+   the root ("usr:bin:"). */
+int __mac_root_name(const char *c, unsigned len, const char **mac);
+/* The i-th of them, or NULL. */
+const char *__mac_root_nth(unsigned i);
+/* Whether the folder name in folder parent is "/home/USER". */
+int __mac_root_home(short vref, long parent, const unsigned char *name);
+#else
+#define __mac_root() ((const struct __mac_root *)0)
+#define __mac_root_name(c, len, mac) ((void)(mac), 0)
+#define __mac_root_nth(i) ((const char *)0)
+#define __mac_root_home(vref, parent, name) 0
+#endif
+
+/* The same. When the path's last part is a name of more than 31 characters
+ * and there is no such item, MAC_PATH_FILE and MAC_PATH_FOLDER make an
+ * empty one, and the result is 1. MAC_PATH_RENAME is for rename, which
+ * holds the replace lock (mp.h): it does not wait for a rename. */
+enum { MAC_PATH_FIND, MAC_PATH_FILE, MAC_PATH_FOLDER, MAC_PATH_RENAME };
+int __mac_path_for(const char *path, Str255 out, int how);
+
+/* Names of more than 31 characters (longname.c; Mac OS 9). */
+#if defined(__powerpc__)
+/* 1 when the File Manager has the calls for them. */
+int __mac_long_names(void);
+/* The alias of the item with the long name c (len characters) in the folder
+ * of a Mac path; how is as for __mac_path_for, and *made is 1 when it made
+ * the item. */
+OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, int *made,
+                       Str255 alias);
+/* Puts the whole name in name, when it is the alias of an item in folder
+ * dir of volume vref. */
+void __mac_long_name(short vref, long dir, Str255 name);
+/* Gives the item of a Mac path the long name c. */
+OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len);
+#else
+#define __mac_long_names() 0
+#define __mac_long_alias(folder, c, len, how, made, alias) ((void)(how), bdNamErr)
+#define __mac_long_name(vref, dir, name) ((void)0)
+#define __mac_long_rename(name, c, len) ((void)(len), bdNamErr)
+#endif
+
+/* Sets the type and the creator of the file of a Mac path (fd.c). */
+void __mac_set_type(StringPtr name, OSType type, OSType creator);
 
 /* The File Manager reference number of file descriptor fd, or 0 when fd
    is not an open file (the console, or a closed descriptor). */
@@ -162,6 +235,10 @@ void *__mac_fd_hold(int fd, const struct __mac_fd_ops **ops, void **obj);
    (route.c then routes the call to the main thread). */
 int __mac_fd_direct(int fd);
 
+/* 1 when fd is the console: 0, 1 or 2 (unless dup2 put something else
+   there), or a copy of one of them. */
+int __mac_fd_console(int fd);
+
 /* The offset of file descriptor fd (FIONREAD), or -1. */
 long __mac_fd_tell(int fd);
 
@@ -181,6 +258,11 @@ void __mac_dir_set_fd(DIR *d, int fd);
 /* Lets the other threads and the other programs run for a moment: the
    way to wait for a pipe, a socket or a driver. */
 void __mac_wait(void);
+
+/* pthread_kill (threadsig.c). A wait asks __mac_thread_signal: it runs the
+   handlers of the signals for this thread and gives 1, with EINTR. */
+int __mac_thread_signal(void);
+void __mac_thread_ended(void *thread);
 
 /* Calls fn, a function of the MPW C calling convention (68k), with
    nargs 4-byte arguments, and keeps the registers that clang keeps.
