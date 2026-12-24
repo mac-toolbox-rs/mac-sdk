@@ -1,7 +1,8 @@
 /* sys/ioctl.h - ioctl, with the requests that the C library does:
- * FIONREAD (bytes that a read gets now), FIONBIO (O_NONBLOCK) and
- * SIOCATMARK (always 0). The numbers are as on Linux. It replaces
- * picolibc's header, and keeps its terminal requests.
+ * FIONREAD (bytes that a read gets now), FIONBIO (O_NONBLOCK),
+ * SIOCATMARK (always 0), and TIOCGWINSZ and TIOCSWINSZ (the size of a
+ * terminal of openpty). The numbers are as on Linux, or picolibc's. It
+ * replaces picolibc's header.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */

@@ -11,7 +11,7 @@ For the Open Transport and MacTCP interfaces, see
 
 | Item | Uses | Between |
 | --- | --- | --- |
-| `pipe` | A buffer in the heap | Two parts (or threads) of one program |
+| `pipe` | A buffer in memory | Two parts (or threads) of one program; on PowerPC also a program and those it starts |
 | `AF_INET`, `SOCK_STREAM` | MacTCP TCP streams | Programs on the network |
 | `AF_INET`, `SOCK_DGRAM` | MacTCP UDP streams | Programs on the network |
 | `AF_UNIX`, `SOCK_STREAM` | PPC Toolbox sessions | Programs on this computer |
@@ -96,13 +96,15 @@ library opens a PPC Toolbox session with the name of the file:
 
 ## Pipes
 
-`pipe` and `pipe2` make a pipe in one program. The pipe has a buffer of
-4096 bytes. A read waits for data, and a write waits for space, while
+`pipe` and `pipe2` make a pipe. It has a buffer of 16 KB on PowerPC and of
+4096 bytes on 68k. A read waits for data, and a write waits for space, while
 other threads run. When all write ends close, a read gives 0. When all
 read ends close, a write fails with `EPIPE`. `fstat` gives `S_IFIFO`.
 
-There are no processes, thus a pipe does not connect two programs. Use
-a named pipe or an `AF_UNIX` socket for that.
+On PowerPC a program that `posix_spawn` starts can have an end of a pipe
+(see [Starting programs](posix.md#starting-programs)). Programs that were
+not started so, and programs on 68k, use a named pipe or an `AF_UNIX`
+socket.
 
 ## Tests
 

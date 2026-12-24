@@ -88,6 +88,9 @@ void pthread_exit(void *result) __attribute__((__noreturn__));
 pthread_t pthread_self(void);
 /* Cancellation is not available: gives ENOTSUP. */
 int pthread_cancel(pthread_t thread);
+/* A signal for one thread: its handler runs at the thread's next read, write
+   or wait, which ends with EINTR (docs/threads.md). */
+int pthread_kill(pthread_t, int);
 int pthread_equal(pthread_t a, pthread_t b);
 
 int pthread_mutexattr_init(pthread_mutexattr_t *attr);

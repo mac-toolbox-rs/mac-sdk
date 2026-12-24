@@ -9,6 +9,11 @@
 #include <unistd.h>
 #include "macos.h"
 #include "mp.h"
+#if defined(__powerpc__)
+#include <Folders.h>
+#include <Gestalt.h>
+#include "proc.h"
+#endif
 
 /* The File Manager calls here name the library's current folder (mp.h;
    0 and 0, the default folder, outside MP mode), with the H calls, which
@@ -39,12 +44,20 @@ OSErr __mac_delete(StringPtr name) {
   return err;
 }
 
+#if defined(__powerpc__)
+static int put_away(const char *path);
+#endif
+
 int unlink(const char *path) {
   Str255 name;
   OSErr err;
   if (__mac_path(path, name) < 0)
     return -1;
   err = __mac_delete(name);
+#if defined(__powerpc__)
+  if (err == fBsyErr && put_away(path) == 0)
+    return 0;
+#endif
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
@@ -608,3 +621,96 @@ static int rename_places(struct place src, struct place dst) {
   }
   return 0;
 }
+
+/* ---- a file that is deleted while it is open ---- */
+
+#if defined(__powerpc__)
+/* On Unix the name of a deleted file goes at once, and the file when it is
+   closed: rustc deletes its lock files so, and mkstemp's callers their files.
+   Mac OS deletes no open file. So when this program alone has the file open,
+   the file moves to the Temporary Items folder of its volume under a free name
+   (without one it stays in its folder), and is deleted after the close (fd.c).
+   After a crash the Mac puts what is in that folder in the Trash when it
+   starts again. */
+enum { AWAY = 16 };
+static struct away {
+  volatile long used;           /* 1: being filled in, 2: a file */
+  struct place p;
+} away[AWAY];
+volatile long __mac_away;
+
+struct temp_items {
+  short vref;
+  long dir;
+};
+static void find_temp_items(void *arg) {
+  struct temp_items *t = arg;
+  long attr;
+  short vref;
+  t->dir = 0;
+  if (__mac_gestalt(gestaltFindFolderAttr, &attr) == noErr && (attr & 1) &&
+      FindFolder(t->vref, kTemporaryFolderType, true, &vref, &t->dir) == noErr && vref != t->vref)
+    t->dir = 0;
+}
+
+static int put_away(const char *path) {
+  struct place p;
+  struct item it;
+  struct __mac_file_id id;
+  struct temp_items t;
+  int i, done = -1;
+  if (!__mac_has_hfs() || place_of(path, &p) < 0 || find_folder(&p) != noErr || look(&p, &it) != noErr || it.folder)
+    return -1;
+  id.vref = p.vref;
+  id.num = it.id;
+  if (!__mac_fd_only_here(&id))
+    return -1;
+  for (i = 0; i < AWAY; i++) {
+    long no = 0;
+    if (__atomic_compare_exchange_n(&away[i].used, &no, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      break;
+  }
+  if (i == AWAY)
+    return -1;
+  t.vref = p.vref;
+  if (__mac_mp_on_task())
+    __mac_blue_call(find_temp_items, &t);
+  else
+    find_temp_items(&t);
+  __mac_replace_lock(1);
+  __mac_cat_change_begin();
+  if (name_aside(&p) == noErr) {
+    if (t.dir)
+      while (move(&p, t.dir) == dupFNErr && name_aside(&p) == noErr)
+        ;
+    done = 0;
+  }
+  __mac_cat_change_end();
+  __mac_replace_lock(0);
+  if (done == 0) {
+    away[i].p = p;
+    __atomic_add_fetch(&__mac_away, 1, __ATOMIC_ACQ_REL);
+  }
+  __atomic_store_n(&away[i].used, done == 0 ? 2 : 0, __ATOMIC_RELEASE);
+  return done;
+}
+
+void __mac_away_delete(void) {
+  int i;
+  for (i = 0; i < AWAY; i++) {
+    long file = 2;
+    OSErr err;
+    if (!__atomic_compare_exchange_n(&away[i].used, &file, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      continue;
+    __mac_cat_change_begin();
+    err = delete_item(&away[i].p);
+    __mac_cat_change_end();
+    if (err == fBsyErr) {       /* another descriptor has it still */
+      __atomic_store_n(&away[i].used, 2, __ATOMIC_RELEASE);
+      continue;
+    }
+    __atomic_sub_fetch(&__mac_away, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&away[i].used, 0, __ATOMIC_RELEASE);
+  }
+}
+#endif

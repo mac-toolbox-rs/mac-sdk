@@ -1,0 +1,170 @@
+/* The Unix root (runtime/libc/root.c): "/usr" and the others are folders of
+ * one Mac folder, and every item has one path.
+ *
+ * Copyright (C) clang-retro contributors.
+ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+void __mac_root_again(void);
+
+#ifdef USER
+#include <Files.h>
+#include <Folders.h>
+/* In place of the system's: Ann, a user of Multiple Users, uses the Mac. */
+pascal OSErr FindFolder(short vol, OSType kind, Boolean create, short *vref, long *dir) {
+  CInfoPBRec pb;
+  memset(&pb, 0, sizeof pb);
+  pb.dirInfo.ioNamePtr = (StringPtr) "\pSim:Users:Ann:Documents";
+  (void)vol, (void)create;
+  if (kind != 'docs' || PBGetCatInfoSync(&pb) != noErr)
+    return fnfErr;
+  *vref = pb.dirInfo.ioVRefNum;
+  *dir = pb.dirInfo.ioDrDirID;
+  return noErr;
+}
+#endif
+
+static int bad;
+
+static void check(const char *what, int ok) {
+  if (!ok)
+    bad++;
+  printf("%s: %s\n", what, ok ? "ok" : "FAILED");
+}
+
+static char start[1024];
+
+/* The item at path is the one at real, a path from the test's folder. */
+static int same(const char *path, const char *real) {
+  char full[1200];
+  struct stat a, b;
+  snprintf(full, sizeof full, "%s/%s", start, real);
+  if (stat(path, &a) != 0 || stat(full, &b) != 0) {
+    printf("%s, %s: %s\n", path, full, strerror(errno));
+    return 0;
+  }
+  return a.st_ino == b.st_ino && a.st_size == b.st_size;
+}
+
+static int is(const char *got, const char *want) {
+  if (got && strcmp(got, want) == 0)
+    return 1;
+  printf("(%s, not %s) ", got ? got : strerror(errno), want);
+  return 0;
+}
+
+static int cwd(const char *want) {
+  char b[1024];
+  return is(getcwd(b, sizeof b), want);
+}
+
+static int real(const char *path, const char *want) {
+  char b[4096];
+  return is(realpath(path, b), want);
+}
+
+/* How often name is in a folder; *others gets what else there is. */
+static int listed(const char *path, const char *name) {
+  DIR *d = opendir(path);
+  struct dirent *e;
+  int n = 0;
+  while (d && (e = readdir(d)) != NULL)
+    n += strcmp(e->d_name, name) == 0;
+  if (d)
+    closedir(d);
+  return n;
+}
+
+int main(void) {
+  static const char *folders[] = {"R", "R/usr", "R/usr/bin", "R/etc", "R/home", "R/home/mac", "R/tmp", "R/var", "R/own"};
+  char root[1100], volume[64], text[1200];
+  struct passwd *pw = NULL;
+  struct stat st;
+  unsigned i;
+  int fd = -1;
+  if (!getcwd(start, sizeof start))
+    return 1;
+  for (i = 0; i < sizeof folders / sizeof *folders; i++)
+    mkdir(folders[i], 0777);
+  snprintf(volume, sizeof volume, "%.*s", (int)strcspn(start + 1, "/") + 1, start);
+  snprintf(root, sizeof root, "%s/R", start);
+  (void)pw, (void)fd, (void)text, (void)same, (void)real, (void)listed;
+#ifdef NO_ROOT
+  setenv("UNIX_ROOT", "", 1);
+  check("no /usr without a root", stat("/usr", &st) < 0);
+  check("no /Volumes without a root", stat("/Volumes", &st) < 0);
+  check("the long path stays", chdir("R/usr") == 0 && (snprintf(text, sizeof text, "%s/usr", root), cwd(text)));
+  check("up", chdir("..") == 0 && cwd(root));
+#elif defined(USER)
+  mkdir("/Sim/Users", 0777), mkdir("/Sim/Users/Ann", 0777), mkdir("/Sim/Users/Ann/Documents", 0777);
+  setenv("UNIX_ROOT", root, 1);
+  __mac_root_again();
+  pw = getpwuid(getuid());
+  check("the user", pw && is(pw->pw_dir, "/home/Ann") && is(pw->pw_name, "Ann"));
+  check("the home is made", stat("/home/Ann", &st) < 0 && mkdir("/home/Ann", 0777) == 0 &&
+                                stat("/Sim/Users/Ann/Unix", &st) == 0 && mkdir("/home/Ann/bin", 0777) == 0);
+  check("cd", chdir("/home/Ann/bin") == 0 && cwd("/home/Ann/bin") && chdir("..") == 0 && cwd("/home/Ann"));
+  check("realpath", real("bin", "/home/Ann/bin") && real("/Sim/Users/Ann/Unix/bin", "/home/Ann/bin"));
+  check("up to /home", same("/home/Ann/..", "R/home") && same("..", "R/home") && same("bin/../..", "R/home") &&
+                           same("../mac", "R/home/mac") && stat("../..", &st) == 0 && st.st_ino == 1);
+  check("the owner's too", same("/home/mac", "R/home/mac") && chdir("..") == 0 && cwd("/home"));
+  check("ls /home", listed("/home", "Ann") == 1 && listed(".", "mac") == 1);
+  rmdir("/home/Ann/bin"), rmdir("/home/Ann");
+  chdir(start);
+#else
+  setenv("UNIX_ROOT", root, 1);
+  __mac_root_again();
+  fd = open("/usr/bin/tool", O_CREAT | O_WRONLY | O_TRUNC, 0777);
+  check("a file is made", fd >= 0 && write(fd, "tool", 4) == 4 && close(fd) == 0);
+  check("in the folder", same("/usr/bin/tool", "R/usr/bin/tool"));
+  check("/bin is /usr/bin", same("/bin/tool", "R/usr/bin/tool") && same("/bin", "R/usr/bin"));
+  check("each folder", same("/etc", "R/etc") && same("/home/mac", "R/home/mac") && same("/tmp", "R/tmp") &&
+                           same("/usr", "R/usr") && same("/var/", "R/var"));
+  check("up and down", same("/usr/../etc", "R/etc") && same("/usr/bin/../../etc/.", "R/etc") &&
+                           same("/bin/../usr", "R/usr") && same("//usr//bin/", "R/usr/bin"));
+  check("up from the top", stat("/usr/..", &st) == 0 && st.st_ino == 1 && stat("/usr/../..", &st) == 0 && st.st_ino == 1);
+  check("what is not there", stat("/usr/none", &st) < 0 && errno == ENOENT && stat("/usrx", &st) < 0);
+  check("the volumes", stat(volume, &st) == 0 && S_ISDIR(st.st_mode));
+  snprintf(text, sizeof text, "/Volumes%s/R/etc", start);
+  check("/Volumes", stat("/Volumes", &st) == 0 && S_ISDIR(st.st_mode) && same(text, "R/etc"));
+  snprintf(text, sizeof text, "/Volumes%s/../../usr/bin", volume);
+  check("up from /Volumes", same(text, "R/usr/bin"));
+  check("ls /", listed("/", "usr") == 1 && listed("/", "bin") == 1 && listed("/", "Volumes") == 1 &&
+                    listed("/", volume + 1) == 1 && listed("/", "own") == 0 && listed("/", "etc") == 1);
+  check("ls /Volumes", listed("/Volumes", volume + 1) == 1 && listed("/Volumes", "usr") == 0);
+  check("ls /bin", listed("/bin", "tool") == 1);
+  check("cd /bin", chdir("/bin") == 0 && cwd("/usr/bin") && stat("tool", &st) == 0);
+  check("../../etc", same("../../etc", "R/etc") && same("../bin/tool", "R/usr/bin/tool"));
+  check("../../..", stat("../../..", &st) == 0 && st.st_ino == 1);
+  snprintf(text, sizeof text, "../../%s", start + 1);
+  check("to a volume", same(text, ""));
+  check("cd ..", chdir("..") == 0 && cwd("/usr") && chdir("..") == 0 && cwd("/"));
+  check("from /", same("usr/bin", "R/usr/bin") && chdir("Volumes") == 0 && cwd("/Volumes") &&
+                      stat(volume + 1, &st) == 0 && stat("usr", &st) < 0 && chdir("..") == 0 && cwd("/"));
+  check("cd by the long path", chdir(root) == 0 && cwd(root) && chdir("usr") == 0 && cwd("/usr"));
+  snprintf(text, sizeof text, "%s/own", root);
+  check("another folder there", chdir(text) == 0 && cwd(text));
+  check("realpath", real("/bin/tool", "/usr/bin/tool") && real("/bin", "/usr/bin") && real("../usr/bin/../bin/tool", "/usr/bin/tool") &&
+                        real("/", "/") && real("/Volumes", "/Volumes"));
+  check("the root's folders are no file", mkdir("/", 0777) < 0 && errno == EEXIST && unlink("/usr") < 0 &&
+                                              mkdir("/usr", 0777) < 0 && errno == EEXIST && rmdir("/Volumes") < 0);
+  check("rename", rename("/bin/tool", "/tmp/tool2") == 0 && same("/tmp/tool2", "R/tmp/tool2"));
+  pw = getpwuid(getuid());
+  check("the user", pw && is(pw->pw_dir, "/home/mac") && is(pw->pw_name, "mac") && getpwnam("mac") == pw &&
+                        !getpwnam("other") && !getpwuid(getuid() + 1));
+  unlink("/tmp/tool2");
+  chdir(start);
+#endif
+  for (i = sizeof folders / sizeof *folders; i-- > 0;)
+    rmdir(folders[i]);
+  printf(bad ? "FAILED\n" : "all ok\n");
+  return bad != 0;
+}
