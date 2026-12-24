@@ -28,7 +28,8 @@ have the function. A program can find the failure and continue.
 | `mmap`, `munmap`, `msync`, `mprotect` | See [Memory mappings](#memory-mappings). |
 | `shm_open`, `shm_unlink` | A shared memory object is a file in the Temporary Items folder (in the current folder before System 7). |
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
-| `pipe`, `pipe2` | A pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
+| `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 16 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
+| `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | PowerPC only. See [Starting programs](#starting-programs). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
@@ -52,9 +53,10 @@ have the function. A program can find the failure and continue.
 
 | Functions | Error |
 | --- | --- |
-| `fork`, `execve` and the other `exec` functions | `ENOSYS` |
-| `waitpid` | `ECHILD` |
-| `posix_spawn`, `posix_spawnp` | `ENOSYS` (the file action functions succeed and keep nothing) |
+| `fork` | `ENOSYS` |
+| `execve` and the other `exec` functions, on 68k | `ENOSYS` |
+| `waitpid`, on 68k | `ECHILD` |
+| `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
 | `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
 | `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
 | `chroot` | `ENOSYS` |
@@ -111,8 +113,8 @@ dup2(saved, 1);
 close(saved);
 ```
 
-No program is started on the Mac, so this is how a shell gives a command
-that runs in its own process other standard files.
+A shell does this for a command that runs in its own process. A program
+that it starts gets its descriptors from `posix_spawn` (below).
 
 - `isatty` is 1 for the console and its copies, and 0 for a descriptor
   that `dup2` changed.
@@ -120,6 +122,65 @@ that runs in its own process other standard files.
   descriptor is the console again. `open` never gives 0, 1 or 2.
 - The change is for the full program. All threads use the same
   descriptors.
+
+## Starting programs
+
+On PowerPC (System 7.5 or later) `posix_spawn` starts an application, and
+`waitpid` waits for its end:
+
+```c
+char *argv[] = {"sort", "-r", NULL};
+posix_spawn_file_actions_t acts;
+posix_spawn_file_actions_init(&acts);
+posix_spawn_file_actions_addopen(&acts, 0, "words.txt", O_RDONLY, 0);
+pid_t pid;
+int status, error = posix_spawn(&pid, "/Work/bin/sort", &acts, NULL, argv, environ);
+if (!error)
+  waitpid(pid, &status, 0);
+```
+
+A program with this C library (also a Rust program with `std`) needs no
+change to be started so. Its parent gives it:
+
+- the arguments and the environment;
+- the current folder (`posix_spawn_file_actions_addchdir`);
+- the descriptors below 32 that are not `O_CLOEXEC`, after the file
+  actions. A file has one position for all the programs that share it.
+  A pipe is in memory that the programs share. The console is the
+  parent's: what the child writes shows there, and it reads the lines
+  typed there. Sockets, folders and memory files are not given;
+- signals: `kill` of a child, and Command-period in the parent's console
+  window (`SIGINT`). The child acts on one when it calls the library.
+
+Its exit status is `waitpid`'s. A program without this library runs as if
+the Finder had started it, and its status is 0.
+
+Each program is an application with memory of its own, which Mac OS takes
+back in one piece when the program ends: the free memory after many
+programs is as it was before the first one. `ENOMEM` means that there is
+not enough of it for the program's partition (`--size`).
+
+- **Tools.** Link a command-line program with
+  `macapp.py --background-only`: it has no menu bar and does not come to
+  the front. `mac_is_tool` tells such a program from others.
+- **Multitasking.** Mac OS gives the processor from one application to
+  another only when that one asks for events, and the library does that
+  in its waits and in `read` and `write`. A program that computes for long
+  keeps the others waiting. With `macapp.py --main-task` (`libmactask.a`)
+  its `main` runs in a preemptive task of Multiprocessing Services, and
+  the other programs go on beside it. The source does not change, but
+  `main` may not call the Toolbox.
+- **The same program twice.** Mac OS runs an application file only once.
+  A tool that runs already is started from a copy of its file, in the
+  Temporary Items folder. An application with windows gives `EBUSY`.
+- **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`
+  (does this child have the library?), `mac_spawn_forget` (let it run on)
+  and `mac_open` (open documents, or bring a program to the front).
+- `execve` starts the program, waits for it and exits with its status.
+- `fork` is not possible: there is one address space.
+
+`tests/spawn.c` checks this. The simulators do not start programs: run it
+in Mac OS.
 
 ## Folder descriptors
 
@@ -180,7 +241,8 @@ Manager. The functions above work the same from any thread:
   Manager and deferred tasks are MP-safe (Mac OS 9), and its own `poll`
   and `select` when every descriptor is a file or such a socket.
 - The main thread makes the other calls for the thread, at its next wait
-  in the library or in `WaitNextEvent` or `GetNextEvent`: `chdir` and
+  in the library or in `WaitNextEvent` or `GetNextEvent`: `posix_spawn`,
+  `waitpid`, `kill`, `chdir` and
   `fchdir` (they set the program's current folder), `fcntl` on a descriptor the
   thread may not use itself, `dup2`, `ioctl`, pipes,
   FIFOs and `AF_UNIX` sockets, `mmap` and the other mapping calls,

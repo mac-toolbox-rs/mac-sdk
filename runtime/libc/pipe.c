@@ -121,7 +121,7 @@ static long pipe_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (p->readers == 0) {
       if (put)
         break;
-      raise(SIGPIPE);
+      __mac_sigpipe();
       errno = EPIPE;
       return -1;
     }

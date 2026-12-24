@@ -320,6 +320,19 @@ void __mac_proc_signals(void) {
   }
 }
 
+/* raise ends the program with _exit(128 + signal), which a parent could not
+   tell from a program that returned 141. */
+void __mac_sigpipe(void) {
+  void (*was)(int) = signal(SIGPIPE, SIG_DFL);
+  if (was != SIG_DFL) {
+    signal(SIGPIPE, was);
+    raise(SIGPIPE);
+    return;
+  }
+  dying = SIGPIPE;
+  _exit(128 + SIGPIPE);
+}
+
 /* ---- the main thread's waits ---- */
 
 /* The Event Manager needs an initialised QuickDraw. */
@@ -385,6 +398,24 @@ int __mac_idle(void) {
   }
   inside = 0;
   return stop;
+}
+
+/* At every read and write: a program that only copies bytes would keep the
+   processor from the others, and would never see a signal. Every third tick
+   it lets them run. */
+void __mac_breathe(void) {
+  static unsigned long next;
+  EventRecord ev;
+  int was;
+  if ((!__mac_me && !__mac_children) || (long)(TickCount() - next) < 0 || !__mac_on_main() ||
+      __mac_mp_serving())
+    return;
+  was = errno;
+  __mac_need_quickdraw();
+  WaitNextEvent(0, &ev, 0, NULL); /* its patch or the call below has signals */
+  __mac_proc_hook();
+  next = TickCount() + 3;
+  errno = was;
 }
 
 /* ---- main in a task ---- */

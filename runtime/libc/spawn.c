@@ -291,19 +291,37 @@ static void end_children(void) {
 
 /* The program at path, through an alias. Gives 0 or an errno; *flags are
    its Finder flags. */
+/* The spec of the file or folder at path. A path with folders in it may be
+   relative to the current one, and the record has the folder it is in: only
+   its last name is used. */
+static OSErr spec_of(const char *path, CInfoPBRec *pb, FSSpec *spec) {
+  Str255 name;
+  OSErr err = __mac_cat_info(path, pb, name);
+  int i, n;
+  if (err != noErr)
+    return err;
+  n = name[0];
+  if (n && name[n] != ':') {
+    for (i = n; i && name[i] != ':'; i--)
+      ;
+    if (i) {
+      name[0] = (unsigned char)(n - i);
+      BlockMoveData(name + i + 1, name + 1, n - i);
+    }
+  }
+  return FSMakeFSSpec(pb->hFileInfo.ioVRefNum, pb->hFileInfo.ioFlParID, name, spec);
+}
+
 static int find_app(const char *path, FSSpec *spec, unsigned short *flags) {
   CInfoPBRec pb;
-  Str255 name;
   Boolean folder, alias;
   FInfo info;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err = spec_of(path, &pb, spec);
   if (err != noErr)
     return __mac_errno(err);
   if (pb.hFileInfo.ioFlAttrib & 0x10)
     return EACCES;
-  err = FSMakeFSSpec(pb.hFileInfo.ioVRefNum, pb.hFileInfo.ioFlParID, name, spec);
-  if (err == noErr)
-    err = ResolveAliasFile(spec, true, &folder, &alias);
+  err = ResolveAliasFile(spec, true, &folder, &alias);
   if (err == noErr)
     err = FSpGetFInfo(spec, &info);
   if (err != noErr)
@@ -946,12 +964,9 @@ static int open_event(ProcessSerialNumber *psn, char *const docs[], AEDesc *ev) 
     return ENOMEM;
   for (i = 0; !e && docs[i]; i++) {
     CInfoPBRec pb;
-    Str255 name;
     FSSpec spec;
     AliasHandle al;
-    err = __mac_cat_info(docs[i], &pb, name);
-    if (err == noErr)
-      err = FSMakeFSSpec(pb.hFileInfo.ioVRefNum, pb.hFileInfo.ioFlParID, name, &spec);
+    err = spec_of(docs[i], &pb, &spec);
     if (err != noErr) {
       e = __mac_errno(err);
     } else if (NewAlias(NULL, &spec, &al) != noErr) {
@@ -1002,6 +1017,7 @@ int mac_open(const char *app, char *const docs[]) {
     docs = none;
   if (!app) {
     ProcessInfoRec info;
+    int folder;
     for (; docs[0]; docs++) {
       e = find_app(docs[0], &spec, &flags);
       if (e == 0) {             /* a program itself */
@@ -1026,8 +1042,11 @@ int mac_open(const char *app, char *const docs[]) {
       }
       rest[0] = docs[0];
       rest[1] = NULL;
+      folder = e == EACCES;
       if ((e = send_open(&psn, rest)) != 0)
         return e;
+      if (folder)               /* a document's program comes to the front itself */
+        SetFrontProcess(&psn);
     }
     return 0;
   }

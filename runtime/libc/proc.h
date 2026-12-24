@@ -150,6 +150,9 @@ void __mac_sh_enter(void);
 void __mac_sh_leave(void);
 
 /* mp.c */
+int __mac_mp_serving(void);     /* the main thread runs a task's request now */
+void __mac_breathe(void);
+void __mac_sigpipe(void);       /* raise(SIGPIPE); a parent sees which signal it was */
 int __mac_on_main(void);        /* on the main thread's own stack */
 void __mac_mp_nap(int ms);      /* a task sleeps */
 

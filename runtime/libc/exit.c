@@ -160,15 +160,22 @@ int __mac_exiting(void) {
 
 /* ---- the atexit list ---- */
 
-/* ISO C asks for 32 at least; no malloc (a task's malloc may wait). */
-#define AT_MAX 64
+/* The first 64 need no memory (ISO C asks for 32 at least). A large C++
+   program has hundreds, one for each static object with a destructor:
+   clang printed nothing for --version while the list ended at 64. Further
+   blocks come from malloc, outside the lock (a task's malloc may wait). */
+#define AT_BLOCK 64
 enum { AT_PLAIN = 1, AT_ONEXIT, AT_CXA };
-static struct {
-  void (*fn)(void);
-  void *arg;
-  int kind;
-} at_list[AT_MAX];
-static int at_count;
+struct at_block {
+  struct at_block *prev;
+  struct {
+    void (*fn)(void);
+    void *arg;
+    int kind;
+  } e[AT_BLOCK];
+};
+static struct at_block at_first, *at_list = &at_first;
+static int at_count;            /* entries in at_list, the last block */
 
 #if defined(__powerpc__)
 static volatile long at_lock;
@@ -180,17 +187,28 @@ static volatile long at_lock;
 #endif
 
 static int at_add(void (*fn)(void), void *arg, int kind) {
-  int r = -1;
+  struct at_block *more = NULL;
   AT_LOCK();
-  if (at_count < AT_MAX) {
-    at_list[at_count].fn = fn;
-    at_list[at_count].arg = arg;
-    at_list[at_count].kind = kind;
-    at_count++;
-    r = 0;
+  while (at_count == AT_BLOCK) {
+    if (more) {
+      more->prev = at_list;
+      at_list = more;
+      more = NULL;
+      at_count = 0;
+      break;
+    }
+    AT_UNLOCK();
+    if (!(more = malloc(sizeof *more)))
+      return -1;
+    AT_LOCK();                  /* another thread may have added a block */
   }
+  at_list->e[at_count].fn = fn;
+  at_list->e[at_count].arg = arg;
+  at_list->e[at_count].kind = kind;
+  at_count++;
   AT_UNLOCK();
-  return r;
+  free(more);
+  return 0;
 }
 
 int atexit(void (*fn)(void)) {
@@ -231,14 +249,18 @@ static void run_hooks(void) {
     void *arg;
     int kind;
     AT_LOCK();
+    if (at_count == 0 && at_list->prev) {
+      at_list = at_list->prev;  /* the program ends: its block stays */
+      at_count = AT_BLOCK;
+    }
     if (at_count == 0) {
       AT_UNLOCK();
       break;
     }
     at_count--;
-    fn = at_list[at_count].fn;
-    arg = at_list[at_count].arg;
-    kind = at_list[at_count].kind;
+    fn = at_list->e[at_count].fn;
+    arg = at_list->e[at_count].arg;
+    kind = at_list->e[at_count].kind;
     AT_UNLOCK();
     if (kind == AT_ONEXIT)
       ((void (*)(int, void *))fn)(exit_status, arg);

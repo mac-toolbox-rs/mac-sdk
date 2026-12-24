@@ -153,6 +153,13 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
       -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/exit-$cpu.bin" -- -Wall -Werror tests/exit.c >/dev/null
+    # It needs Mac OS to run (tests/spawn.c says how).
+    if [ $cpu = ppc ]; then
+      for o in "" --main-task; do
+        CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only $o \
+          -o "$APPS/spawn$o.bin" -- -Wall -Werror tests/spawn.c >/dev/null
+      done
+    fi
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
       tests/console.c >/dev/null

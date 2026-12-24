@@ -1517,6 +1517,10 @@ static int proxy_busy(void) {
   return idle < proxies_made;
 }
 
+int __mac_mp_serving(void) {
+  return in_hook || in_poll || servicing;
+}
+
 static void event_hook(void) {
   int saved;
   if (hook_off || in_hook || in_poll || servicing || !on_main_stack(stack_pointer()))
