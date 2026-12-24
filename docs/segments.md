@@ -65,6 +65,14 @@ segments:
 `macsegment.h` has functions to load a segment early and to free all unused
 ones. `MAC_MEMORY_REPORT=1` prints the counts at exit.
 
+## Reading ahead
+
+Reading one segment takes about as long as reading 1 MB, so while more than 48
+MB of temporary memory are free, a load also reads the segments next to it.
+They wait in memory without being prepared (`waiting_kbytes` in the report) and
+are the first to go when memory runs out, before any segment that was called.
+With less free memory, segments are read one at a time.
+
 ## Limits
 
 - PowerPC only, and not with `--shared` or `--debug-file`.

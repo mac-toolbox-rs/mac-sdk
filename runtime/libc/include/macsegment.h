@@ -19,6 +19,8 @@ struct __mac_segments_info {
   unsigned long microseconds;               /* spent loading */
   unsigned long rearmed;                    /* calls into a segment that was marked as idle but still in memory */
   unsigned long refused;                    /* attempts to free that found a thread running */
+  unsigned long reads;                      /* of the program's file, by the library itself */
+  unsigned long waiting_bytes;              /* read ahead, not called yet (not in loaded_bytes) */
 };
 void __mac_segments_get_info(struct __mac_segments_info *out);
 
