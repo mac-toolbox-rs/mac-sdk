@@ -134,6 +134,42 @@ int __mac_con_busy(struct sh_con *c);   /* is a program on it? */
 /* A signal for the programs on c, and for those they started without it. */
 void __mac_con_signal(struct sh_con *c, int sig);
 
+/* The programs that sleep while they wait for another one. A wait that only
+   looked again and again at every tick cost the program that works a third
+   of the processor (rustc under cargo, a shell, a server and a terminal:
+   five programs, each switched to 60 times a second). So a wait that nobody
+   answers sleeps longer and longer, and who changes something that another
+   program may wait for (a ring, an exit, a signal) wakes the sleepers. A
+   wake that comes just before the sleep begins can be lost: DOZE_MAX bounds
+   what that costs. This table too is one of its own (see struct sh_ptys). */
+#define SH_DOZE_SELECTOR 'cRpz'
+#define SH_DOZE_MAGIC 0x63527A31UL /* 'cRz1' */
+enum { SH_SLEEPERS = 64, DOZE_MAX = 12 /* ticks */ };
+struct sh_doze {
+  unsigned long magic;
+  volatile unsigned long seq;   /* counts the changes */
+  struct {
+    volatile unsigned long pid; /* 0: free */
+    volatile long asleep;
+  } w[SH_SLEEPERS];
+};
+/* The ticks that a wait may sleep now (0: something changed, look again);
+   the program counts as asleep until __mac_dozed. Main thread. */
+long __mac_doze(void);
+void __mac_dozed(void);
+/* A wait whose end nobody announces (a time, the network): the main thread
+   looks again at the next tick. */
+void __mac_doze_not(void);
+/* thread.c: a turn of a wait that __mac_changed ends. */
+void __mac_wait_woken(void);
+/* Something changed that other programs may wait for (any thread). */
+void __mac_changed(void);
+/* The wakes themselves (the main thread, or mp.c's waker). */
+void __mac_wake_sleepers(void);
+/* mp.c: has the waker make them. 0: not on a task, or it cannot. */
+int __mac_mp_wake_others(void);
+int __mac_mp_can_wake(void);
+
 /* The table, made when make is set (the main thread) and there is none.
    NULL: there is none, or this System has no NewGestaltValue. */
 struct sh_table *__mac_sh_table(int make);

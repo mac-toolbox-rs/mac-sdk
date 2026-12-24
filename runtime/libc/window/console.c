@@ -580,7 +580,9 @@ static int window_idle(int want) {
     blink_cursor();
   else
     hide_cursor();
-  if (WaitNextEvent(everyEvent, &ev, 1, NULL)) {
+  c = WaitNextEvent(everyEvent, &ev, __mac_doze(), NULL);
+  __mac_dozed();
+  if (c) {
     c = take_event(&ev);
     if (c == STOPPED) {
       nahead = 0;

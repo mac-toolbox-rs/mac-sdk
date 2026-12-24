@@ -222,6 +222,7 @@ static void serve(void) {
     else
       my_con->eof = 1;
     my_con->want = 0;
+    __mac_changed();
   }
   if (!my_con->want)
     __mac_con_want = 0;
@@ -263,6 +264,7 @@ static void signal_all(struct sh_con *c, int sig, int mine) {
   for (i = 0; t && i < SH_PROCS; i++)
     if (t->procs[i].state == SH_ATTACHED && t->procs[i].sig != SIGKILL && is_on(t, i, c, mine))
       t->procs[i].sig = sig;
+  __mac_changed();
 }
 
 void __mac_con_signal(struct sh_con *c, int sig) {
@@ -883,7 +885,7 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     if (turns++ && __mac_on_main())
       __mac_idle();
     else
-      __mac_wait();
+      __mac_wait_woken();
   }
 }
 

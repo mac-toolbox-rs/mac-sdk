@@ -160,8 +160,10 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
     /* A terminal set to give what there is: after VTIME tenths of a second. */
     if (p && !(p->t.c_lflag & ICANON) && !p->t.c_cc[VMIN] && TickCount() - start >= 6UL * p->t.c_cc[VTIME])
       return 0;
-    if (!c->want)
+    if (!c->want) {
       c->want = 1;
+      __mac_changed();
+    }
     __mac_ring_pause(&turns);
     if (__mac_canceled())
       return -1;
@@ -200,8 +202,10 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
 static short rcon_ready(void *obj) {
   struct sh_con *c = obj;
   /* On a terminal a poll asks for the line that a read would get. */
-  if (!c->want && !c->in->len && !c->eof && __mac_pty_of(c))
+  if (!c->want && !c->in->len && !c->eof && __mac_pty_of(c)) {
     c->want = 1;
+    __mac_changed();
+  }
   return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0) |
          (c->owner ? 0 : POLLHUP);
 }
@@ -300,6 +304,7 @@ int __mac_proc_attach(int *argc, char ***argv) {
   }
   __mac_need_quickdraw();       /* the library's waits then let the parent run */
   me->state = SH_ATTACHED;
+  __mac_changed();
   return 1;
 }
 
@@ -353,6 +358,7 @@ int __mac_proc_exit(int status) {
     __mac_me->status = dying ? dying : (status & 0xFF) << 8;
     __mac_me->state = SH_EXITED;
     __mac_me = NULL;
+    __mac_changed();
   }
   return child;
 }
@@ -498,6 +504,106 @@ void __mac_proc_hook(void) {
   }
 }
 
+/* ---- sleeping while another program works (proc.h) ---- */
+
+static struct sh_doze *dozes;
+static int my_bed = -1;
+static unsigned long seen, quiet, hurry;
+
+static struct sh_doze *doze_table(void) {
+  long v;
+  if (dozes)
+    return dozes;
+  if (__mac_gestalt(SH_DOZE_SELECTOR, &v) == noErr && v) {
+    if (((struct sh_doze *)v)->magic == SH_DOZE_MAGIC)
+      dozes = (struct sh_doze *)v;
+    return dozes;
+  }
+  if (!new_gestalt_value || !(dozes = (struct sh_doze *)NewPtrSysClear(sizeof *dozes)))
+    return NULL;
+  dozes->magic = SH_DOZE_MAGIC;
+  if (new_gestalt_value(SH_DOZE_SELECTOR, (long)dozes) != noErr) {
+    DisposePtr((Ptr)dozes);
+    dozes = NULL;
+  }
+  return dozes;
+}
+
+/* A place in the table; those of programs that have ended are free. */
+static int find_bed(struct sh_doze *t) {
+  int i;
+  for (i = 0; i < SH_SLEEPERS; i++) {
+    unsigned long was = t->w[i].pid;
+    if (was && was != __mac_pid && !__mac_sh_gone(0, was))
+      continue;
+    if (__atomic_compare_exchange_n(&t->w[i].pid, &was, __mac_pid, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      t->w[i].asleep = 0;
+      return i;
+    }
+  }
+  return -1;
+}
+
+void __mac_doze_not(void) {
+  hurry = TickCount() + 2;
+}
+
+long __mac_doze(void) {
+  static int tried;
+  struct sh_doze *t = doze_table();
+  unsigned long now = TickCount(), n;
+  long d;
+  if (!t || (!__mac_mp && __mac_threads_running()) || (__mac_mp && !__mac_mp_can_wake()))
+    return 1;
+  if (my_bed < 0 && !tried) {
+    tried = 1;
+    my_bed = find_bed(t);
+  }
+  if (my_bed < 0)
+    return 1;
+  n = __atomic_load_n(&t->seq, __ATOMIC_ACQUIRE);
+  if (n != seen) {
+    seen = n;
+    quiet = now;
+    return 0;
+  }
+  if ((long)(hurry - now) > 0)
+    return 1;
+  d = (long)(now - quiet);
+  d = d < 4 ? 1 : d < 20 ? 3 : d < 60 ? 6 : DOZE_MAX;
+  __atomic_store_n(&t->w[my_bed].asleep, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&t->seq, __ATOMIC_SEQ_CST) != n)
+    return 0;
+  return d;
+}
+
+void __mac_dozed(void) {
+  if (my_bed >= 0)
+    dozes->w[my_bed].asleep = 0;
+}
+
+void __mac_wake_sleepers(void) {
+  int i;
+  for (i = 0; dozes && i < SH_SLEEPERS; i++) {
+    ProcessSerialNumber psn = {0, dozes->w[i].pid};
+    if (psn.lowLongOfPSN && dozes->w[i].asleep && __atomic_exchange_n(&dozes->w[i].asleep, 0, __ATOMIC_ACQ_REL) &&
+        psn.lowLongOfPSN != __mac_pid)
+      WakeUpProcess(&psn);
+  }
+}
+
+void __mac_changed(void) {
+  int i;
+  if (!dozes && (!__mac_on_main() || !doze_table()))
+    return;
+  __atomic_fetch_add(&dozes->seq, 1, __ATOMIC_SEQ_CST);
+  for (i = 0; i < SH_SLEEPERS; i++)
+    if (dozes->w[i].asleep && i != my_bed)
+      break;
+  if (i < SH_SLEEPERS && !__mac_mp_wake_others())
+    __mac_wake_sleepers();
+}
+
 static void note_windows(void) {
   first_windows = WINDOW_LIST;
 }
@@ -516,7 +622,7 @@ int __mac_idle(void) {
     __mac_children();
   __mac_need_quickdraw();
   if (__mac_mp)
-    __mac_mp_blue_poll();
+    __mac_mp_serve_poll();
   if (__mac_console_idle) {
     int got = __mac_console_idle(__mac_con_want);
     if (got & CON_LINE)
@@ -525,11 +631,18 @@ int __mac_idle(void) {
     if (stop && __mac_children_stop)
       __mac_children_stop();
   } else {
-    if (WaitNextEvent(__mac_wait_events(), &ev, 1, NULL))
+    Boolean got = WaitNextEvent(__mac_wait_events(), &ev, __mac_doze(), NULL);
+    __mac_dozed();
+    if (got)
       __mac_wait_event(&ev);
   }
   inside = 0;
   return stop;
+}
+
+long mac_idle_ticks(void) {
+  long n = __mac_doze();
+  return n > 0 ? n : 0;
 }
 
 static volatile int cancel_io;
@@ -597,11 +710,14 @@ void __mac_proc_run_main(int argc, char **argv) {
   }
   for (;;) {
     EventRecord ev;
+    Boolean got;
     __mac_proc_signals();
     if (__mac_children)
       __mac_children();
-    __mac_mp_blue_poll();
-    if (WaitNextEvent(everyEvent, &ev, 2, NULL) && ev.what == 23 /* kHighLevelEvent */ &&
+    __mac_mp_serve_poll();
+    got = WaitNextEvent(everyEvent, &ev, __mac_doze(), NULL);
+    __mac_dozed();
+    if (got && ev.what == 23 /* kHighLevelEvent */ &&
         ev.message == 'aevt' && *(long *)&ev.where == 'quit') {
       dying = SIGTERM;
       _exit(128 + SIGTERM);
