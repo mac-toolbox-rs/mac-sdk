@@ -137,8 +137,11 @@ void __mac_pty_drop(struct sh_pty *p) {
     p->con = NULL;
 }
 
+pid_t __mac_fork_pid;
+pid_t (*__mac_fork_wait)(pid_t pid, int *status);
+
 pid_t getpid(void) {
-  return (pid_t)__mac_pid;
+  return __mac_fork_pid ? __mac_fork_pid : (pid_t)__mac_pid;
 }
 
 /* ---- the console of a child ---- */
@@ -293,8 +296,12 @@ int __mac_proc_attach(int *argc, char ***argv) {
   for (i = 0; i < me->envc; i++, s += strlen(s) + 1)
     *v++ = s;
   *v = NULL;
-  if (me->dir == ALL_VOLUMES)
-    __mac_at_root = 1;
+  if (getenv("UNIX_ROOT")) {    /* it may have been looked for without that */
+    __mac_root_again();
+    (void)__mac_root();
+  }
+  if (ID_ROOT(me->dir))
+    __mac_at_root = ID_ROOT(me->dir);
   else if (HSetVol(NULL, me->vref, me->dir) == noErr)
     __mac_cwd_set(me->vref, me->dir);
   __mac_sh_ptys(0);

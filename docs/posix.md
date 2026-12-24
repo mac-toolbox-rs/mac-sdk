@@ -5,6 +5,30 @@ such as the portable layer of MFC. Some functions work as on Unix. The
 others fail with the usual error, because the classic Mac OS does not
 have the function. A program can find the failure and continue.
 
+## The Unix root (PowerPC)
+
+A Mac can have one folder with `usr`, `etc`, `home`, `tmp` and `var` in it, for the programs that expect those paths. The
+library then puts these folders into `/`, beside the volumes:
+
+| Path | Item |
+|---|---|
+| `/usr`, `/etc`, `/home`, `/tmp`, `/var` | the folder of that name in the Unix root |
+| `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
+| `/Volumes` | the volumes alone; a volume called `usr` is only there |
+| `/Disk/...` | a volume, as without a Unix root |
+| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The owner of the Mac is `mac`, whose home is a plain folder `home:mac` |
+
+- **Where it is:** the alias `Unix Root` in the Preferences folder leads to it, so that it can be moved or renamed; a program
+  that runs then still has the old place. The environment variable `UNIX_ROOT` (the folder's path) goes before the alias, and an
+  empty one means no root. A program looks once, at its first path, or before its first thread; `__mac_root_again()` makes it
+  look again.
+- **Without one** nothing changes: `/` has the volumes.
+- `getcwd` and `realpath` give an item one path: `/usr/bin`, also for `/bin` and for `/Disk/Unix/usr/bin`.
+- `getpwuid` and `getpwnam` know the one user who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root
+  the home is `/`.
+
+`tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
+
 ## Functions that work
 
 | Functions | Behavior |
@@ -31,6 +55,8 @@ have the function. A program can find the failure and continue.
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
 | `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 64 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | PowerPC only. See [Starting programs](#starting-programs). |
+| `fork`, `vfork` | PowerPC only, and limited. See [fork](#fork). |
+| `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors, and no other limit. No limit can be changed (`EPERM`). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
@@ -58,7 +84,7 @@ have the function. A program can find the failure and continue.
 
 | Functions | Error |
 | --- | --- |
-| `fork` | `ENOSYS` |
+| `fork`, `vfork`, on 68k | `ENOSYS` |
 | `execve` and the other `exec` functions, on 68k | `ENOSYS` |
 | `waitpid`, on 68k | `ECHILD` |
 | `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
@@ -209,11 +235,31 @@ not enough of it for the program's partition (`--size`).
 - Mac OS closes the files that a program opened when it ends. So a child
   that runs on after its parent (`mac_spawn_forget`) must open its own.
 - `execve` starts the program, waits for it and exits with its status.
-- `fork` is not possible: there is one address space.
+- `fork` is limited: see below.
 
 `tests/spawn.c` checks this. The simulators do not start programs: run it
 in Mac OS.
 
+
+### fork
+
+A child cannot have a copy of the memory at the same addresses, because all
+programs share one address space. `fork` (and `vfork`, the same) covers the
+usual use: `fork`, then `dup2`, `close`, `chdir`, `signal` or `setenv`, then an
+`exec` function or `_exit`.
+
+- The child is the calling thread itself, and the parent waits until the
+  child calls `exec`, `_exit` or `exit`. Then `fork` returns in the parent.
+- The parent gets back its registers and its whole stack, its descriptors,
+  its current folder, its signal handlers and its environment.
+- What the child changes in other variables and in the heap stays changed.
+- A child that does not call `exec` cannot run beside its parent. A write to a
+  pipe that only the parent reads fails with `EDEADLK` when the pipe is full
+  (64 KB).
+- In a program with other threads it fails with `EAGAIN`.
+- `exit` in a child flushes the files and runs no `atexit` function.
+
+New code should call `posix_spawn`, which has none of these limits.
 ## Terminals
 
 On PowerPC (System 7.5 or later) `openpty` (`<pty.h>`) makes a terminal

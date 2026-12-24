@@ -719,14 +719,6 @@ int kill(pid_t a0, int a1) {
   return __mac_blue_kill(a0, a1);
 }
 
-int __mac_blue_execve(const char *, char *const *, char *const *);
-struct execve_x { const char * a0; char *const * a1; char *const * a2; int r; };
-static void execve_t(void *p) { struct execve_x *x = p; x->r = __mac_blue_execve(x->a0, x->a1, x->a2); }
-int execve(const char * a0, char *const * a1, char *const * a2) {
-  if (__mac_mp_on_task()) { struct execve_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call_wait(execve_t, &x); return x.r; }
-  return __mac_blue_execve(a0, a1, a2);
-}
-
 int __mac_blue_mac_spawn_kind(pid_t, int);
 struct mac_spawn_kind_x { pid_t a0; int a1; int r; };
 static void mac_spawn_kind_t(void *p) { struct mac_spawn_kind_x *x = p; x->r = __mac_blue_mac_spawn_kind(x->a0, x->a1); }

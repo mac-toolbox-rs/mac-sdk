@@ -76,8 +76,9 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   OSErr err;
   short vref;
   long dir;
+  int is;
   memset(pb, 0, sizeof *pb);
-  if (__mac_is_root(path)) {    /* a folder, with the startup disk's dates */
+  if ((is = __mac_is_root(path)) != 0) {    /* a folder, with the startup disk's dates */
     HParamBlockRec vp;
     name[0] = 0;
     memset(&vp, 0, sizeof vp);
@@ -87,7 +88,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
       pb->dirInfo.ioDrMdDat = vp.volumeParam.ioVLsMod;
     }
     pb->dirInfo.ioFlAttrib = ATTR_DIR;
-    pb->dirInfo.ioDrDirID = ALL_VOLUMES;
+    pb->dirInfo.ioDrDirID = ROOT_ID(is);
     return noErr;
   }
   if (path[0] == 0 || (path[0] == '.' && path[1] == 0)) {
@@ -174,8 +175,11 @@ static void fill_stat(const CInfoPBRec *pb, struct stat *st) {
     cr = pb->dirInfo.ioDrCrDat;
     md = pb->dirInfo.ioDrMdDat;
   } else {
-    st->st_mode = (pb->hFileInfo.ioFlFndrInfo.fdType == 'fifo' ? S_IFIFO : S_IFREG) |
+    OSType type = pb->hFileInfo.ioFlFndrInfo.fdType;
+    st->st_mode = (type == 'fifo' ? S_IFIFO : S_IFREG) |
                   ((pb->hFileInfo.ioFlAttrib & ATTR_LOCKED) ? 0444 : 0644);
+    if (type == 'APPL' || type == 'appe')       /* what posix_spawn starts */
+      st->st_mode |= 0111;
     st->st_ino = (ino_t)pb->hFileInfo.ioDirID;
     st->st_size = pb->hFileInfo.ioFlLgLen;
     st->st_blocks = (pb->hFileInfo.ioFlPyLen + 511) / 512;
@@ -197,7 +201,13 @@ static int fail(OSErr err) {
 int stat(const char *restrict path, struct stat *restrict st) {
   CInfoPBRec pb;
   Str255 name;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err;
+  if (strcmp(path, "/dev/null") == 0 || strcmp(path, "/dev/tty") == 0) {
+    memset(st, 0, sizeof *st);  /* open has them, the disk does not */
+    st->st_mode = S_IFCHR | 0666;
+    return 0;
+  }
+  err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
   fill_stat(&pb, st);

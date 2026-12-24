@@ -296,4 +296,16 @@ void *__mac_pipe_import(const struct sh_obj *obj);
 /* proc.c: a child's console */
 extern const struct __mac_fd_ops __mac_rcon_ops;
 #endif
+/* fork.c. The number of the child that this program is now, or 0; what it
+   does at _exit (flush 0) and at exit; waitpid's first look. */
+extern pid_t __mac_fork_pid;
+extern void (*__mac_fork_exit)(int status, int flush);
+extern pid_t (*__mac_fork_wait)(pid_t pid, int *status);
+void *__mac_fds_save(void);
+void __mac_fds_restore(void *copy);
+/* The open objects with these ops for which is(object, arg) is true. */
+int __mac_fd_count(const struct __mac_fd_ops *ops, int (*is)(void *obj, void *arg), void *arg);
+
+void __mac_folder_now(short *vref, long *dir); /* path.c */
+
 #endif

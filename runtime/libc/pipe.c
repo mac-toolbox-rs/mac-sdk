@@ -97,6 +97,24 @@ void __mac_ring_pause(int *turns) {
   }
 }
 
+static int is_reader(void *obj, void *p) {
+  return ((struct end *)obj)->p == p && !((struct end *)obj)->writer;
+}
+
+static int is_writer(void *obj, void *p) {
+  return ((struct end *)obj)->p == p && ((struct end *)obj)->writer;
+}
+
+/* In a child of fork the parent stands still (fork.c): a pipe that only this
+   program has at the other end would never move. */
+static int dead(struct sh_pipe *p, int reading) {
+  if (!__mac_fork_pid || (reading ? p->writers > __mac_fd_count(&__mac_pipe_ops, is_writer, p)
+                                  : p->readers > __mac_fd_count(&__mac_pipe_ops, is_reader, p)))
+    return 0;
+  errno = EDEADLK;
+  return 1;
+}
+
 static long pipe_read(void *obj, void *buf, size_t n, int nonblock) {
   struct sh_pipe *p = ((struct end *)obj)->p;
   int turns = 0;
@@ -111,6 +129,8 @@ static long pipe_read(void *obj, void *buf, size_t n, int nonblock) {
       errno = EAGAIN;
       return -1;
     }
+    if (dead(p, 1))
+      return -1;
     __mac_ring_pause(&turns);
     if (__mac_canceled() || __mac_thread_signal())
       return -1;
@@ -141,6 +161,8 @@ static long pipe_write(void *obj, const void *buf, size_t n, int nonblock) {
       errno = EAGAIN;
       return -1;
     }
+    if (dead(p, 0))
+      return put ? (long)put : -1;
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);

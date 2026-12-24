@@ -1784,6 +1784,7 @@ void __mac_mp_init(void) {
     return;
   main_rec.state = RUNNING;
   __mac_time_init_mp();
+  (void)__mac_root();           /* the Toolbox calls that find it (root.c) */
   __mac_mp = 1;
   __mac_entropy_init_mp();
   io_init();

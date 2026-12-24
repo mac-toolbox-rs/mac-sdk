@@ -8,13 +8,30 @@
 #include "macos.h"
 #include "mp.h"
 
-/* The current folder is "/", the list of volumes. The File Manager has no
-   such folder, so its default folder stays where it was, and convert below
+/* The current folder is "/" or "/Volumes" (macos.h). The File Manager has no
+   such folders, so its default folder stays where it was, and convert below
    gives a full Mac path for every relative one. */
 volatile int __mac_at_root;
 
-/* How deep the current folder is: 1 for the root of a volume. */
-static int cwd_level(void) {
+/* Puts the real numbers in *vref and *dir when they stand for the default
+   folder (0). */
+static void real_folder(short *vref, long *dir) {
+  WDPBRec pb;
+  if (*vref && *dir)
+    return;
+  memset(&pb, 0, sizeof pb);
+  if (PBHGetVolSync(&pb) == noErr) {
+    *vref = pb.ioWDVRefNum;
+    *dir = pb.ioWDDirID;
+  }
+}
+
+/* How deep the current folder is: 1 for what is in "/", the root of a volume
+   or a folder of the Unix root. *user is 1 when it is in "/home/USER". */
+static int cwd_level(int *user) {
+  const struct __mac_root *r = __mac_root();
+  Str255 name;
+  char c[8];
   CInfoPBRec pb;
   short vref;
   long dir;
@@ -22,8 +39,11 @@ static int cwd_level(void) {
   if (!__mac_has_hfs())
     return 1;                   /* the 64K ROM has no folders */
   __mac_cwd(&vref, &dir);
+  if (r)
+    real_folder(&vref, &dir);
   for (;; level++) {
     memset(&pb, 0, sizeof pb);
+    pb.dirInfo.ioNamePtr = name;
     pb.dirInfo.ioVRefNum = vref;
     pb.dirInfo.ioFDirIndex = -1;
     pb.dirInfo.ioDrDirID = dir;
@@ -31,18 +51,32 @@ static int cwd_level(void) {
       return 256;               /* not known: ".." stays the File Manager's */
     if (pb.dirInfo.ioDrDirID == 2 || pb.dirInfo.ioDrParID <= 1)
       return level;
+    if (r && vref == r->vref && pb.dirInfo.ioDrParID == r->dir && name[0] < sizeof c) {
+      memcpy(c, name + 1, name[0]);
+      if (__mac_root_name(c, name[0], NULL))
+        return level;
+    }
+    if (r && __mac_root_home(vref, pb.dirInfo.ioDrParID, name)) {
+      *user = 1;
+      return level + 1;
+    }
     dir = pb.dirInfo.ioDrParID;
   }
 }
 
-/* Does the work of __mac_path. Sets *root, and gives an empty name, when
-   the path is "/", which has no Mac path. */
+/* Does the work of __mac_path. Sets *root to what __mac_is_root gives; the
+   name is then empty. */
 static int convert(const char *path, Str255 out, int *root) {
   const char *p = path;
   unsigned n = 0;
   int slash = 0, colon = 0, full = path[0] == '/' || __mac_at_root;
   int level = 0;                /* folders that out goes down, less those up */
   int base = 0;                 /* cwd_level, less the folders gone up; 0: not read */
+  /* For a full path: the folder of macos.h that the path is in now, 0 in a
+     volume; and the one that the volume is in. */
+  int at = path[0] == '/' || !__mac_at_root ? IS_ROOT : __mac_at_root, from = at;
+  int home = 0, user = 0;       /* out is "/home"; out is "/home/USER" */
+  const struct __mac_root *r;
 
   *root = 0;
   for (; *p; p++) {
@@ -68,8 +102,9 @@ static int convert(const char *path, Str255 out, int *root) {
     p++;                        /* full: the first component is the volume name */
   if (!full)
     out[++n] = ':';             /* relative to the current folder */
+  r = __mac_root();
   while (*p) {
-    const char *c = p;
+    const char *c = p, *mac;
     unsigned len = 0;
     while (c[len] && c[len] != '/')
       len++;
@@ -77,11 +112,25 @@ static int convert(const char *path, Str255 out, int *root) {
       /* "." adds nothing */
     } else if (len == 2 && c[0] == '.' && c[1] == '.') {
       if (!full && level == 0 && base == 0)
-        base = cwd_level();
+        base = cwd_level(&user);
       if (full ? level <= 1 : level == 0 && base == 1) {
-        full = 1;               /* up from a volume: "/", which is its own parent */
+        /* Up from a volume: "/", which is its own parent. */
+        at = full && !at ? from : IS_ROOT;
+        full = 1;
         n = 0;
         level = 0;
+      } else if (user && (full ? level : level + base) == 2) {
+        if (!full) {            /* the current folder is "/home/USER" */
+          full = 1;
+          at = 0;
+          from = IS_ROOT;
+        }
+        memcpy(out + 1, r->path + 1, n = r->path[0]); /* up to "/home" */
+        memcpy(out + n + 1, "home:", 5);
+        n += 5;
+        level = 1;
+        home = 1;
+        user = 0;
       } else {
         if (n == 255)
           goto toolong;
@@ -90,7 +139,26 @@ static int convert(const char *path, Str255 out, int *root) {
           level--;
         else
           base--;
+        home = 0;
       }
+    } else if (len && r && full && at == IS_ROOT && len == 7 && memcmp(c, "Volumes", 7) == 0) {
+      at = IS_VOLUMES;
+    } else if (len && r && full && at == IS_ROOT && __mac_root_name(c, len, &mac)) {
+      memcpy(out + 1, r->path + 1, n = r->path[0]);
+      if (n + strlen(mac) > 255)
+        goto toolong;
+      memcpy(out + n + 1, mac, strlen(mac));
+      n += strlen(mac);
+      home = len == 4;          /* only "home" has 4 letters */
+      from = at;
+      at = 0;
+      level = 1;
+    } else if (home && level == 1 && len && r->user[0] && len == strlen(r->user) &&
+               memcmp(c, r->user, len) == 0) {
+      memcpy(out + 1, r->user_path + 1, n = r->user_path[0]);
+      home = 0;
+      user = 1;
+      level = 2;
     } else if (len) {
       unsigned i;
       if (n + len + 1 > 255)
@@ -98,6 +166,11 @@ static int convert(const char *path, Str255 out, int *root) {
       for (i = 0; i < len; i++)
         out[++n] = (unsigned char)(c[i] == ':' ? '/' : c[i]);
       out[++n] = ':';
+      if (full && at) {
+        from = at;
+        at = 0;
+      }
+      home = 0;
       level++;
     }
     p = c + len;
@@ -115,7 +188,7 @@ static int convert(const char *path, Str255 out, int *root) {
       n--;
   }
   out[0] = (unsigned char)n;
-  *root = full && n == 0;
+  *root = full && n == 0 ? at : 0;
   return 0;
 toolong:
   errno = ENAMETOOLONG;
@@ -136,7 +209,7 @@ int __mac_path(const char *path, Str255 out) {
 int __mac_is_root(const char *path) {
   Str255 name;
   int root;
-  return convert(path, name, &root) == 0 && root;
+  return convert(path, name, &root) == 0 ? root : 0;
 }
 
 #if defined(__powerpc__)
@@ -180,5 +253,16 @@ void __mac_cwd(short *vref, long *dir) {
     *dir = cwd_dir;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   } while ((q & 1) || __atomic_load_n(&cwd_seq, __ATOMIC_RELAXED) != q);
+}
+
+/* The current folder itself, also outside MP mode; on the main thread. */
+void __mac_folder_now(short *vref, long *dir) {
+  WDPBRec pb;
+  __mac_cwd(vref, dir);
+  memset(&pb, 0, sizeof pb);
+  if (!__mac_mp && PBHGetVolSync(&pb) == noErr) {
+    *vref = pb.ioWDVRefNum;
+    *dir = pb.ioWDDirID;
+  }
 }
 #endif

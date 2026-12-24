@@ -1,4 +1,4 @@
-/* posix_spawn, waitpid, kill and execve: programs that start programs
+/* posix_spawn, waitpid and kill (execve: fork.c): programs that start programs
  * (PowerPC, System 7.5 or later; proc.h has the design, proc.c the child's
  * side). A child is an application in its own partition, which Mac OS gives
  * back whole when it ends.
@@ -703,7 +703,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   }
   if (!(p = new_proc(t)))
     return EAGAIN;
-  __mac_cwd(&vref, &dir);
+  __mac_folder_now(&vref, &dir);
   at_root = __mac_at_root;
   if ((e = strings_in(p, argv, envp, path)) != 0)
     goto out;
@@ -750,9 +750,9 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
       break;
     }
   }
-  __mac_cwd(&p->vref, &p->dir);
+  __mac_folder_now(&p->vref, &p->dir);
   if (__mac_at_root)
-    p->dir = ALL_VOLUMES;
+    p->dir = ROOT_ID(__mac_at_root);
 
   for (i = 0; !e && i < SH_FDS; i++) {
     struct sh_obj *o = &p->objs[p->nobjs];
@@ -868,6 +868,9 @@ static void break_lock(volatile long *lk) {
 pid_t waitpid(pid_t pid, int *status, int options) {
   struct sh_table *t = __mac_sh_table(0);
   int turns = 0;
+  pid_t of_fork = __mac_fork_wait ? __mac_fork_wait(pid, status) : 0;
+  if (of_fork)
+    return of_fork;
   for (;;) {
     int i, k, some = 0;
     for (i = 0; t && i < SH_PROCS; i++) {
@@ -977,23 +980,6 @@ int kill(pid_t pid, int sig) {
     return -1;
   }
   return 0;
-}
-
-/* Runs path in place of this program: the program starts, this one waits
-   for it and ends with its status. */
-int execve(const char *path, char *const argv[], char *const envp[]) {
-  static char *empty[1];
-  pid_t pid;
-  int st, fd, e = posix_spawn(&pid, path, NULL, NULL, argv, envp ? envp : empty);
-  if (e) {
-    errno = e;
-    return -1;
-  }
-  for (fd = 0; fd < SH_FDS; fd++)
-    if (__mac_fd_cloexec(fd) >= 0)
-      close(fd);
-  waitpid(pid, &st, 0);
-  _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 }
 
 /* ---- macspawn.h ---- */

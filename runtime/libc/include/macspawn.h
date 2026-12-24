@@ -59,6 +59,14 @@ void mac_cancel_io(int on);
    next is awake as soon as something moves (PowerPC). */
 long mac_idle_ticks(void);
 
+/* The path of the folder that "/" is (docs/posix.md, "The Unix root"), or
+   NULL when there is none. Its files, unlike its folders, are not in "/". */
+const char *mac_unix_root(void);
+
+/* Looks for that folder again: an installer has made one, or the program has
+   set UNIX_ROOT itself. */
+void mac_unix_root_again(void);
+
 #ifdef __cplusplus
 }
 #endif
