@@ -32,8 +32,9 @@
 #pragma weak PBGetCatalogInfoSync
 #pragma weak PBRenameUnicodeSync
 
-#define HAS_HFS_PLUS_APIS 2 /* gestaltFSAttr, bit 1 */
+#define HAS_HFS_PLUS_APIS (1L << 12) /* gestaltFSAttr, bit gestaltHasHFSPlusAPIs */
 
+/* The first call is on the main thread, before there are tasks (mp.c). */
 int __mac_long_names(void) {
   static volatile signed char known;
   if (!known) {

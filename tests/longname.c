@@ -2,7 +2,7 @@
  * (runtime/libc/longname.c): open, mkdir, mkfifo, stat, the directory
  * calls, rename, realpath, unlink and rmdir. On Mac OS 9 it does so on the
  * main thread and then on three threads at once, each in a folder of its
- * own. On a System without the calls for such names it checks that they
+ * own; the first use of a long name is on a thread. On a System without the calls for such names it checks that they
  * fail and that short names work. It prints "all ok" and if long names work at the end. It works
  * in the current folder, on an HFS Plus volume, and leaves nothing there.
  *
@@ -155,11 +155,19 @@ static void old_system(void) {
   CHECK(unlink("./short") == 0);
 }
 
+/* The library's first use of a long name, on a thread. */
+static void *first(void *fd) {
+  *(int *)fd = open("./" CORE, O_CREAT | O_EXCL | O_RDWR, 0644);
+  return NULL;
+}
+
 int main(void) {
   static char *names[] = {"one", "two", "three"};
   pthread_t t[3];
   const char *who = "main";
-  int i, fd = open("./" CORE, O_CREAT | O_EXCL | O_RDWR, 0644);
+  int i, fd = -1;
+  if (pthread_create(&t[0], NULL, first, &fd) == 0)
+    pthread_join(t[0], NULL);
   if (fd < 0) {
     old_system();
   } else {
