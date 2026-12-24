@@ -285,7 +285,9 @@ int __mac_proc_attach(int *argc, char ***argv) {
   for (i = 0; i < me->envc; i++, s += strlen(s) + 1)
     *v++ = s;
   *v = NULL;
-  if (HSetVol(NULL, me->vref, me->dir) == noErr)
+  if (me->dir == ALL_VOLUMES)
+    __mac_at_root = 1;
+  else if (HSetVol(NULL, me->vref, me->dir) == noErr)
     __mac_cwd_set(me->vref, me->dir);
   __mac_sh_ptys(0);
   for (k = 0; k < me->nobjs; k++) {
@@ -482,6 +484,17 @@ void __mac_proc_hook(void) {
     ProcessSerialNumber psn = {0, kCurrentProcess};
     __mac_me->shown = 1;
     SetFrontProcess(&psn);
+  } else if (__mac_me->shown == 1 && own_windows() && FrontWindow()) {
+    /* In front now: the window was made behind and is still inactive, and
+       with the linkers' SIZE flags (doesActivateOnFGSwitch) Mac OS leaves
+       that to the program. SelectWindow gives it its activate event. */
+    ProcessSerialNumber psn = {0, kCurrentProcess}, front;
+    Boolean same = false;
+    if (GetFrontProcess(&front) == noErr && SameProcess(&psn, &front, &same) == noErr && same) {
+      __mac_me->shown = 2;
+      if (!((WindowPeek)FrontWindow())->hilited)
+        SelectWindow(FrontWindow());
+    }
   }
 }
 

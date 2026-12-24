@@ -653,7 +653,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   ProcessSerialNumber psn;
   FSSpec spec, app;
   unsigned short fflags;
-  int map[SH_FDS], opened[SH_FDS], nopened = 0, i, j, e;
+  int map[SH_FDS], opened[SH_FDS], nopened = 0, i, j, e, at_root;
   short vref;
   long dir;
   if (!t)
@@ -673,6 +673,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   if (!(p = new_proc(t)))
     return EAGAIN;
   __mac_cwd(&vref, &dir);
+  at_root = __mac_at_root;
   if ((e = strings_in(p, argv, envp, path)) != 0)
     goto out;
   p->app = app;
@@ -719,6 +720,8 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
     }
   }
   __mac_cwd(&p->vref, &p->dir);
+  if (__mac_at_root)
+    p->dir = ALL_VOLUMES;
 
   for (i = 0; !e && i < SH_FDS; i++) {
     struct sh_obj *o = &p->objs[p->nobjs];
@@ -774,6 +777,7 @@ out:
     close(opened[--nopened]);
   if (HSetVol(NULL, vref, dir) == noErr)
     __mac_cwd_set(vref, dir);
+  __mac_at_root = at_root;
   if (e)
     free_proc(p);
   return e;

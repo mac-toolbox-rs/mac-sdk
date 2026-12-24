@@ -54,6 +54,13 @@ int __mac_errno(OSErr err);
  * "Disk:a", and a name without "/" is used as it is (a Mac path). Returns
  * 0, or -1 with errno set when the path is too long. */
 int __mac_path(const char *path, Str255 out);
+/* Whether path is "/", the list of volumes, which __mac_path refuses (EBUSY);
+   and whether the current folder is. */
+int __mac_is_root(const char *path);
+extern volatile int __mac_at_root;
+/* The directory ID that stands for "/": what the File Manager gives as the
+   parent of a volume's root. */
+#define ALL_VOLUMES 1
 
 /* The File Manager reference number of file descriptor fd, or 0 when fd
    is not an open file (the console, or a closed descriptor). */

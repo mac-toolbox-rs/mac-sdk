@@ -444,6 +444,8 @@ int open(const char *path, int flags, ...) {
     return __mac_fd_new(&null_ops, &fds, flags & ~O_TRUNC);
   if (strcmp(path, "/dev/tty") == 0 && __mac_fd_console(0))
     return dup(0);
+  if (__mac_is_root(path))
+    return __mac_dir_open(path, flags);
   if (__mac_path(path, name) < 0)
     return -1;
   {

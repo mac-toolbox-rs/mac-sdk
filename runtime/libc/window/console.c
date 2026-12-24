@@ -7,7 +7,10 @@
  * Toolbox first, unless the program sets _console_toolbox to 0 before
  * then because it has done that itself. Text wraps at the window's
  * width, and the window scrolls up a line when it is full; it keeps no
- * history above that. Typing waits for Return, with Delete to take back a
+ * history above that. A block blinks where typing goes while the program
+ * reads. Of a terminal's escape sequences the window follows those that
+ * move the cursor (CSI A, B, C, D, G, H, d, f) and clear (CSI J, K, ESC c),
+ * and leaves out the others, such as colors. Typing waits for Return, with Delete to take back a
  * character; Command-D or Command-period, or a click in the close box,
  * is the end of input. When the program ends, the window stays until a
  * key is pressed or the window is clicked, so its output can be read.
@@ -74,6 +77,41 @@ static const unsigned short roman_hi[128] = {
    after the character's first bytes, which are then drawn as they are. */
 static unsigned char u8[4];
 static int u8have, u8need;
+
+/* The cursor: a block of the inverse colors, over (cur_row, cur_col). */
+static int cur_on, cur_row, cur_col;
+static unsigned long cur_when;  /* the tick of its last change */
+
+static void flip_cursor(void) {
+  GrafPtr was;
+  Rect box;
+  GetPort(&was);
+  SetPort(win);
+  SetRect(&box, (short)(MARGIN + cur_col * width), (short)(MARGIN + cur_row * height),
+          (short)(MARGIN + (cur_col + 1) * width), (short)(MARGIN + (cur_row + 1) * height));
+  InvertRect(&box);
+  SetPort(was);
+  cur_on = !cur_on;
+  cur_when = TickCount();
+}
+
+static void hide_cursor(void) {
+  if (cur_on)
+    flip_cursor();
+}
+
+/* Called again and again while the program reads. */
+static void blink_cursor(void) {
+  if (cur_on && TickCount() - cur_when < (unsigned long)GetCaretTime())
+    return;
+  if (!cur_on) {
+    if (cur_when && TickCount() - cur_when < (unsigned long)GetCaretTime())
+      return;
+    cur_row = row;
+    cur_col = col < cols ? col : cols - 1;
+  }
+  flip_cursor();
+}
 
 static void draw_row(int r) {
   Rect box;
@@ -176,11 +214,100 @@ static void newline(void) {
   }
 }
 
+/* An escape sequence that has begun, also in an earlier write. */
+static int esc;                 /* 0 none, 1 ESC, 2 CSI, 3 a string, 4 one more character */
+static int nparam, param[4];
+
+static void clear_cells(int from, int to) {
+  int i;
+  for (i = from; i < to; i++)
+    grid[i / cols][i % cols] = ' ';
+  for (i = from / cols; i * cols < to; i++)
+    draw_row(i);
+}
+
+static int within(int v, int n) {
+  return v < 0 ? 0 : v >= n ? n - 1 : v;
+}
+
+/* Takes the next character of an escape sequence. */
+static void escape(char c) {
+  int a, at, all = rows * cols;
+  if (esc == 1) {
+    nparam = 0;
+    param[0] = param[1] = 0;
+    esc = c == '[' ? 2 : c == ']' || c == 'P' ? 3 : c == '(' || c == ')' || c == '#' ? 4 : 0;
+    if (c == 'c') {
+      row = col = 0;
+      clear_cells(0, all);
+    }
+    return;
+  }
+  if (esc == 3) {               /* up to BEL, or ESC and a backslash */
+    esc = c == 7 ? 0 : c == 27 ? 4 : 3;
+    return;
+  }
+  if (esc == 4) {
+    esc = 0;
+    return;
+  }
+  if (c >= '0' && c <= '9') {
+    if (param[nparam] < 1000)
+      param[nparam] = param[nparam] * 10 + (c - '0');
+    return;
+  }
+  if (c == ';') {
+    if (nparam < 3)
+      nparam++;
+    param[nparam] = 0;
+    return;
+  }
+  if (c < '@')
+    return;                     /* "?" and the like */
+  esc = 0;
+  a = param[0] ? param[0] : 1;
+  at = row * cols + (col < cols ? col : cols - 1);
+  switch (c) {
+  case 'A': row = within(row - a, rows); break;
+  case 'B': row = within(row + a, rows); break;
+  case 'C': col = within(col + a, cols); break;
+  case 'D': col = within(col - a, cols); break;
+  case 'G': col = within(a - 1, cols); break;
+  case 'd': row = within(a - 1, rows); break;
+  case 'H':
+  case 'f':
+    row = within(a - 1, rows);
+    col = within(param[1] - 1, cols);
+    break;
+  case 'J':
+    if (param[0] < 3)           /* 3 is the history, which there is not */
+      clear_cells(param[0] ? 0 : at, param[0] == 1 ? at + 1 : all);
+    break;
+  case 'K':
+    if (param[0] < 3)
+      clear_cells(param[0] ? row * cols : at, param[0] == 1 ? at + 1 : (row + 1) * cols);
+    break;
+  }
+}
+
 /* Put n characters on the screen, drawing each run on a row at once. */
 static void put(const char *p, size_t n) {
+  if (n) {
+    hide_cursor();
+    cur_when = 0;               /* it shows again at once */
+  }
   while (n) {
     int start = col, first = row;
-    while (n && *p != '\n' && *p != '\r' && *p != '\b' && *p != '\t' &&
+    if (esc || *p == 27) {
+      if (esc)
+        escape(*p);
+      else
+        esc = 1;
+      p++;
+      n--;
+      continue;
+    }
+    while (n && *p != 27 && *p != '\n' && *p != '\r' && *p != '\b' && *p != '\t' &&
            col < cols) {
       grid[row][col++] = *p++;
       n--;
@@ -284,6 +411,7 @@ static void put_unfinished(void) {
 
 static void update(EventRecord *ev) {
   WindowPtr w = (WindowPtr)ev->message;
+  hide_cursor();
   BeginUpdate(w);
   if (w == win)
     draw_all();
@@ -370,6 +498,8 @@ static int next_key(void) {
        to allocate ended the program before a key was pressed, fix2 runs
        os9-rvstd-exit-F1, os9-rvstd-panic-F3). Cooperative threads are left
        as they were. */
+    if (state > 0)
+      blink_cursor();
     if (__mac_mp && state > 0)
       __mac_mp_wait();
     if (__mac_children && state > 0)
@@ -380,6 +510,8 @@ static int next_key(void) {
     if (!WaitNextEvent(everyEvent, &ev, (__mac_mp && state > 0) || __mac_children ? 1 : 10, NULL))
       continue;
 #else
+    if (state > 0)
+      blink_cursor();
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;
@@ -442,6 +574,10 @@ static int window_idle(int want) {
       complete = edit(c);
     }
   }
+  if (want && !complete)
+    blink_cursor();
+  else
+    hide_cursor();
   if (WaitNextEvent(everyEvent, &ev, 1, NULL)) {
     c = take_event(&ev);
     if (c == STOPPED) {
@@ -482,6 +618,7 @@ long __mac_console_read(void *buf, size_t n) {
     for (;;) {
       int c = next_key();
       if (c < 0) {
+        hide_cursor();
         eof = 1;
         break;
       }

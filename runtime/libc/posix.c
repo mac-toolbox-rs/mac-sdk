@@ -68,7 +68,15 @@ int chdir(const char *path) {
   CInfoPBRec pb;
   WDPBRec wd;
   Str255 name;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err;
+  if (__mac_is_root(path)) {
+    /* First what the program itself did to the default folder: found later,
+       it would count as a change after this one. */
+    __mac_cwd(&wd.ioVRefNum, &wd.ioWDDirID);
+    __mac_at_root = 1;
+    return 0;
+  }
+  err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
   if (!(pb.hFileInfo.ioFlAttrib & 0x10)) {
@@ -82,6 +90,7 @@ int chdir(const char *path) {
   if (err != noErr)
     return fail(err);
   __mac_cwd_set(wd.ioVRefNum, wd.ioWDDirID);
+  __mac_at_root = 0;
   return 0;
 }
 
@@ -112,6 +121,8 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     if (!getcwd(out, PATH_MAX))
       goto failed;
     n = strlen(out);
+    if (n == 1)
+      n = 0;                    /* "/" */
   }
   while (*p) {
     size_t len = 0;
@@ -122,12 +133,9 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     if (len == 0 || (len == 1 && p[0] == '.')) {
       /* nothing */
     } else if (len == 2 && p[0] == '.' && p[1] == '.') {
-      /* Up one level, but not above the volume. */
-      size_t at = n;
-      while (at > 0 && out[at - 1] != '/')
-        at--;
-      if (at > 1)
-        n = at - 1;
+      /* Up one level; "/" is its own parent. */
+      while (n > 0 && out[--n] != '/')
+        ;
     } else {
       if (n + 1 + len + 1 > PATH_MAX) {
         errno = ENAMETOOLONG;

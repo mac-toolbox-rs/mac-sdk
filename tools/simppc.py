@@ -433,7 +433,7 @@ def main():
     # here.
     nothing = ["InitGraf", "InitFonts", "FlushEvents", "InitWindows",
                "InitMenus", "TEInit", "InitDialogs", "InitCursor", "SetPort",
-               "TextFont", "TextSize", "EraseRect", "MoveTo", "SizeWindow",
+               "TextFont", "TextSize", "EraseRect", "InvertRect", "MoveTo", "SizeWindow",
                "MoveWindow", "ShowWindow", "DisposeWindow", "SystemTask",
                "BeginUpdate", "EndUpdate", "DragWindow", "SelectWindow",
                "SystemClick", "ScrollRect", "AppendMenu", "InsertMenu",
@@ -594,6 +594,7 @@ def main():
                 lambda sel=i + 1: ret(net.ppc(sel, arg(0))))
     funcs.update({
         "TickCount": tick_count,
+        "GetCaretTime": lambda: 32,
         "Microseconds": microseconds,
         "UpTime": up_time,
         "AbsoluteToNanoseconds": absolute_to_nanoseconds,
