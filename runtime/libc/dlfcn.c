@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <Files.h>
 #include "macos.h"
 #include "mp.h"
@@ -92,6 +93,11 @@ void *dlopen(const char *path, int mode) {
     return &program;
 #if defined(__powerpc__)
   struct request q;
+  if (access(path, F_OK)) {
+    snprintf(dl_text, sizeof dl_text, "%.80s: no such file", path);
+    dl_reason = dl_text;
+    return NULL;
+  }
   q.name = path;
   __mac_blue_call(prepare, &q);
   if (q.err == noErr)
