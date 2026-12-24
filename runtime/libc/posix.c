@@ -2,16 +2,14 @@
  * Mac OS: chdir, realpath, readlink, uname, gethostname, the user IDs,
  * sysconf, chown, fchown, fchmod, getgroups, flock, poll, ioctl,
  * sigaction, the terminal functions, the process functions (fork,
- * waitpid, posix_spawn, pause) and the dynamic loader functions.
+ * waitpid, posix_spawn, pause). The dynamic loader functions are in dlfcn.c.
  *
  * The Mac has one user, no processes for a program to start, no
- * terminals, no pipes and no dynamic loader for these programs. The
- * functions for these things fail with the usual error, so that a
+ * terminals and no pipes. The functions for these things fail with the usual error, so that a
  * program can find out and continue (docs/posix.md).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -669,50 +667,6 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions,
                                       int fd) {
   (void)actions;
   (void)fd;
-  return 0;
-}
-
-/* The handle that dlopen(NULL) gives: the program itself. */
-static char program;
-
-/* The reason for the last dlopen failure, or NULL. */
-static const char *dl_reason;
-
-/* Gives a handle for the program itself when path is NULL. No library
-   can be loaded: a program is one application. */
-void *dlopen(const char *path, int mode) {
-  (void)mode;
-  if (!path)
-    return &program;
-  dl_reason = "the classic Mac OS has no dynamic libraries";
-  return NULL;
-}
-
-/* Finds no symbol: the program has no table of its symbols. */
-void *dlsym(void *restrict handle, const char *restrict name) {
-  (void)handle;
-  (void)name;
-  dl_reason = "the program has no symbol table";
-  return NULL;
-}
-
-/* Releases a handle: there is nothing to release. */
-int dlclose(void *handle) {
-  (void)handle;
-  return 0;
-}
-
-/* Gives the reason for the last failure once, then NULL. */
-char *dlerror(void) {
-  const char *r = dl_reason;
-  dl_reason = NULL;
-  return (char *)r;
-}
-
-/* Finds no information for an address. */
-int dladdr(const void *addr, Dl_info *info) {
-  (void)addr;
-  (void)info;
   return 0;
 }
 
