@@ -184,6 +184,8 @@ not enough of it for the program's partition (`--size`).
   `mac_open` (open documents, or bring a program to the front),
   `mac_spawn_copies` (above) and `mac_cancel_io` (end a tool that runs as
   a call, in a `SIGINT` handler).
+- Mac OS closes the files that a program opened when it ends. So a child
+  that runs on after its parent (`mac_spawn_forget`) must open its own.
 - `execve` starts the program, waits for it and exits with its status.
 - `fork` is not possible: there is one address space.
 

@@ -358,10 +358,16 @@ static int next_key(void) {
       __mac_mp_wait();
     if (__mac_children && state > 0)
       __mac_children();         /* what programs in the background write */
-#endif
+    /* GetNextEvent gives other programs little time: one that a server in
+       the background started took 5 s to begin and 5 s to end while this
+       window waited for a key in front. */
+    if (!WaitNextEvent(everyEvent, &ev, (__mac_mp && state > 0) || __mac_children ? 1 : 10, NULL))
+      continue;
+#else
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;
+#endif
     c = take_event(&ev);
     if (c != NOTHING)
       return c < 0 ? -1 : c;
