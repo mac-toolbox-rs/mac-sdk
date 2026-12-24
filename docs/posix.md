@@ -35,6 +35,7 @@ library then puts these folders into `/`, beside the volumes:
 | --- | --- |
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
 | `open` | A file can be open for writing more than once, as on Unix (`fsRdWrShPerm`). The file of an application that runs now cannot be opened for writing (`ETXTBSY`, PowerPC): rename it first, which works. A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
+| `mac_get_finder_info`, `mac_set_finder_info` | In `macfile.h`: the 16 bytes that the Finder keeps for a file (`FInfo`: the type, the creator, the flags). A copy of an application needs them and the resource fork. |
 | `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
