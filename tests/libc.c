@@ -140,6 +140,17 @@ static void check_posix(void) {
   check("chmod", chmod("px.txt", 0444) == 0 && access("px.txt", W_OK) != 0 &&
                      errno == EACCES && stat("px.txt", &st) == 0 && !(st.st_mode & 0200) &&
                      chmod("px.txt", 0644) == 0 && access("px.txt", W_OK) == 0);
+  check("chmod +x", stat("px.txt", &st) == 0 && !(st.st_mode & 0111) && chmod("px.txt", 0755) == 0 &&
+                        stat("px.txt", &st) == 0 && (st.st_mode & 0777) == 0755 && chmod("px.txt", 0555) == 0 &&
+                        chmod("px.txt", 0444) == 0 && stat("px.txt", &st) == 0 && (st.st_mode & 0777) == 0444 &&
+                        chmod("px.txt", 0644) == 0 && stat("px.txt", &st) == 0 && (st.st_mode & 0777) == 0644);
+  {
+    int xf = open("run.sh", O_WRONLY | O_CREAT | O_EXCL, 0755);
+    check("a new file to run", xf >= 0 && fstat(xf, &st) == 0 && (st.st_mode & 0111) && fchmod(xf, 0600) == 0 &&
+                                   fstat(xf, &st) == 0 && !(st.st_mode & 0111) && fchmod(xf, 0700) == 0 &&
+                                   stat("run.sh", &st) == 0 && (st.st_mode & 0111) && close(xf) == 0 &&
+                                   unlink("run.sh") == 0);
+  }
   check("realpath", realpath("px.txt", buf) && buf[0] == '/' &&
                         strcmp(buf + strlen(buf) - 7, "/px.txt") == 0);
   {

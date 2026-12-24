@@ -728,7 +728,7 @@ class FakeOS:
         self.uc = uc
         self.files = {}         # name -> bytearray
         self.forks = {}         # name -> resource fork (bytearray)
-        self.types = {}         # name -> (type, creator)
+        self.types = {}         # name -> type, creator (and Finder flags)
         self.open = {}          # refNum -> [name, mark]
         self.blocks = {}        # address -> size
         self.top = HEAP_AT
@@ -1369,12 +1369,12 @@ class FakeOS:
                 self.w32(pb + 58, (len(self.files[n]) + 511) & ~511)
                 self.w32(pb + 72, self.r32(0x20C))
                 self.w32(pb + 76, self.r32(0x20C))
-        elif op == 0xA00D:                      # SetFileInfo: the type
+        elif op == 0xA00D:                      # SetFileInfo: the type and Finder flags
             n = named()
             if n not in self.files:
                 err = -43
             else:
-                self.types[n] = self.rd(pb + 32, 8)
+                self.types[n] = self.rd(pb + 32, 10)
         elif op in (0xA041, 0xA042):            # SetFilLock, RstFilLock
             n = named()
             locked = self.__dict__.setdefault("locked", set())
