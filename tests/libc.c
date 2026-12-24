@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <malloc.h>
+#include <macmem.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/utsname.h>
@@ -500,6 +501,29 @@ int main(int argc, char **argv) {
     ok = ok && q && q[0] == 0 && q[big - 1] == 0;
     free(q);
     check("malloc of a large block", ok);
+  }
+
+  /* A block that grows into the free block before it takes only what it
+     needs: not all the free memory, which other threads want and which
+     counts in peak_live. (Large blocks come from the high end, so the
+     second one is below the first.) */
+  {
+    struct __mac_memory_info before, after;
+    size_t n = 70000, k;
+    char *hi = malloc(n), *lo = malloc(n), *q;
+    int ok = hi && lo;
+    __mac_memory_info(&before);
+    for (k = 0; ok && k < n; k += 997)   /* a few bytes: the simulators are slow */
+      lo[k] = (char)(k * 7);
+    q = ok ? realloc(lo, n + 20000) : NULL;
+    __mac_memory_info(&after);
+    for (k = 0; q && k < n; k += 997)
+      ok = ok && q[k] == (char)(k * 7);
+    check("realloc into the block before", ok && q &&
+          after.peak_live <= (before.live > before.peak_live - 20100 ?
+                              before.live + 20100 : before.peak_live));
+    free(q ? q : lo);
+    free(hi);
   }
 
   if (setjmp(env) == 0) {
