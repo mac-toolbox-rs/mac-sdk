@@ -73,10 +73,10 @@ struct slot {
 /* --segment-trace: every call into a segment goes through a slot, and a slot
    gets the real address only when its own function is called. So each function
    is seen once, at its first call: trace has its segment and its place in the
-   table of slots, in the order of the calls. */
+   code, in the order of the calls (the code itself may be freed later). */
 #define TRACE_MAX 262144UL
 static struct called {
-  unsigned short segment, slot;
+  unsigned long segment, code;
 } *trace;
 static unsigned long traced;            /* how many; more than TRACE_MAX are not kept */
 
@@ -202,9 +202,7 @@ static void report(void) {
   if (!name || !trace || (fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
     return;
   for (i = 0; i < traced && i < TRACE_MAX; i++) {
-    const char *code = config.table[trace[i].segment].base;
-    const struct header *h = (const struct header *)code;
-    unsigned long at = ((const struct slot *)(code + h->table))[trace[i].slot].code;
+    unsigned long at = trace[i].code;
     if (n > sizeof lines - 20) {
       write(fd, lines, n);
       n = 0;
@@ -294,14 +292,17 @@ TOGETHER void __mac_segment_load(unsigned long n, char *volatile *slot) {
     char *stub = *slot, *code = s->base;
     unsigned long i = (unsigned long)(stub - s->stubs) / STUB, at;
     const struct header *h = (const struct header *)code;
+    if (!code)
+      return;                           /* freed before this task woke: the stub comes here again */
     if (stub < s->stubs || i >= h->functions)
       return;                           /* another thread was first */
+    code += ((const struct slot *)(code + h->table))[i].code;
     at = __atomic_fetch_add(&traced, 1, __ATOMIC_RELAXED);
     if (trace && at < TRACE_MAX) {
-      trace[at].segment = (unsigned short)n;
-      trace[at].slot = (unsigned short)i;
+      trace[at].segment = n;
+      trace[at].code = (unsigned long)(code - s->base);
     }
-    *slot = code + ((const struct slot *)(code + h->table))[i].code;
+    *slot = code;
   }
 }
 
