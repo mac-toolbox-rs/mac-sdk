@@ -864,7 +864,8 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   }
 #if defined(__powerpc__)
   if (__mac_mp) {
-    __mac_mp_nanosleep(req); /* before rem: std passes the same timespec for both */
+    if (__mac_mp_nanosleep(req)) /* before rem: std passes the same timespec for both */
+      return -1;
     if (rem) {
       rem->tv_sec = 0;
       rem->tv_nsec = 0;
@@ -877,8 +878,13 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   end = __mac_microseconds() + us;
   if (us)
     yield();
-  while (__mac_microseconds() < end)
+  while (__mac_microseconds() < end) {
+#if defined(__powerpc__)
+    if (__mac_canceled())
+      return -1;
+#endif
     yield();
+  }
   if (rem) {
     rem->tv_sec = 0;
     rem->tv_nsec = 0;

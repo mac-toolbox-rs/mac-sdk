@@ -162,6 +162,8 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
     if (!c->want)
       c->want = 1;
     __mac_ring_pause(&turns);
+    if (__mac_canceled())
+      return -1;
   }
 }
 
@@ -188,6 +190,8 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);
+    if (__mac_canceled())
+      return done ? (long)done : -1;
   }
   return (long)done;
 }
@@ -448,6 +452,19 @@ int __mac_idle(void) {
   }
   inside = 0;
   return stop;
+}
+
+static volatile int cancel_io;
+
+void mac_cancel_io(int on) {
+  cancel_io = on;
+}
+
+int __mac_canceled(void) {
+  if (!cancel_io)
+    return 0;
+  errno = ECANCELED;
+  return 1;
 }
 
 /* At every read and write: a program that only copies bytes would keep the

@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <macspawn.h>
 #include <poll.h>
 #include <pty.h>
 #include <signal.h>
@@ -193,6 +194,11 @@ static void here(void) {
 
 /* ---- programs on a terminal ---- */
 
+static void cancel(int sig) {
+  (void)sig;
+  mac_cancel_io(1);
+}
+
 static int child(const char *what) {
   char b[200];
   if (!strcmp(what, "cat")) {
@@ -210,6 +216,22 @@ static int child(const char *what) {
   if (!strcmp(what, "flood"))
     for (;;)
       puts("0123456789012345678901234567890123456789");
+  if (!strcmp(what, "cancel")) {
+    /* as a shell stops a tool that it runs as a call */
+    struct timespec t = {30, 0};
+    int sleeps, reads;
+    signal(SIGINT, cancel);
+    puts("ready");
+    fflush(stdout);
+    sleeps = nanosleep(&t, NULL) == -1 && errno == ECANCELED && write(1, b, 1) == -1 && errno == ECANCELED;
+    mac_cancel_io(0);
+    puts("again");
+    fflush(stdout);
+    reads = read(0, b, 9) == -1 && errno == ECANCELED;
+    mac_cancel_io(0);
+    puts("done");
+    return sleeps && reads ? 4 : 9;
+  }
   sleep(60);
   return 0;
 }
@@ -270,6 +292,15 @@ static void programs(void) {
   type("\003");
   until("Control-C", NULL, NULL);
   check("SIGINT", waitpid(pid, &status, 0) == pid ? status : -1, SIGINT);
+  close(m);
+
+  pid = start("cancel");
+  until("waits", "ready\r\n", "ready\r\n");
+  type("\003");
+  until("a sleep is over", "again\r\n", NULL);
+  type("\003");
+  until("and a read", "done\r\n", NULL);
+  check("its status", waitpid(pid, &status, 0) == pid ? status >> 8 : -1, 4);
   close(m);
 
   pid = start("sleep");

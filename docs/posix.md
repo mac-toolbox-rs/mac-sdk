@@ -176,10 +176,14 @@ not enough of it for the program's partition (`--size`).
   `main` may not call the Toolbox.
 - **The same program twice.** Mac OS runs an application file only once.
   A tool that runs already is started from a copy of its file, in the
-  Temporary Items folder. An application with windows gives `EBUSY`.
+  Temporary Items folder. An application with windows gives `EBUSY`,
+  unless this program said with `mac_spawn_copies` that what it starts
+  are tools.
 - **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`
-  (does this child have the library?), `mac_spawn_forget` (let it run on)
-  and `mac_open` (open documents, or bring a program to the front).
+  (does this child have the library?), `mac_spawn_forget` (let it run on),
+  `mac_open` (open documents, or bring a program to the front),
+  `mac_spawn_copies` (above) and `mac_cancel_io` (end a tool that runs as
+  a call, in a `SIGINT` handler).
 - `execve` starts the program, waits for it and exits with its status.
 - `fork` is not possible: there is one address space.
 

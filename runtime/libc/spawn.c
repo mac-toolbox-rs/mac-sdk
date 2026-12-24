@@ -640,6 +640,12 @@ static int strings_in(struct sh_proc *p, char *const argv[], char *const envp[],
   return 0;
 }
 
+static int copies;
+
+void mac_spawn_copies(int on) {
+  copies = on;
+}
+
 static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_actions *a,
                  char *const argv[], char *const envp[]) {
   struct sh_table *t = __mac_sh_table(1);
@@ -659,7 +665,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   app = spec;
   if (running(&spec, &psn)) {
     /* another copy of a tool; a program with windows stays one */
-    if (!(size_flags(&spec) & modeOnlyBackground) && !attached(&psn))
+    if (!copies && !(size_flags(&spec) & modeOnlyBackground) && !attached(&psn))
       return EBUSY;
     if ((e = free_copy(&spec)) != 0)
       return e;

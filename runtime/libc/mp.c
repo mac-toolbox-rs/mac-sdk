@@ -1611,8 +1611,11 @@ int __mac_mp_nanosleep(const struct timespec *req) {
     return 0;
   }
   __mac_mp_blue_poll();
-  while (now_us() < end)
+  while (now_us() < end) {
+    if (__mac_canceled())
+      return -1;
     __mac_mp_blue_poll();
+  }
   return 0;
 }
 
