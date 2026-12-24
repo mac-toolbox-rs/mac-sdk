@@ -108,4 +108,10 @@
 #define mac_spawn_forget __mac_blue_mac_spawn_forget
 #define mac_open __mac_blue_mac_open
 #define mac_is_tool __mac_blue_mac_is_tool
+#define tcgetattr __mac_blue_tcgetattr
+#define tcsetattr __mac_blue_tcsetattr
+#define tcgetwinsize __mac_blue_tcgetwinsize
+#define tcsetwinsize __mac_blue_tcsetwinsize
+#define tcflush __mac_blue_tcflush
+#define tcdrain __mac_blue_tcdrain
 #endif

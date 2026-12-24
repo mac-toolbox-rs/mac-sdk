@@ -750,3 +750,51 @@ int mac_is_tool(const char * a0) {
   if (__mac_mp_on_task()) { struct mac_is_tool_x x; x.a0 = a0; __mac_blue_call(mac_is_tool_t, &x); return x.r; }
   return __mac_blue_mac_is_tool(a0);
 }
+
+int __mac_blue_tcgetattr(int, struct termios *);
+struct tcgetattr_x { int a0; struct termios * a1; int r; };
+static void tcgetattr_t(void *p) { struct tcgetattr_x *x = p; x->r = __mac_blue_tcgetattr(x->a0, x->a1); }
+int tcgetattr(int a0, struct termios * a1) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct tcgetattr_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(tcgetattr_t, &x); return x.r; }
+  return __mac_blue_tcgetattr(a0, a1);
+}
+
+int __mac_blue_tcsetattr(int, int, const struct termios *);
+struct tcsetattr_x { int a0; int a1; const struct termios * a2; int r; };
+static void tcsetattr_t(void *p) { struct tcsetattr_x *x = p; x->r = __mac_blue_tcsetattr(x->a0, x->a1, x->a2); }
+int tcsetattr(int a0, int a1, const struct termios * a2) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct tcsetattr_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(tcsetattr_t, &x); return x.r; }
+  return __mac_blue_tcsetattr(a0, a1, a2);
+}
+
+int __mac_blue_tcgetwinsize(int, struct winsize *);
+struct tcgetwinsize_x { int a0; struct winsize * a1; int r; };
+static void tcgetwinsize_t(void *p) { struct tcgetwinsize_x *x = p; x->r = __mac_blue_tcgetwinsize(x->a0, x->a1); }
+int tcgetwinsize(int a0, struct winsize * a1) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct tcgetwinsize_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(tcgetwinsize_t, &x); return x.r; }
+  return __mac_blue_tcgetwinsize(a0, a1);
+}
+
+int __mac_blue_tcsetwinsize(int, const struct winsize *);
+struct tcsetwinsize_x { int a0; const struct winsize * a1; int r; };
+static void tcsetwinsize_t(void *p) { struct tcsetwinsize_x *x = p; x->r = __mac_blue_tcsetwinsize(x->a0, x->a1); }
+int tcsetwinsize(int a0, const struct winsize * a1) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct tcsetwinsize_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(tcsetwinsize_t, &x); return x.r; }
+  return __mac_blue_tcsetwinsize(a0, a1);
+}
+
+int __mac_blue_tcflush(int, int);
+struct tcflush_x { int a0; int a1; int r; };
+static void tcflush_t(void *p) { struct tcflush_x *x = p; x->r = __mac_blue_tcflush(x->a0, x->a1); }
+int tcflush(int a0, int a1) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct tcflush_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(tcflush_t, &x); return x.r; }
+  return __mac_blue_tcflush(a0, a1);
+}
+
+int __mac_blue_tcdrain(int);
+struct tcdrain_x { int a0; int r; };
+static void tcdrain_t(void *p) { struct tcdrain_x *x = p; x->r = __mac_blue_tcdrain(x->a0); }
+int tcdrain(int a0) {
+  if (__mac_mp_on_task()) { struct tcdrain_x x; x.a0 = a0; __mac_blue_call_wait(tcdrain_t, &x); return x.r; }
+  return __mac_blue_tcdrain(a0);
+}

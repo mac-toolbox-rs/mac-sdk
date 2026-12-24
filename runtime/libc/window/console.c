@@ -21,7 +21,9 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+#include <signal.h>
 #include <stdio.h>
+#include <AppleEvents.h>
 #include <Dialogs.h>
 #include <Events.h>
 #include <Fonts.h>
@@ -291,6 +293,8 @@ static void update(EventRecord *ev) {
 /* What an event is for the console: a character, or one of these. */
 enum { NOTHING = -1, STOPPED = -2, ENDED = -3 };
 
+static int quitting;            /* nobody is asked to press a key at the end */
+
 static int take_event(EventRecord *ev) {
   WindowPtr w;
   switch (ev->what) {
@@ -327,6 +331,18 @@ static int take_event(EventRecord *ev) {
       break;
     }
     break;
+  case kHighLevelEvent:         /* the Finder shuts the Mac down, for one */
+    if (ev->message == kCoreEventClass && *(long *)&ev->where == kAEQuitApplication) {
+      quitting = 1;
+      if (state < 0)
+        return ENDED;
+#if defined(__powerpc__)
+      __mac_quit_asked();
+#else
+      raise(SIGTERM);
+#endif
+    }
+    break;
   }
   return NOTHING;
 }
@@ -358,10 +374,16 @@ static int next_key(void) {
       __mac_mp_wait();
     if (__mac_children && state > 0)
       __mac_children();         /* what programs in the background write */
-#endif
+    /* GetNextEvent gives other programs little time: one that a server in
+       the background started took 5 s to begin and 5 s to end while this
+       window waited for a key in front. */
+    if (!WaitNextEvent(everyEvent, &ev, (__mac_mp && state > 0) || __mac_children ? 1 : 10, NULL))
+      continue;
+#else
     SystemTask();
     if (!GetNextEvent(everyEvent, &ev))
       continue;
+#endif
     c = take_event(&ev);
     if (c != NOTHING)
       return c < 0 ? -1 : c;
@@ -483,10 +505,12 @@ void __mac_console_close(void) {
   static const char done[] = "\n[Finished: press a key or click]";
   if (state > 0) {
     put_unfinished();
-    put(done, sizeof done - 1);
     state = -1;
     eof = 0;
-    next_key();
+    if (!quitting) {
+      put(done, sizeof done - 1);
+      next_key();
+    }
     DisposeWindow(win);
   }
   state = -1;

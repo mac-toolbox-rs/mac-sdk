@@ -159,6 +159,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
         CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only $o \
           -o "$APPS/spawn$o.bin" -- -Wall -Werror tests/spawn.c >/dev/null
       done
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" --background-only \
+        -o "$APPS/pty.bin" -- -Wall -Werror tests/pty.c >/dev/null
     fi
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       --console window -o "$APPS/console-$cpu.bin" -- -Wall -Werror \
@@ -200,6 +202,9 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "libc on PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # The part of it that starts no programs.
+    python3 tools/simppc.py --files "$APPS/pty.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^all ok" "$APPS/sim.txt" || { echo "pty on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
     # A NuBus Power Mac before Mac OS 7.5.2: no DriverServicesLib, so the
     # fine clock is Microseconds, not UpTime.
     python3 tools/simppc.py --files --nubus --input "typed\nline\n" \

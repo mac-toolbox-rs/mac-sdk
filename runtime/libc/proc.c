@@ -28,6 +28,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <AppleEvents.h>
 #include <Events.h>
 #include <Files.h>
 #include <Gestalt.h>
@@ -96,6 +97,42 @@ struct sh_table *__mac_sh_table(int make) {
   return table;
 }
 
+static struct sh_ptys *ptys;
+const struct __mac_fd_ops *__mac_pty_ops;
+
+struct sh_ptys *__mac_sh_ptys(int make) {
+  struct sh_ptys *t;
+  long v;
+  if (ptys)
+    return ptys;
+  if (__mac_gestalt(SH_PTY_SELECTOR, &v) == noErr && v) {
+    if (((struct sh_ptys *)v)->magic == SH_PTY_MAGIC)
+      ptys = (struct sh_ptys *)v;
+    return ptys;
+  }
+  if (!make || !new_gestalt_value || !(t = (struct sh_ptys *)NewPtrSysClear(sizeof *t)))
+    return NULL;
+  t->magic = SH_PTY_MAGIC;
+  if (new_gestalt_value(SH_PTY_SELECTOR, (long)t) != noErr) {
+    DisposePtr((Ptr)t);
+    return NULL;
+  }
+  return ptys = t;
+}
+
+struct sh_pty *__mac_pty_of(struct sh_con *c) {
+  int i;
+  for (i = 0; ptys && i < SH_CONS; i++)
+    if (ptys->p[i].con == c)
+      return &ptys->p[i];
+  return NULL;
+}
+
+void __mac_pty_drop(struct sh_pty *p) {
+  if (!p->master && p->slaves <= 0)
+    p->con = NULL;
+}
+
 pid_t getpid(void) {
   return (pid_t)__mac_pid;
 }
@@ -104,6 +141,8 @@ pid_t getpid(void) {
 
 static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
   struct sh_con *c = obj;
+  struct sh_pty *p = __mac_pty_of(c);
+  unsigned long start = TickCount();
   int turns = 0;
   long got;
   if (n == 0)
@@ -118,9 +157,14 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
       errno = EAGAIN;
       return -1;
     }
+    /* A terminal set to give what there is: after VTIME tenths of a second. */
+    if (p && !(p->t.c_lflag & ICANON) && !p->t.c_cc[VMIN] && TickCount() - start >= 6UL * p->t.c_cc[VTIME])
+      return 0;
     if (!c->want)
       c->want = 1;
     __mac_ring_pause(&turns);
+    if (__mac_canceled())
+      return -1;
   }
 }
 
@@ -147,17 +191,27 @@ static long rcon_write(void *obj, const void *buf, size_t n, int nonblock) {
     if (k)
       turns = 0;
     __mac_ring_pause(&turns);
+    if (__mac_canceled())
+      return done ? (long)done : -1;
   }
   return (long)done;
 }
 
 static short rcon_ready(void *obj) {
   struct sh_con *c = obj;
-  return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0);
+  /* On a terminal a poll asks for the line that a read would get. */
+  if (!c->want && !c->in->len && !c->eof && __mac_pty_of(c))
+    c->want = 1;
+  return (c->in->len || c->eof ? POLLIN : 0) | (c->out->len < c->out->size ? POLLOUT : 0) |
+         (c->owner ? 0 : POLLHUP);
 }
 
 static int rcon_close(void *obj) {
-  (void)obj;
+  struct sh_pty *p = __mac_pty_of(obj);
+  if (p && p->owner == __mac_pid && p->slaves > 0) { /* the slave side of openpty */
+    p->slaves--;
+    __mac_pty_drop(p);
+  }
   return 0;
 }
 
@@ -233,6 +287,7 @@ int __mac_proc_attach(int *argc, char ***argv) {
   *v = NULL;
   if (HSetVol(NULL, me->vref, me->dir) == noErr)
     __mac_cwd_set(me->vref, me->dir);
+  __mac_sh_ptys(0);
   for (k = 0; k < me->nobjs; k++) {
     int fds[SH_FDS], n = 0;
     for (i = 0; i < SH_FDS; i++)
@@ -314,7 +369,7 @@ void __mac_proc_signals(void) {
   } else if (was != SIG_DFL && was != SIG_ERR && sig != SIGKILL) {
     signal((int)sig, was);
     raise((int)sig);
-  } else if (sig != SIGCHLD) {
+  } else if (sig != SIGCHLD && sig != SIGWINCH && sig != SIGURG && sig != SIGCONT) {
     dying = (int)sig;
     _exit(128 + (int)sig);
   }
@@ -343,16 +398,79 @@ void __mac_need_quickdraw(void) {
     InitGraf(&qd_globals.thePort);
 }
 
-/* The low-memory global WindowList. A new process does not start with 0
-   there, so its first value is kept: a program that never makes a window
-   must not come to the front (two that did stopped the Mac). */
+/* The low-memory global WindowList. In a program that never made a window it
+   is not 0 but the list of another program, the one in front, and it changes
+   with that one. Such a program must not come to the front (two that did
+   stopped the Mac), and must go on taking its quit events. So a new value
+   counts only if it is not in another program's partition. */
 #define WINDOW_LIST (*(long *)0x9D6)
 static long first_windows;
+
+static int own_windows(void) {
+  static long known;
+  static int own;
+  long list = WINDOW_LIST;
+  ProcessSerialNumber me, psn = {0, kNoProcess};
+  ProcessInfoRec info;
+  if (!list || list == first_windows)
+    return 0;
+  if (list == known)
+    return own;
+  GetCurrentProcess(&me);
+  own = 1;
+  while (own && GetNextProcess(&psn) == noErr) {
+    memset(&info, 0, sizeof info);
+    info.processInfoLength = sizeof info;
+    if (GetProcessInformation(&psn, &info) == noErr && psn.lowLongOfPSN != me.lowLongOfPSN &&
+        (unsigned long)list - (unsigned long)info.processLocation < info.processSize)
+      own = 0;
+  }
+  known = list;
+  return own;
+}
 
 /* Inside the program's own event calls (mp.c's patches of them): signals,
    the children's output, and a program that a shell started comes to the
    front when it shows its first window, as one does that the Finder
    started. */
+short __mac_wait_events(void) {
+  static int tool = -1;
+  if (tool < 0) {
+    ProcessSerialNumber psn = {0, kCurrentProcess};
+    ProcessInfoRec info;
+    memset(&info, 0, sizeof info);
+    info.processInfoLength = sizeof info;
+    tool = GetProcessInformation(&psn, &info) == noErr && (info.processMode & modeOnlyBackground);
+  }
+  if (!tool && !(__mac_me && !own_windows()))
+    return 0;
+  __mac_need_quickdraw();
+  return highLevelEventMask;
+}
+
+void __mac_quit_asked(void) {
+  void (*was)(int) = signal(SIGTERM, SIG_DFL);
+  if (was != SIG_DFL && was != SIG_IGN && was != SIG_ERR) {
+    signal(SIGTERM, was);
+    raise(SIGTERM);
+    return;
+  }
+  dying = SIGTERM;
+  _exit(128 + SIGTERM);
+}
+
+void __mac_wait_event(EventRecord *ev) {
+  AEEventHandlerUPP own;
+  long refcon;
+  if (ev->what != kHighLevelEvent)
+    return;
+  if (ev->message == kCoreEventClass && *(long *)&ev->where == kAEQuitApplication &&
+      AEGetEventHandler(kCoreEventClass, kAEQuitApplication, &own, &refcon, false) != noErr)
+    __mac_quit_asked();
+  else
+    AEProcessAppleEvent(ev);    /* one that the program has no handler for gets that answer */
+}
+
 void __mac_proc_hook(void) {
   if (__mac_children)
     __mac_children();
@@ -360,7 +478,7 @@ void __mac_proc_hook(void) {
     return;
   if (__mac_me->sig)
     __mac_proc_signals();
-  if (!__mac_me->shown && WINDOW_LIST && WINDOW_LIST != first_windows && FrontWindow()) {
+  if (!__mac_me->shown && own_windows() && FrontWindow()) {
     ProcessSerialNumber psn = {0, kCurrentProcess};
     __mac_me->shown = 1;
     SetFrontProcess(&psn);
@@ -394,10 +512,24 @@ int __mac_idle(void) {
     if (stop && __mac_children_stop)
       __mac_children_stop();
   } else {
-    WaitNextEvent(0, &ev, 1, NULL);
+    if (WaitNextEvent(__mac_wait_events(), &ev, 1, NULL))
+      __mac_wait_event(&ev);
   }
   inside = 0;
   return stop;
+}
+
+static volatile int cancel_io;
+
+void mac_cancel_io(int on) {
+  cancel_io = on;
+}
+
+int __mac_canceled(void) {
+  if (!cancel_io)
+    return 0;
+  errno = ECANCELED;
+  return 1;
 }
 
 /* At every read and write: a program that only copies bytes would keep the

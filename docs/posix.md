@@ -12,6 +12,7 @@ have the function. A program can find the failure and continue.
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
 | `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
 | `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
+| `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |
@@ -28,7 +29,7 @@ have the function. A program can find the failure and continue.
 | `mmap`, `munmap`, `msync`, `mprotect` | See [Memory mappings](#memory-mappings). |
 | `shm_open`, `shm_unlink` | A shared memory object is a file in the Temporary Items folder (in the current folder before System 7). |
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
-| `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 16 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
+| `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 64 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | PowerPC only. See [Starting programs](#starting-programs). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
@@ -59,7 +60,8 @@ have the function. A program can find the failure and continue.
 | `execve` and the other `exec` functions, on 68k | `ENOSYS` |
 | `waitpid`, on 68k | `ECHILD` |
 | `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
-| `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflow`, `tcflush`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
+| `tcgetattr`, `tcsetattr`, `tcgetwinsize`, `tcsetwinsize`, `tcdrain`, `tcflush` | `ENOTTY`, but for a terminal of `openpty` (see [Terminals](#terminals)) |
+| `tcflow`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
 | `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
 | `chroot` | `ENOSYS` |
 
@@ -151,8 +153,12 @@ change to be started so. Its parent gives it:
   A pipe is in memory that the programs share. The console is the
   parent's: what the child writes shows there, and it reads the lines
   typed there. Sockets, folders and memory files are not given;
+- a request to quit (the Finder sends it to each program when the Mac
+  shuts down) ends a tool, and a program in the console window, as
+  `SIGTERM` does, at its next wait in the library.
 - signals: `kill` of a child, and Command-period in the parent's console
-  window (`SIGINT`). The child acts on one when it calls the library.
+  window (`SIGINT`), which the programs that the child started get too.
+  A program acts on one when it calls the library.
 
 Its exit status is `waitpid`'s. A program without this library runs as if
 the Finder had started it, and its status is 0.
@@ -174,15 +180,59 @@ not enough of it for the program's partition (`--size`).
   `main` may not call the Toolbox.
 - **The same program twice.** Mac OS runs an application file only once.
   A tool that runs already is started from a copy of its file, in the
-  Temporary Items folder. An application with windows gives `EBUSY`.
+  Temporary Items folder. An application with windows gives `EBUSY`,
+  unless this program said with `mac_spawn_copies` that what it starts
+  are tools.
 - **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`
-  (does this child have the library?), `mac_spawn_forget` (let it run on)
-  and `mac_open` (open documents, or bring a program to the front).
+  (does this child have the library?), `mac_spawn_forget` (let it run on),
+  `mac_open` (open documents, or bring a program to the front),
+  `mac_spawn_copies` (above) and `mac_cancel_io` (end a tool that runs as
+  a call, in a `SIGINT` handler).
+- Mac OS closes the files that a program opened when it ends. So a child
+  that runs on after its parent (`mac_spawn_forget`) must open its own.
 - `execve` starts the program, waits for it and exits with its status.
 - `fork` is not possible: there is one address space.
 
 `tests/spawn.c` checks this. The simulators do not start programs: run it
 in Mac OS.
+
+## Terminals
+
+On PowerPC (System 7.5 or later) `openpty` (`<pty.h>`) makes a terminal
+for the programs that a program starts, as an SSH server or a terminal
+window needs:
+
+```c
+int master, slave;
+openpty(&master, &slave, NULL, NULL, &(struct winsize){24, 80});
+posix_spawn_file_actions_adddup2(&acts, slave, 0);      /* and 1 and 2 */
+posix_spawn_file_actions_addclose(&acts, master);
+posix_spawn(&pid, "/Work/brush", &acts, NULL, argv, environ);
+close(slave);
+```
+
+What the program writes to `master` is typed on the terminal, and what
+the programs on it write is read there. `poll` and `O_NONBLOCK` work on
+it. At the end of the last program on the terminal `poll` gives
+`POLLHUP`, and a read gives 0. When `master` closes, they get `SIGHUP`.
+
+- For the programs on it `isatty` is 1, `tcgetattr` and `tcsetattr` work,
+  and `TIOCGWINSZ` gives the size. It starts in line mode with echo:
+  Delete, Control-U and Control-W edit the line, Control-D ends the
+  input, and Control-C and Control-\ give `SIGINT` and `SIGQUIT` to all
+  the programs on it. `cfmakeraw` gives each key at once. The flags
+  `ICANON`, `ISIG`, `ECHO`, `ECHOE`, `ECHONL`, `IEXTEN`, `NOFLSH`,
+  `ICRNL`, `INLCR`, `IGNCR`, `OPOST` and `ONLCR` have an effect, and
+  `VMIN` when it is 0 (with `VTIME`).
+- In line mode each read gets one line, when it asks for it. What was
+  typed ahead stays for the program that reads next.
+- The program with `master` does this work in its `read`, `write` and
+  `poll` of it. So it must not stop making them while programs run there.
+- There is no job control (Control-Z does nothing), no `SIGWINCH`, and no
+  path for a terminal: `ttyname` gives `ENODEV`.
+- The Mac can have 8 consoles and terminals at the same time.
+
+`tests/pty.c` checks this.
 
 ## Folder descriptors
 
@@ -372,10 +422,11 @@ mapping is a block in the heap of the application:
 
 ## Headers
 
-The C library adds `dlfcn.h`, `sys/utsname.h`, `sys/uio.h` and the
+The C library adds `dlfcn.h`, `pty.h`, `sys/utsname.h`, `sys/uio.h` and the
 socket headers (`sys/socket.h`, `sys/un.h`, `netinet/in.h`,
 `netinet/tcp.h`, `arpa/inet.h` and `netdb.h`). Its `sys/ioctl.h` has
-`FIONREAD`, `FIONBIO` and `SIOCATMARK`. picolibc does not declare
+`FIONREAD`, `FIONBIO`, `SIOCATMARK`, `TIOCGWINSZ` and `TIOCSWINSZ`.
+picolibc does not declare
 `shm_open`, `shm_unlink`, `cfmakeraw` or `_SC_NPROCESSORS_ONLN`. Declare
 them in the program:
 

@@ -184,7 +184,7 @@ int posix_spawnattr_getsigmask(const posix_spawnattr_t *restrict a, sigset_t *re
 
 static struct sh_con *my_con;
 
-static int gone(unsigned long high, unsigned long low) {
+int __mac_sh_gone(unsigned long high, unsigned long low) {
   ProcessSerialNumber psn;
   ProcessInfoRec info;
   psn.highLongOfPSN = high;
@@ -231,36 +231,68 @@ static void serve(void) {
   errno = was;
 }
 
-/* Command-period: an interrupt for the children, as a terminal gives. */
-static void stop_children(void) {
+/* Is program i on console c, or was it started by one that is, with other
+   descriptors? With mine: also by this program. */
+static int is_on(struct sh_table *t, int i, struct sh_con *c, int mine) {
+  int turns, j, k;
+  for (turns = 0; turns < SH_PROCS; turns++) {
+    struct sh_proc *p = &t->procs[i];
+    int other = 0;
+    for (k = 0; k < p->nobjs; k++)
+      if (p->objs[k].kind == SH_CONSOLE) {
+        if (p->objs[k].p == c)
+          return 1;
+        other = 1;
+      }
+    if (other)
+      return 0;
+    if (p->parent == __mac_pid)
+      return mine;
+    for (j = 0; j < SH_PROCS && !(t->procs[j].state && t->procs[j].pid == p->parent); j++)
+      ;
+    if (j == SH_PROCS)
+      return 0;
+    i = j;
+  }
+  return 0;
+}
+
+static void signal_all(struct sh_con *c, int sig, int mine) {
   struct sh_table *t = __mac_sh_table(0);
   int i;
   for (i = 0; t && i < SH_PROCS; i++)
-    if (t->procs[i].state == SH_ATTACHED && t->procs[i].parent == __mac_pid)
-      t->procs[i].sig = SIGINT;
+    if (t->procs[i].state == SH_ATTACHED && t->procs[i].sig != SIGKILL && is_on(t, i, c, mine))
+      t->procs[i].sig = sig;
 }
 
-/* The console for a child: this program's own, or the one it has from its
-   parent. */
-static void end_children(void);
-static struct sh_con *console_for_child(void) {
+void __mac_con_signal(struct sh_con *c, int sig) {
+  signal_all(c, sig, 0);
+}
+
+/* Command-period: an interrupt for the children and for theirs, as a
+   terminal gives. */
+static void stop_children(void) {
+  signal_all(my_con, SIGINT, 1);
+}
+
+int __mac_con_busy(struct sh_con *c) {
+  struct sh_table *t = __mac_sh_table(0);
+  int j, k;
+  for (j = 0; t && j < SH_PROCS; j++)
+    if (t->procs[j].state && t->procs[j].state != SH_EXITED)
+      for (k = 0; k < t->procs[j].nobjs; k++)
+        if (t->procs[j].objs[k].p == c && !__mac_sh_gone(t->procs[j].pid_high, t->procs[j].pid))
+          return 1;
+  return 0;
+}
+
+struct sh_con *__mac_sh_new_con(void) {
   struct sh_table *t = __mac_sh_table(1);
-  int i, j, k;
-  if (my_con)
-    return my_con;
+  int i;
   for (i = 0; t && i < SH_CONS; i++) {
     struct sh_con *c = &t->cons[i];
-    int busy = 0;
-    if (c->used) {
-      if (c->owner && !gone(0, c->owner))
-        continue;
-      for (j = 0; j < SH_PROCS; j++)
-        if (t->procs[j].state && !gone(t->procs[j].pid_high, t->procs[j].pid))
-          for (k = 0; k < t->procs[j].nobjs; k++)
-            busy |= t->procs[j].objs[k].p == c;
-      if (busy)
-        continue;
-    }
+    if (c->used && ((c->owner && !__mac_sh_gone(0, c->owner)) || __mac_pty_of(c) || __mac_con_busy(c)))
+      continue;
     c->used = 1;
     if (!c->out)
       c->out = __mac_sh_new_pipe();
@@ -274,10 +306,43 @@ static struct sh_con *console_for_child(void) {
     c->out->lk = c->in->lk = 0;
     c->want = c->eof = 0;
     c->owner = __mac_pid;
-    my_con = c;
     return c;
   }
   return NULL;
+}
+
+/* A terminal for openpty, with one slave descriptor counted. Those of
+   programs that have ended are given back first. */
+struct sh_pty *__mac_pty_new(void) {
+  struct sh_ptys *t = __mac_sh_ptys(1);
+  struct sh_pty *p;
+  int i;
+  for (i = 0; t && i < SH_CONS; i++)
+    if (t->p[i].con && __mac_sh_gone(0, t->p[i].owner)) {
+      t->p[i].con->owner = 0;
+      t->p[i].con = NULL;
+    }
+  for (i = 0; t && i < SH_CONS; i++) {
+    p = &t->p[i];
+    if (p->con)
+      continue;
+    p->owner = __mac_pid;
+    p->master = p->slaves = 1;
+    p->flush = 0;
+    return (p->con = __mac_sh_new_con()) ? p : NULL;
+  }
+  return NULL;
+}
+
+/* The console for a child: this program's own, or the one it has from its
+   parent. */
+static void end_children(void);
+static struct sh_con *console_for_child(void) {
+  if (!my_con) {
+    __mac_sh_ptys(0);           /* a console that is a terminal is not free */
+    my_con = __mac_sh_new_con();
+  }
+  return my_con;
 }
 
 static void end_children(void) {
@@ -527,7 +592,7 @@ static struct sh_proc *new_proc(struct sh_table *t) {
     for (i = 0; i < SH_PROCS; i++) {
       struct sh_proc *p = &t->procs[i];
       /* The second time also those that nobody will wait for any more. */
-      if (turn && p->state && p->pid && gone(0, p->parent) && gone(p->pid_high, p->pid))
+      if (turn && p->state && p->pid && __mac_sh_gone(0, p->parent) && __mac_sh_gone(p->pid_high, p->pid))
         free_proc(p);
       if (!p->state) {
         p->state = SH_LAUNCHED;
@@ -575,6 +640,12 @@ static int strings_in(struct sh_proc *p, char *const argv[], char *const envp[],
   return 0;
 }
 
+static int copies;
+
+void mac_spawn_copies(int on) {
+  copies = on;
+}
+
 static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_actions *a,
                  char *const argv[], char *const envp[]) {
   struct sh_table *t = __mac_sh_table(1);
@@ -594,7 +665,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   app = spec;
   if (running(&spec, &psn)) {
     /* another copy of a tool; a program with windows stays one */
-    if (!(size_flags(&spec) & modeOnlyBackground) && !attached(&psn))
+    if (!copies && !(size_flags(&spec) & modeOnlyBackground) && !attached(&psn))
       return EBUSY;
     if ((e = free_copy(&spec)) != 0)
       return e;
@@ -771,7 +842,7 @@ pid_t waitpid(pid_t pid, int *status, int options) {
       if (!p->state || !p->pid || p->parent != __mac_pid || (pid > 0 && it != pid))
         continue;
       some++;
-      if (!gone(p->pid_high, p->pid))
+      if (!__mac_sh_gone(p->pid_high, p->pid))
         continue;
       state = p->state;
       if (state != SH_EXITED)   /* it ended without the library's exit */
@@ -851,7 +922,7 @@ int kill(pid_t pid, int sig) {
   if (pid == getpid() || pid == 1 || pid == 0)
     return sig ? raise(sig) : 0;
   psn.lowLongOfPSN = (unsigned long)pid;
-  if (pid < 0 || gone(0, (unsigned long)pid)) {
+  if (pid < 0 || __mac_sh_gone(0, (unsigned long)pid)) {
     if (child(pid) && !sig)
       return 0;                 /* ended, and not waited for */
     errno = ESRCH;

@@ -848,6 +848,8 @@ ssize_t read(int fd, void *buf, size_t n) {
   struct ofd *o;
 #if defined(__powerpc__)
   __mac_breathe();
+  if (__mac_canceled())
+    return -1;
 #endif
   if (fd == 0 && std_console(fd))
     return console_in(buf, n);
@@ -880,6 +882,8 @@ ssize_t write(int fd, const void *buf, size_t n) {
   struct ofd *o;
 #if defined(__powerpc__)
   __mac_breathe();
+  if (__mac_canceled())
+    return -1;
 #endif
   if (fd != 0 && std_console(fd))
     return console_out(fd, buf, n);
@@ -1222,7 +1226,7 @@ void __mac_fd_close_all(void) {
   int fd, i;
   for (i = 0; i < NFD; i++) {
     struct ofd *o = &ofds[i];
-    if (!o->used || !(o->sh || o->ops == &__mac_pipe_ops))
+    if (!o->used || !(o->sh || o->ops == &__mac_pipe_ops || (o->ops && S_ISCHR(o->ops->mode))))
       continue;
     for (fd = 0; fd < NFD; fd++)
       if (fds[fd].o == o)

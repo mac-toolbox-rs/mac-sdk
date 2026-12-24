@@ -864,7 +864,8 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   }
 #if defined(__powerpc__)
   if (__mac_mp) {
-    __mac_mp_nanosleep(req); /* before rem: std passes the same timespec for both */
+    if (__mac_mp_nanosleep(req)) /* before rem: std passes the same timespec for both */
+      return -1;
     if (rem) {
       rem->tv_sec = 0;
       rem->tv_nsec = 0;
@@ -877,8 +878,13 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   end = __mac_microseconds() + us;
   if (us)
     yield();
-  while (__mac_microseconds() < end)
+  while (__mac_microseconds() < end) {
+#if defined(__powerpc__)
+    if (__mac_canceled())
+      return -1;
+#endif
     yield();
+  }
   if (rem) {
     rem->tv_sec = 0;
     rem->tv_nsec = 0;
@@ -911,14 +917,18 @@ void __mac_wait(void) {
   now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;
+#if defined(__powerpc__)
+    short take = __mac_wait_events();
+#endif
     last = now;
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
 #if defined(__powerpc__)
-      if (__mac_me || __mac_children)
-        WaitNextEvent(0, &ev, 1, NULL); /* EventAvail gives a child no time */
-      else
+      if (take || __mac_me || __mac_children) { /* EventAvail gives a child no time */
+        if (WaitNextEvent(take, &ev, __mac_me || __mac_children, NULL))
+          __mac_wait_event(&ev);
+      } else
 #endif
         EventAvail(0, &ev);
       errno = saved;

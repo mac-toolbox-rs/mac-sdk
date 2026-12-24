@@ -41,6 +41,17 @@ int mac_spawn_forget(pid_t pid, int front);
    to the front. Gives 0, or an errno. Does not wait for the program. */
 int mac_open(const char *app, char *const docs[]);
 
+/* Tells that what this program starts are tools (on is 1), also when they
+   have a window of their own if they are opened in the Finder. So one that
+   runs already is started from a copy, where posix_spawn gives EBUSY. */
+void mac_spawn_copies(int on);
+
+/* While on is 1, each read, write and nanosleep of this program fails with
+   ECANCELED, also one that waits now. A program that runs a tool as a call
+   (a shell with tools in it) sets it in its SIGINT handler to end the tool,
+   and clears it when the tool has returned. */
+void mac_cancel_io(int on);
+
 #ifdef __cplusplus
 }
 #endif
