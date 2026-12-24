@@ -50,6 +50,7 @@
 #include <unistd.h>
 #include <Events.h>
 #include <Files.h>
+#include <Gestalt.h>
 #include <Multiprocessing.h>
 #include <DriverServices.h>
 #include <Threads.h>
@@ -1691,6 +1692,22 @@ static void io_init(void) {
     __mac_cwd_set(pb.ioWDVRefNum, pb.ioWDDirID);
 }
 
+/* AltiVec: at a switch between tasks Mac OS keeps only the vector registers
+   whose bit in VRSAVE is set. The main thread starts with one of them and a
+   task with none, and a compiler for this target need not set the bits
+   (LLVM's does not without its PPCMacVRSAVE pass). Code with vector
+   registers then loses their values now and then. So every thread marks all
+   of them. The Thread Manager leaves VRSAVE alone: the cooperative threads
+   have the main thread's. */
+/* Gestalt.h does not name them */
+enum { PROCESSOR_FEATURES = 'ppcf', HAS_VECTORS = 4 };
+static int has_vectors;
+
+static void keep_vectors(void) {
+  if (has_vectors)
+    __asm__ volatile("mtspr 256, %0" : : "r"(0xFFFFFFFFul));
+}
+
 /* The flags, for tests: bit 0 files, bit 1 sockets, bit 2 WakeUpProcess. */
 int __mac_mp_io_flags(void) {
   return __mac_mp_fm | __mac_mp_net << 1 | can_wake << 2;
@@ -1699,6 +1716,10 @@ int __mac_mp_io_flags(void) {
 void __mac_mp_init(void) {
   extern const struct __mac_stack *__mac_main_stack(void);
   extern int __mac_pool_mp_ok(void);
+  long features;
+  has_vectors = Gestalt(PROCESSOR_FEATURES, &features) == noErr &&
+                (features & 1L << HAS_VECTORS);
+  keep_vectors();
   main_stack = __mac_main_stack();
   if (__mac_thread_config_mode() != MAC_THREAD_CONFIG_AUTO)
     return;
@@ -1912,6 +1933,7 @@ static OSStatus worker_entry(void *param) {
   struct mp_thread *t = param;
   char *sp = stack_pointer();
   uint32_t s;
+  keep_vectors();
   MPSetTaskStorageValue(tls_index, (TaskStorageValue)t);
   t->hi = sp + 64;
   t->lo = t->size > LO_SLACK + TASK_RESERVE + 1024 ? sp - t->size + LO_SLACK : NULL;
