@@ -34,7 +34,9 @@ have the function. A program can find the failure and continue.
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
 | `getuid`, `geteuid`, `getgid`, `getegid` | 0. |
-| `chown`, `fchown` | They succeed when the item exists: there is one user. |
+| `getppid` | The program that started this one with `posix_spawn`, or else 1. |
+| `getpgrp`, `getpgid` | The program itself: each is the only one of its process group. |
+| `chown`, `fchown`, `lchown` | They succeed when the item exists: there is one user. |
 | `fchmod` | The same as `chmod`, for an open file. |
 | `getgroups` | No other groups (0). |
 | `umask` | It keeps the mask and gives the last one (`022` at the start). A file on the Mac has no permission bits, so the mask changes nothing. |

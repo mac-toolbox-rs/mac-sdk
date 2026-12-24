@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -73,6 +74,19 @@ static int child(int argc, char **argv) {
     printf("out\n");
     fflush(stdout);
     fprintf(stderr, "err\n");
+    return 0;
+  }
+  if (!strcmp(what, "slow")) { /* as a compiler: errors now, the rest later */
+    fprintf(stderr, "first\n");
+    sleep(2);
+    for (int i = 0; i < 3000; i++)
+      printf("line %d\n", i);
+    for (int i = 0; i < 3000; i++)
+      fprintf(stderr, "warning %d\n", i);
+    return 3;
+  }
+  if (!strcmp(what, "parent")) {
+    printf("%ld\n", (long)getppid());
     return 0;
   }
   if (!strcmp(what, "abort"))
@@ -136,6 +150,52 @@ static char *all(int fd) {
   return text;
 }
 
+/* Reads a child's output and errors together, as Rust's Command::output and
+   cargo do: poll on two pipes that do not block. */
+static void *two_pipes(void *result) {
+  int o[2], e[2], s, polls = 0;
+  size_t n[2] = {0, 0};
+  char buf[512];
+  struct pollfd f[2];
+  time_t began = time(NULL), first = 0;
+  pid_t pid;
+  pipe2(o, O_CLOEXEC);
+  pipe2(e, O_CLOEXEC);
+  pid = start(-1, o[1], e[1], "slow", NULL);
+  close(o[1]);
+  close(e[1]);
+  f[0].fd = o[0];
+  f[1].fd = e[0];
+  for (int i = 0; i < 2; i++) {
+    f[i].events = POLLIN;
+    fcntl(f[i].fd, F_SETFL, O_NONBLOCK);
+  }
+  while ((f[0].fd >= 0 || f[1].fd >= 0) && poll(f, 2, -1) > 0) {
+    polls++;
+    for (int i = 0; i < 2; i++)
+      if (f[i].fd >= 0 && f[i].revents) {
+        ssize_t k = read(f[i].fd, buf, sizeof buf);
+        if (k > 0) {
+          n[i] += (size_t)k;
+          if (i == 1 && !first)
+            first = time(NULL);
+        } else if (k == 0 || errno != EAGAIN) {
+          f[i].fd = -1;
+        }
+      }
+  }
+  close(o[0]);
+  close(e[0]);
+  s = status_of(pid);
+  /* 10 lines of 7 bytes, 90 of 8, 900 of 9, 2000 of 10; warnings: 3 more */
+  *(int *)result = WIFEXITED(s) && WEXITSTATUS(s) == 3 && n[0] == 28890 && n[1] == 6 + 28890 + 9000 &&
+                   first && time(NULL) - first >= 1 && polls > 2;
+  if (!*(int *)result)
+    printf("status %x, %lu and %lu bytes, %d polls, %ld s\n", s, (unsigned long)n[0],
+           (unsigned long)n[1], polls, (long)(time(NULL) - began));
+  return NULL;
+}
+
 static void *in_a_thread(void *result) {
   *(int *)result = status_of(start(-1, open("/dev/null", O_WRONLY | O_CLOEXEC), -1, "args", NULL));
   return NULL;
@@ -161,6 +221,20 @@ static void parent(void) {
   close(p[1]);
   t = all(p[0]);
   check("2>&1", status_of(a) == 0 && !strcmp(t, "out\nerr\n"));
+
+  s = 0;
+  two_pipes(&s);
+  check("poll on two pipes", s);
+  s = 0;
+  if (pthread_create(&th, NULL, two_pipes, &s) == 0)
+    pthread_join(th, NULL);
+  check("the same from a thread", s);
+
+  pipe2(p, O_CLOEXEC);
+  a = start(-1, p[1], -1, "parent", NULL);
+  close(p[1]);
+  t = all(p[0]);
+  check("getppid, getpgid", atol(t) == (long)getpid() && getpgid(a) == a && status_of(a) == 0);
 
   fd = open("spawn.tmp", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   write(fd, "head\n", 5);
