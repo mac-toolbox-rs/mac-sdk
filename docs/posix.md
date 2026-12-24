@@ -45,7 +45,7 @@ library then puts these folders into `/`, beside the volumes:
 | `pread`, `pwrite` | They read and write at an offset. The mark does not change. |
 | `fsync` | It writes the buffers of the file to the disk (`PBFlushFile`). |
 | `access` | It tells if the item exists. `W_OK` fails with `EACCES` for a locked file. |
-| `chmod` | It locks a file when the mode has no write permission, and unlocks it otherwise. |
+| `chmod` | It locks a file when the mode has no write permission, and unlocks it otherwise. With an execute permission it marks a file that is no program as one to run (a Finder flag), and `stat` shows it. So does `open` for a new file. |
 | `futimens` | It sets the modification date of an open file. `UTIME_NOW` and `UTIME_OMIT` work. |
 | `chdir` | It sets the current folder (`PBHSetVol`). `/`, the list of the volumes, can be the current folder too: relative paths then start with the name of a volume. The File Manager has no such folder, so its default folder stays. `..` of a volume is `/`. |
 | `realpath` | It gives the absolute POSIX path, without `.` and `..`. The item must exist. |
@@ -230,6 +230,11 @@ not enough of it for the program's partition (`--size`).
   its `main` runs in a preemptive task of Multiprocessing Services, and
   the other programs go on beside it. The source does not change, but
   `main` may not call the Toolbox.
+- **Scripts.** A text file that begins with `#!PROGRAM WORDS` starts that
+  program, as on Unix: with the words as one argument, the script's path
+  and its arguments. The line may end with CR. `#!/usr/bin/env NAME` starts
+  `NAME` from `PATH`. A script runs also without `chmod +x`, which many
+  ways to copy a file lose. Other text files give `ENOEXEC`.
 - **The same program twice.** Mac OS runs an application file only once.
   A tool that runs already is started from a copy of its file, in the
   Temporary Items folder. An application with windows gives `EBUSY`,

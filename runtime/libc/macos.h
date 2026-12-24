@@ -127,6 +127,10 @@ OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len);
 
 /* Sets the type and the creator of the file of a Mac path (fd.c). */
 void __mac_set_type(StringPtr name, OSType type, OSType creator);
+/* The Finder flag that says "a file to run" of a file that is no program, for
+   chmod +x: the Finder uses this bit (kIsShared) only for programs. */
+#define MAC_EXEC 0x0040
+void __mac_set_exec(StringPtr name, int on);
 
 /* The File Manager reference number of file descriptor fd, or 0 when fd
    is not an open file (the console, or a closed descriptor). */

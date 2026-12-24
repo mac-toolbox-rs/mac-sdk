@@ -178,7 +178,7 @@ static void fill_stat(const CInfoPBRec *pb, struct stat *st) {
     OSType type = pb->hFileInfo.ioFlFndrInfo.fdType;
     st->st_mode = (type == 'fifo' ? S_IFIFO : S_IFREG) |
                   ((pb->hFileInfo.ioFlAttrib & ATTR_LOCKED) ? 0444 : 0644);
-    if (type == 'APPL' || type == 'appe')       /* what posix_spawn starts */
+    if (type == 'APPL' || type == 'appe' || (pb->hFileInfo.ioFlFndrInfo.fdFlags & MAC_EXEC))
       st->st_mode |= 0111;
     st->st_ino = (ino_t)pb->hFileInfo.ioDirID;
     st->st_size = pb->hFileInfo.ioFlLgLen;
@@ -389,7 +389,8 @@ int access(const char *path, int mode) {
 }
 
 /* Locks a file when mode has no write permission, and unlocks it
-   otherwise. A folder cannot be locked here. */
+   otherwise. A folder cannot be locked here. Marks it as one to run
+   (MAC_EXEC), or not: an unlocked file, so that comes before the lock. */
 int chmod(const char *path, mode_t mode) {
   CInfoPBRec pb;
   Str255 name;
@@ -406,6 +407,12 @@ int chmod(const char *path, mode_t mode) {
     memset(&hp, 0, sizeof hp);
     hp.fileParam.ioNamePtr = name;
     __mac_cwd(&hp.fileParam.ioVRefNum, &hp.fileParam.ioDirID);
+    if (!(pb.hFileInfo.ioFlFndrInfo.fdFlags & MAC_EXEC) != !(mode & 0111)) {
+      HParamBlockRec un = hp;
+      if (pb.hFileInfo.ioFlAttrib & ATTR_LOCKED)
+        FMPB(PBHRstFLockSync, &un);
+      __mac_set_exec(name, (mode & 0111) != 0);
+    }
     err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
     if (err == fnfErr && __mac_replace_overlap(g)) {
       /* a rename replaced the file meanwhile (mp.h) */

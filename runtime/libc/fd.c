@@ -448,6 +448,27 @@ static OSErr new_file(StringPtr name) {
   return err;
 }
 
+/* Marks the file name in the library's current folder as one to run, or not
+   (MAC_EXEC, macos.h). Programs are marked by their type. */
+void __mac_set_exec(StringPtr name, int on) {
+  HParamBlockRec pb;
+  short vref;
+  long dir;
+  if (!__mac_has_hfs())
+    return;
+  __mac_cwd(&vref, &dir);
+  memset(&pb, 0, sizeof pb);
+  pb.fileParam.ioNamePtr = name;
+  pb.fileParam.ioVRefNum = vref;
+  pb.fileParam.ioDirID = dir;
+  if (FMPB(PBHGetFInfoSync, &pb) != noErr || pb.fileParam.ioFlFndrInfo.fdType == 'APPL' ||
+      pb.fileParam.ioFlFndrInfo.fdType == 'appe' || !(pb.fileParam.ioFlFndrInfo.fdFlags & MAC_EXEC) == !on)
+    return;
+  pb.fileParam.ioFlFndrInfo.fdFlags ^= MAC_EXEC;
+  pb.fileParam.ioDirID = dir;
+  FMPB(PBHSetFInfoSync, &pb);
+}
+
 void __mac_set_type(StringPtr name, OSType type, OSType creator) {
   HParamBlockRec pb;
   short vref;
@@ -472,12 +493,18 @@ int open(const char *path, int flags, ...) {
   Str255 name;
   HParamBlockRec pb;
   OSErr err;
-  int fd, acc = flags & O_ACCMODE, rsrc, made;
+  int fd, acc = flags & O_ACCMODE, rsrc, made, exec = 0;
   char file[PATH_MAX];
   size_t len = fork_suffix(path, &rsrc);
   short vref;
   long dir;
 
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    exec = (va_arg(ap, int) & 0111) != 0;
+    va_end(ap);
+  }
   if (len != strlen(path)) {
     if (len >= sizeof file) {
       errno = ENAMETOOLONG;
@@ -498,6 +525,8 @@ int open(const char *path, int flags, ...) {
     return -1;
   if (made) {
     __mac_set_type(name, _ftype, _fcreator);
+    if (exec)
+      __mac_set_exec(name, 1);
   } else {
     /* A named pipe (mkfifo) is a file of type 'fifo' (unix.c), which only
        the main thread may open. A folder gives a folder descriptor (at.c). */
@@ -538,6 +567,8 @@ int open(const char *path, int flags, ...) {
         return fail(err);
     } else if (err != noErr) {
       return fail(err);
+    } else if (exec) {
+      __mac_set_exec(name, 1);
     }
   }
   memset(&pb, 0, sizeof pb);
