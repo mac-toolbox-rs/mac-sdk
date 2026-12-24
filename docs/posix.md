@@ -12,6 +12,7 @@ have the function. A program can find the failure and continue.
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
 | `open` | A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
 | `openat`, `unlinkat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
+| `opendir` | The items of `/` are the volumes. |
 | `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |

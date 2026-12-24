@@ -409,6 +409,13 @@ int main(int argc, char **argv) {
     check("readdir", seen == 3);
     if (d)
       closedir(d);
+    d = opendir("/");
+    seen = 0;
+    while (d && (e = readdir(d)) != NULL)
+      seen += strcmp(e->d_name, "Sim") == 0 && e->d_type == DT_DIR ? 1 : 8;
+    check("readdir of the volumes", seen == 1);
+    if (d)
+      closedir(d);
     check("rmdir not empty", rmdir("dir") != 0 && errno == ENOTEMPTY);
     remove("dir/one.txt");
     remove("dir/two.txt");

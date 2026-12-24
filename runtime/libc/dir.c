@@ -13,6 +13,10 @@
 #include "mp.h"
 
 #define ATTR_DIR 0x10
+/* "/", whose items are the volumes: the ID that the File Manager gives as
+   the parent of each volume's root (2). */
+#define ALL_VOLUMES 1
+#define VOLUME_ROOT 2
 
 /* The DIR fields: fd holds the volume reference number, count the folder's
    directory ID and offset the index of the next item (from 1). */
@@ -30,10 +34,16 @@ DIR *opendir(const char *path) {
   Str255 name;
   struct mac_dir *m;
   DIR *d;
-  OSErr err = __mac_cat_info(path, &pb, name);
-  if (err != noErr) {
-    errno = __mac_errno(err);
-    return NULL;
+  if (path[0] == '/' && path[strspn(path, "/")] == 0) {
+    pb.dirInfo.ioVRefNum = 0;
+    pb.dirInfo.ioDrDirID = ALL_VOLUMES;
+    pb.dirInfo.ioFlAttrib = ATTR_DIR;
+  } else {
+    OSErr err = __mac_cat_info(path, &pb, name);
+    if (err != noErr) {
+      errno = __mac_errno(err);
+      return NULL;
+    }
   }
   if (!(pb.dirInfo.ioFlAttrib & ATTR_DIR)) {
     errno = ENOTDIR;
@@ -66,7 +76,10 @@ struct snap {
 
 /* One reading of the folder's items, or NULL with errno. */
 struct cat_call {
-  CInfoPBRec pb;
+  union {
+    CInfoPBRec pb;
+    HParamBlockRec vol;
+  };
   Str255 name;
 };
 
@@ -100,6 +113,18 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     OSErr err;
     unsigned long id;
 #define pb (*pbp)
+    if (d->count == ALL_VOLUMES) {
+      memset(&c->vol, 0, sizeof c->vol);
+      c->vol.volumeParam.ioNamePtr = name;
+      c->vol.volumeParam.ioVolIndex = index;
+      err = FMPB(PBHGetVInfoSync, &c->vol);
+      if (err == nsvErr)
+        break;
+      /* as the root folder of the volume */
+      pb.dirInfo.ioFlAttrib = ATTR_DIR;
+      pb.dirInfo.ioDrDirID = VOLUME_ROOT;
+      goto read;
+    }
     memset(&pb, 0, sizeof pb);
     pb.dirInfo.ioNamePtr = name;
     pb.dirInfo.ioVRefNum = (short)d->fd;
@@ -108,6 +133,7 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     err = FMPB(PBGetCatInfoSync, &pb);
     if (err == fnfErr)
       break;
+  read:
     if (err != noErr) {
       free(sn);
       errno = __mac_errno(err);
