@@ -3,11 +3,17 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "macos.h"
 #include "mp.h"
+#if defined(__powerpc__)
+#include <Folders.h>
+#include <Gestalt.h>
+#include "proc.h"
+#endif
 
 /* The File Manager calls here name the library's current folder (mp.h;
    0 and 0, the default folder, outside MP mode), with the H calls, which
@@ -38,12 +44,20 @@ OSErr __mac_delete(StringPtr name) {
   return err;
 }
 
+#if defined(__powerpc__)
+static int put_away(const char *path);
+#endif
+
 int unlink(const char *path) {
   Str255 name;
   OSErr err;
   if (__mac_path(path, name) < 0)
     return -1;
   err = __mac_delete(name);
+#if defined(__powerpc__)
+  if (err == fBsyErr && put_away(path) == 0)
+    return 0;
+#endif
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
@@ -333,7 +347,7 @@ int rename(const char *from, const char *to) {
    empty path, a volume, or a path that ends in "..". */
 static int place_of(const char *path, struct place *p) {
   unsigned i;
-  if (__mac_path(path, p->name) < 0)
+  if (__mac_path_for(path, p->name, MAC_PATH_RENAME) < 0)
     return -1;
   if (p->name[0] == 0) {
     errno = ENOENT;
@@ -379,13 +393,166 @@ static OSErr change_case(struct place *p, struct place *to, int *two) {
   return err;
 }
 
+static int rename_places(struct place src, struct place dst);
+static int rename_long(struct place src, const char *from, const char *to);
+
+/* The length of a path's last part; *leaf is where it starts. */
+static unsigned leaf_of(const char *path, const char **leaf) {
+  const char *end = path + strlen(path), *p;
+  while (end > path && end[-1] == '/')
+    end--;
+  for (p = end; p > path && p[-1] != '/'; p--)
+    ;
+  *leaf = p;
+  return (unsigned)(end - p);
+}
+
+/* Tells if a path's last part is a name for longname.c. */
+static int long_leaf(const char *path) {
+  const char *leaf;
+  return leaf_of(path, &leaf) > 31 && (strchr(path, '/') || !strchr(path, ':')) && __mac_long_names();
+}
+
 static int rename_locked(const char *from, const char *to) {
-  struct place src, dst, first, old;
+  struct place src, dst;
+  if (place_of(from, &src) < 0)
+    return -1;
+  if (long_leaf(from) || long_leaf(to))
+    return rename_long(src, from, to);
+  return place_of(to, &dst) < 0 ? -1 : rename_places(src, dst);
+}
+
+/* A free name ("~rename00") in the folder of path, as a place. */
+static int free_place(const char *path, struct place *p) {
+  char tmp[PATH_MAX];
+  const char *leaf;
+  struct place at;
+  struct item it;
+  size_t head;
+  OSErr err;
+  int i;
+  leaf_of(path, &leaf);
+  head = (size_t)(leaf - path);
+  if (head + sizeof "./~rename00" > sizeof tmp) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  memcpy(tmp, path, head);
+  if (!head) {
+    memcpy(tmp, "./", 2);
+    head = 2;
+  }
+  for (i = 0; i < 100; i++) {
+    memcpy(tmp + head, "~rename", 7);
+    tmp[head + 7] = (char)('0' + i / 10);
+    tmp[head + 8] = (char)('0' + i % 10);
+    tmp[head + 9] = 0;
+    if (place_of(tmp, p) < 0)
+      return -1;
+    at = *p;
+    err = find_folder(&at);
+    if (err == noErr)
+      err = look(&at, &it);
+    if (err == fnfErr)
+      return 0;
+    if (err != noErr)
+      return fail(err);
+  }
+  errno = EEXIST;
+  return -1;
+}
+
+/* Moves the item at p to path, where there is none. An item gets a long
+   name in its new folder, by way of a free short name. */
+static int put_at(struct place p, const char *path) {
+  struct place at;
+  const char *leaf;
+  unsigned len = leaf_of(path, &leaf);
+  OSErr err;
+  if (!long_leaf(path))
+    return place_of(path, &at) < 0 ? -1 : rename_places(p, at);
+  if (free_place(path, &at) < 0 || rename_places(p, at) < 0)
+    return -1;
+  err = __mac_long_rename(at.name, leaf, len);
+  return err == noErr ? 0 : fail(err);
+}
+
+/* rename when the old or the new name has more than 31 characters
+   (longname.c). No item can get the alias of another one, not even after
+   that one has a new name. So the steps are those above, but each name on
+   the way is a free short one, and the undoing gives the long names back. */
+static int rename_long(struct place src, const char *from, const char *to) {
+  struct place dst, a, b, old, now;
+  struct item si, di;
+  const char *leaf;
+  unsigned len = leaf_of(to, &leaf);
+  OSErr err;
+  int there, e;
+  a = src;
+  err = find_folder(&a);
+  if (err == noErr)
+    err = look(&a, &si);
+  if (err != noErr)
+    return fail(err);
+  if (place_of(to, &dst) == 0) {
+    b = dst;
+    err = find_folder(&b);
+    if (err == noErr && a.vref != b.vref) {
+      errno = EXDEV;
+      return -1;
+    }
+    if (err == noErr)
+      err = look(&b, &di);
+    if (err != noErr && err != fnfErr)
+      return fail(err);
+    there = err == noErr;
+  } else if (errno == ENOENT) {
+    there = 0;
+  } else {
+    return -1;
+  }
+  if (there && si.folder == di.folder && si.id == di.id && a.dir == b.dir) {
+    /* The item itself: perhaps the letter case changes. */
+    if (!long_leaf(to))
+      return rename_places(src, dst);
+    err = __mac_long_rename(src.name, leaf, len);
+    return err == noErr ? 0 : fail(err);
+  }
+  if (there && di.folder != si.folder) {
+    errno = di.folder ? EISDIR : ENOTDIR;
+    return -1;
+  }
+  if (there && di.items) {
+    errno = ENOTEMPTY;
+    return -1;
+  }
+  if (there && (free_place(to, &old) < 0 || rename_places(dst, old) < 0))
+    return -1;
+  if (put_at(src, to) == 0) {
+    if (!there)
+      return 0;
+    a = old;
+    err = delete_item(&a);
+    if (err == noErr)
+      return 0;
+    fail(err);
+    e = errno;
+    if (place_of(to, &now) == 0)
+      put_at(now, from);
+  } else {
+    e = errno;
+  }
+  if (there)
+    put_at(old, to);
+  errno = e;
+  return -1;
+}
+
+static int rename_places(struct place src, struct place dst) {
+  struct place first, old;
   struct item si, di;
   OSErr err;
   int there;
-  if (place_of(from, &src) < 0 || place_of(to, &dst) < 0)
-    return -1;
   if (src.keep == dst.keep && memcmp(src.name + 1, dst.name + 1, src.keep) == 0) {
     /* In one folder. Rename gives dupFNErr when an item has the new name.
        It changes nothing then. */
@@ -454,3 +621,96 @@ static int rename_locked(const char *from, const char *to) {
   }
   return 0;
 }
+
+/* ---- a file that is deleted while it is open ---- */
+
+#if defined(__powerpc__)
+/* On Unix the name of a deleted file goes at once, and the file when it is
+   closed: rustc deletes its lock files so, and mkstemp's callers their files.
+   Mac OS deletes no open file. So when this program alone has the file open,
+   the file moves to the Temporary Items folder of its volume under a free name
+   (without one it stays in its folder), and is deleted after the close (fd.c).
+   After a crash the Mac puts what is in that folder in the Trash when it
+   starts again. */
+enum { AWAY = 16 };
+static struct away {
+  volatile long used;           /* 1: being filled in, 2: a file */
+  struct place p;
+} away[AWAY];
+volatile long __mac_away;
+
+struct temp_items {
+  short vref;
+  long dir;
+};
+static void find_temp_items(void *arg) {
+  struct temp_items *t = arg;
+  long attr;
+  short vref;
+  t->dir = 0;
+  if (__mac_gestalt(gestaltFindFolderAttr, &attr) == noErr && (attr & 1) &&
+      FindFolder(t->vref, kTemporaryFolderType, true, &vref, &t->dir) == noErr && vref != t->vref)
+    t->dir = 0;
+}
+
+static int put_away(const char *path) {
+  struct place p;
+  struct item it;
+  struct __mac_file_id id;
+  struct temp_items t;
+  int i, done = -1;
+  if (!__mac_has_hfs() || place_of(path, &p) < 0 || find_folder(&p) != noErr || look(&p, &it) != noErr || it.folder)
+    return -1;
+  id.vref = p.vref;
+  id.num = it.id;
+  if (!__mac_fd_only_here(&id))
+    return -1;
+  for (i = 0; i < AWAY; i++) {
+    long no = 0;
+    if (__atomic_compare_exchange_n(&away[i].used, &no, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      break;
+  }
+  if (i == AWAY)
+    return -1;
+  t.vref = p.vref;
+  if (__mac_mp_on_task())
+    __mac_blue_call(find_temp_items, &t);
+  else
+    find_temp_items(&t);
+  __mac_replace_lock(1);
+  __mac_cat_change_begin();
+  if (name_aside(&p) == noErr) {
+    if (t.dir)
+      while (move(&p, t.dir) == dupFNErr && name_aside(&p) == noErr)
+        ;
+    done = 0;
+  }
+  __mac_cat_change_end();
+  __mac_replace_lock(0);
+  if (done == 0) {
+    away[i].p = p;
+    __atomic_add_fetch(&__mac_away, 1, __ATOMIC_ACQ_REL);
+  }
+  __atomic_store_n(&away[i].used, done == 0 ? 2 : 0, __ATOMIC_RELEASE);
+  return done;
+}
+
+void __mac_away_delete(void) {
+  int i;
+  for (i = 0; i < AWAY; i++) {
+    long file = 2;
+    OSErr err;
+    if (!__atomic_compare_exchange_n(&away[i].used, &file, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      continue;
+    __mac_cat_change_begin();
+    err = delete_item(&away[i].p);
+    __mac_cat_change_end();
+    if (err == fBsyErr) {       /* another descriptor has it still */
+      __atomic_store_n(&away[i].used, 2, __ATOMIC_RELEASE);
+      continue;
+    }
+    __atomic_sub_fetch(&__mac_away, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&away[i].used, 0, __ATOMIC_RELEASE);
+  }
+}
+#endif

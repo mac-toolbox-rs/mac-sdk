@@ -76,7 +76,21 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
   OSErr err;
   short vref;
   long dir;
+  int is;
   memset(pb, 0, sizeof *pb);
+  if ((is = __mac_is_root(path)) != 0) {    /* a folder, with the startup disk's dates */
+    HParamBlockRec vp;
+    name[0] = 0;
+    memset(&vp, 0, sizeof vp);
+    vp.volumeParam.ioVolIndex = 1;
+    if (FMPB(PBHGetVInfoSync, &vp) == noErr) {
+      pb->dirInfo.ioDrCrDat = vp.volumeParam.ioVCrDate;
+      pb->dirInfo.ioDrMdDat = vp.volumeParam.ioVLsMod;
+    }
+    pb->dirInfo.ioFlAttrib = ATTR_DIR;
+    pb->dirInfo.ioDrDirID = ROOT_ID(is);
+    return noErr;
+  }
   if (path[0] == 0 || (path[0] == '.' && path[1] == 0)) {
     /* The current folder itself. */
     if (!__mac_has_hfs())
@@ -86,7 +100,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
     pb->dirInfo.ioFDirIndex = -1;
   } else {
     if (__mac_path(path, name) < 0)
-      return bdNamErr;
+      return errno == ENOENT ? fnfErr : bdNamErr;
     pb->hFileInfo.ioNamePtr = name;
   }
   if (!__mac_has_hfs()) {
@@ -161,8 +175,11 @@ static void fill_stat(const CInfoPBRec *pb, struct stat *st) {
     cr = pb->dirInfo.ioDrCrDat;
     md = pb->dirInfo.ioDrMdDat;
   } else {
-    st->st_mode = (pb->hFileInfo.ioFlFndrInfo.fdType == 'fifo' ? S_IFIFO : S_IFREG) |
+    OSType type = pb->hFileInfo.ioFlFndrInfo.fdType;
+    st->st_mode = (type == 'fifo' ? S_IFIFO : S_IFREG) |
                   ((pb->hFileInfo.ioFlAttrib & ATTR_LOCKED) ? 0444 : 0644);
+    if (type == 'APPL' || type == 'appe')       /* what posix_spawn starts */
+      st->st_mode |= 0111;
     st->st_ino = (ino_t)pb->hFileInfo.ioDirID;
     st->st_size = pb->hFileInfo.ioFlLgLen;
     st->st_blocks = (pb->hFileInfo.ioFlPyLen + 511) / 512;
@@ -184,7 +201,13 @@ static int fail(OSErr err) {
 int stat(const char *restrict path, struct stat *restrict st) {
   CInfoPBRec pb;
   Str255 name;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err;
+  if (strcmp(path, "/dev/null") == 0 || strcmp(path, "/dev/tty") == 0) {
+    memset(st, 0, sizeof *st);  /* open has them, the disk does not */
+    st->st_mode = S_IFCHR | 0666;
+    return 0;
+  }
+  err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
   fill_stat(&pb, st);
@@ -196,15 +219,15 @@ int lstat(const char *restrict path, struct stat *restrict st) {
   return stat(path, st);
 }
 
-/* Gets the information of an open file. The console descriptors 0 to 2
-   are character devices. */
+/* Gets the information of an open file. A console descriptor is a
+   character device. */
 int fstat(int fd, struct stat *st) {
   FCBPBRec fcb;
   CInfoPBRec pb;
   Str255 name;
   OSErr err;
   short ref;
-  if (fd >= 0 && fd < 3) {
+  if (__mac_fd_console(fd)) {
     memset(st, 0, sizeof *st);
     st->st_mode = S_IFCHR | 0666;
     return 0;
@@ -263,9 +286,15 @@ int mkdir(const char *path, mode_t mode) {
   HParamBlockRec pb;
   Str255 name;
   OSErr err;
+  int made;
   (void)mode;
-  if (__mac_path(path, name) < 0)
+  if (__mac_is_root(path)) {
+    errno = EEXIST;
     return -1;
+  }
+  made = __mac_path_for(path, name, MAC_PATH_FOLDER);
+  if (made)
+    return made < 0 ? -1 : 0;
   memset(&pb, 0, sizeof pb);
   pb.fileParam.ioNamePtr = name;
   __mac_cwd(&pb.fileParam.ioVRefNum, &pb.fileParam.ioDirID);
@@ -311,6 +340,10 @@ int utime(const char *path, const struct utimbuf *times) {
   OSErr err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
+  if (__mac_is_root(path)) {
+    errno = EPERM;
+    return -1;
+  }
   if (times) {
     date = __mac_time_to_date(times->modtime);
   } else {

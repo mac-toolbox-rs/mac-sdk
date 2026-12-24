@@ -230,6 +230,8 @@ void __mac_blue_yield(void);
    tasks that died, lets the other programs run about once a tick, and gives
    the processor to the tasks. */
 void __mac_mp_blue_poll(void);
+/* The same without the event call: the caller makes one that sleeps. */
+void __mac_mp_serve_poll(void);
 
 /* The number of MP tasks not yet ended (thread.c's __mac_threads_running). */
 int __mac_mp_threads_running(void);

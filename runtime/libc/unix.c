@@ -527,9 +527,15 @@ static const struct __mac_fd_ops fifo_ops = {fifo_read, fifo_write, fifo_ready, 
 int mkfifo(const char *path, mode_t mode) {
   Str255 name;
   OSErr err;
+  int made;
   (void)mode;
-  if (__mac_path(path, name) < 0)
+  made = __mac_path_for(path, name, MAC_PATH_FILE);
+  if (made < 0)
     return -1;
+  if (made) {
+    __mac_set_type(name, 'fifo', 'ttxt');
+    return 0;
+  }
   __mac_create_begin(); /* not inside a listing or a rename (mp.h) */
   err = Create(name, 0, 'ttxt', 'fifo');
   __mac_create_end();

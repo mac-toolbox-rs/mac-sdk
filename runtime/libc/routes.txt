@@ -95,7 +95,28 @@ mprotect|int|void *,size_t,int
 openat|int|VARARGS|wait
 unlinkat|int|int,const char *,int|fm
 fchmodat|int|int,const char *,mode_t,int|fm
+fstatat|int|int,const char *,struct stat *,int|fm
+mkdirat|int|int,const char *,mode_t|fm
+renameat|int|int,const char *,int,const char *|fm
+readlinkat|ssize_t|int,const char *,char *,size_t|fm
+fchdir|int|int
 fdopendir|DIR *|int|fm
 truncate|int|const char *,off_t|wait,fm
 utimes|int|const char *,const struct timeval *|fm
 statvfs|int|const char *,struct statvfs *|fm
+fstatvfs|int|int,struct statvfs *|fd
+# spawn.c: posix_spawn opens files and launches; waitpid waits.
+posix_spawn|int|pid_t *,const char *,const posix_spawn_file_actions_t *,const posix_spawnattr_t *,char *const *,char *const *
+posix_spawnp|int|pid_t *,const char *,const posix_spawn_file_actions_t *,const posix_spawnattr_t *,char *const *,char *const *
+waitpid|pid_t|pid_t,int *,int|wait
+kill|int|pid_t,int
+mac_spawn_kind|int|pid_t,int|wait
+mac_spawn_forget|int|pid_t,int
+mac_open|int|const char *,char *const *
+mac_is_tool|int|const char *
+tcgetattr|int|int,struct termios *|fd
+tcsetattr|int|int,int,const struct termios *|fd
+tcgetwinsize|int|int,struct winsize *|fd
+tcsetwinsize|int|int,const struct winsize *|fd
+tcflush|int|int,int|fd
+tcdrain|int|int|wait

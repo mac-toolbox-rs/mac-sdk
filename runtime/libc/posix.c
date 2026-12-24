@@ -4,8 +4,9 @@
  * sigaction, the terminal functions, the process functions (fork,
  * waitpid, posix_spawn, pause). The dynamic loader functions are in dlfcn.c.
  *
- * The Mac has one user, no processes for a program to start, no
- * terminals and no pipes. The functions for these things fail with the usual error, so that a
+ * The Mac has one user and no terminals, and only PowerPC programs start
+ * others (spawn.c). The
+ * functions for these things fail with the usual error, so that a
  * program can find out and continue (docs/posix.md).
  *
  * Copyright (C) clang-retro contributors.
@@ -30,6 +31,7 @@
 #include <Gestalt.h>
 #include "macos.h"
 #include "mp.h"
+#include "proc.h"
 
 /* The ioctl request for the number of bytes that a read can get, as on
    Linux. */
@@ -65,7 +67,16 @@ int chdir(const char *path) {
   CInfoPBRec pb;
   WDPBRec wd;
   Str255 name;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err;
+  int is = __mac_is_root(path);
+  if (is) {
+    /* First what the program itself did to the default folder: found later,
+       it would count as a change after this one. */
+    __mac_cwd(&wd.ioVRefNum, &wd.ioWDDirID);
+    __mac_at_root = is;
+    return 0;
+  }
+  err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
   if (!(pb.hFileInfo.ioFlAttrib & 0x10)) {
@@ -79,13 +90,15 @@ int chdir(const char *path) {
   if (err != noErr)
     return fail(err);
   __mac_cwd_set(wd.ioVRefNum, wd.ioWDDirID);
+  __mac_at_root = 0;
   return 0;
 }
 
 /* Puts the absolute POSIX path of an item that exists in resolved (of
    PATH_MAX bytes), or in a new block from malloc when resolved is NULL.
    The path has no "." or ".." parts. The Mac has no symbolic links, so
-   nothing else changes. */
+   nothing else changes, but with a Unix root (root.c) an item has one path:
+   "/usr/bin/ls" for "/bin/ls". */
 char *realpath(const char *restrict path, char *restrict resolved) {
   char *out = resolved;
   size_t n = 0;
@@ -101,6 +114,38 @@ char *realpath(const char *restrict path, char *restrict resolved) {
   }
   if (stat(path, &st) != 0)
     return NULL;
+  if (__mac_root()) {
+    CInfoPBRec pb;
+    Str255 name;
+    const char *last;
+    size_t len = strlen(path);
+    OSErr err;
+    if (!S_ISDIR(st.st_mode)) { /* a file: its folder's path and its name */
+      last = strrchr(path, '/');
+      last = last ? last + 1 : strchr(path, ':') ? NULL : path;
+    } else {
+      last = "";
+    }
+    err = last ? __mac_cat_info(path, &pb, name) : fnfErr;
+    if (err == noErr && !out && !(out = malloc(PATH_MAX))) {
+      errno = ENOMEM;
+      return NULL;
+    }
+    if (err == noErr && __mac_folder_path(pb.hFileInfo.ioVRefNum,
+                                          *last ? pb.hFileInfo.ioFlParID : pb.dirInfo.ioDrDirID, out, PATH_MAX)) {
+      len = strlen(out);
+      if (*last) {
+        if (len + 1 + strlen(last) >= PATH_MAX) {
+          errno = ENAMETOOLONG;
+          goto failed;
+        }
+        if (len > 1)
+          out[len++] = '/';
+        strcpy(out + len, last);
+      }
+      return out;
+    }
+  }
   if (!out && !(out = malloc(PATH_MAX))) {
     errno = ENOMEM;
     return NULL;
@@ -109,6 +154,8 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     if (!getcwd(out, PATH_MAX))
       goto failed;
     n = strlen(out);
+    if (n == 1)
+      n = 0;                    /* "/" */
   }
   while (*p) {
     size_t len = 0;
@@ -119,12 +166,9 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     if (len == 0 || (len == 1 && p[0] == '.')) {
       /* nothing */
     } else if (len == 2 && p[0] == '.' && p[1] == '.') {
-      /* Up one level, but not above the volume. */
-      size_t at = n;
-      while (at > 0 && out[at - 1] != '/')
-        at--;
-      if (at > 1)
-        n = at - 1;
+      /* Up one level; "/" is its own parent. */
+      while (n > 0 && out[--n] != '/')
+        ;
     } else {
       if (n + 1 + len + 1 > PATH_MAX) {
         errno = ENAMETOOLONG;
@@ -159,6 +203,24 @@ ssize_t readlink(const char *restrict path, char *restrict buf, size_t size) {
 
 /* The one user of the Mac is user 0. */
 uid_t getuid(void) { return 0; }
+
+/* The program that started this one with posix_spawn, or else 1. */
+pid_t getppid(void) {
+#if defined(__powerpc__)
+  struct sh_proc *me = __mac_me;
+  if (me)
+    return (pid_t)me->parent;
+#endif
+  return 1;
+}
+
+/* Each program is the only one of its process group. */
+pid_t getpgrp(void) { return getpid(); }
+pid_t getpgid(pid_t pid) {
+  if (pid == 0 || pid == getpid())
+    return getpid();
+  return kill(pid, 0) == 0 ? pid : -1;
+}
 
 /* The one user of the Mac is user 0. */
 uid_t geteuid(void) { return 0; }
@@ -218,25 +280,36 @@ long sysconf(int name) {
   }
 }
 
-/* Locks a file for this program: there is no other program that uses
-   the lock, so the lock always succeeds. */
-int flock(int fd, int op) {
-  (void)op;
-  if (fd >= 3 && !__mac_fd_ref(fd)) {
-    errno = EBADF;
-    return -1;
-  }
-  return 0;
-}
-
 /* Gives the poll events of one descriptor that are true now. Files and
    the console are always ready: a read of the console waits for a
    line. Pipes and sockets tell for themselves. */
+#if defined(__powerpc__)
+/* The terminal (openpty) that a descriptor of either side names, or NULL:
+   the console of a program that the Finder started, and that program's
+   children, is not one. */
+static struct sh_pty *terminal(int fd) {
+  const struct __mac_fd_ops *ops;
+  void *obj, *h;
+  struct sh_pty *p = NULL;
+  if (fd < 0 || !(h = __mac_fd_hold(fd, &ops, &obj)))
+    return NULL;
+  if (ops == &__mac_rcon_ops)
+    p = __mac_pty_of(obj);
+  else if (ops && ops == __mac_pty_ops)
+    p = *(struct sh_pty **)obj;
+  __mac_fd_put(h);
+  return p;
+}
+#else
+struct sh_pty;
+#define terminal(fd) ((struct sh_pty *)NULL)
+#endif
+
 static short ready_events(int fd, short events) {
   const struct __mac_fd_ops *ops;
   void *obj, *h;
   short r;
-  if (fd < 3)
+  if (__mac_fd_console(fd) && !terminal(fd))
     return events & (POLLIN | POLLOUT);
   if (!(h = __mac_fd_hold(fd, &ops, &obj)))
     return POLLNVAL;
@@ -295,6 +368,10 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (deadline && __mac_microseconds() >= deadline))
       break;
+    if (__mac_thread_signal()) {
+      ready = -1;
+      break;
+    }
     {
       unsigned long long d = deadline;
       if (!all_listed) {
@@ -335,6 +412,8 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (timeout > 0 && (long)(end - TickCount()) <= 0))
       return ready;
+    if (__mac_thread_signal())
+      return -1;
     __mac_wait();
   }
 }
@@ -396,11 +475,19 @@ int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *tv) {
 
 /* Does the ioctl request FIONREAD (the bytes after the mark of an open
    file, or the bytes a pipe or a socket has to read), and FIONBIO and
-   SIOCATMARK for pipes and sockets. There are no devices, so the other
-   requests fail with ENOTTY. */
+   SIOCATMARK for pipes and sockets, and TIOCGWINSZ and TIOCSWINSZ for a
+   terminal. The other requests fail with ENOTTY. */
 int ioctl(int fd, unsigned long op, void *param) {
   short ref = __mac_fd_ref(fd);
   const struct __mac_fd_ops *ops = __mac_fd_ops(fd);
+  if (op == TIOCGWINSZ)
+    return tcgetwinsize(fd, param);
+  if (op == TIOCSWINSZ)
+    return tcsetwinsize(fd, param);
+  if (__mac_fd_console(fd) && !terminal(fd)) {
+    errno = ENOTTY;
+    return -1;
+  }
   if (ops) {
     void *obj = __mac_fd_obj(fd, ops, NULL);
     if (op == FIONREAD) {
@@ -418,11 +505,11 @@ int ioctl(int fd, unsigned long op, void *param) {
     errno = ENOTTY;
     return -1;
   }
-  if (fd >= 3 && !ref) {
+  if (!ref) {
     errno = EBADF;
     return -1;
   }
-  if (op == FIONREAD && ref) {
+  if (op == FIONREAD) {
     long eof, pos = __mac_fd_tell(fd);
     OSErr err = GetEOF(ref, &eof);
     if (err != noErr)
@@ -452,31 +539,86 @@ int sigaction(int sig, const struct sigaction *restrict act,
   return 0;
 }
 
-/* There are no terminals: fails with ENOTTY. */
-int tcgetattr(int fd, struct termios *t) {
-  (void)fd;
-  (void)t;
+/* The settings of a terminal that openpty made, on either side (pty.c). The
+   console window has none: these fail with ENOTTY there, and always on 68k. */
+static int no_terminal(void) {
   errno = ENOTTY;
   return -1;
 }
 
-/* There are no terminals: fails with ENOTTY. */
+int tcgetattr(int fd, struct termios *t) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    *t = p->t;
+    return 0;
+  }
+#endif
+  (void)fd;
+  (void)t;
+  return no_terminal();
+}
+
+/* The output needs no wait: it is there for the other side at once. */
 int tcsetattr(int fd, int when, const struct termios *t) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    if (when == TCSAFLUSH)
+      tcflush(fd, TCIFLUSH);
+    p->t = *t;
+    return 0;
+  }
+#endif
   (void)fd;
   (void)when;
   (void)t;
-  errno = ENOTTY;
-  return -1;
+  return no_terminal();
 }
 
-/* There are no terminals: fails with ENOTTY. */
-int tcdrain(int fd) {
+int tcgetwinsize(int fd, struct winsize *size) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    *size = p->size;
+    return 0;
+  }
+#endif
   (void)fd;
-  errno = ENOTTY;
-  return -1;
+  (void)size;
+  return no_terminal();
 }
 
-/* There are no terminals: fails with ENOTTY. */
+/* The programs on the terminal get no SIGWINCH: one that wants the size
+   asks for it when it draws. */
+int tcsetwinsize(int fd, const struct winsize *size) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    p->size = *size;
+    return 0;
+  }
+#endif
+  (void)fd;
+  (void)size;
+  return no_terminal();
+}
+
+/* Waits until the other side has read the output. */
+int tcdrain(int fd) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p) {
+    while (p->con && p->con->owner && p->con->out->len)
+      __mac_wait();
+    return 0;
+  }
+#endif
+  (void)fd;
+  return no_terminal();
+}
+
+/* Not for a terminal of openpty either: fails with ENOTTY. */
 int tcflow(int fd, int action) {
   (void)fd;
   (void)action;
@@ -484,12 +626,68 @@ int tcflow(int fd, int action) {
   return -1;
 }
 
-/* There are no terminals: fails with ENOTTY. */
+/* Drops what was typed and not read (TCIFLUSH), or the output that was not
+   read (TCOFLUSH). */
 int tcflush(int fd, int queue) {
+#if defined(__powerpc__)
+  struct sh_pty *p = terminal(fd);
+  if (p && p->con) {
+    char buf[128];
+    if (queue != TCOFLUSH) {
+      p->flush = 1;             /* what waits on the other side */
+      while (__mac_ring_read(p->con->in, buf, sizeof buf) > 0)
+        ;
+    }
+    while (queue != TCIFLUSH && __mac_ring_read(p->con->out, buf, sizeof buf) > 0)
+      ;
+    return 0;
+  }
+#endif
   (void)fd;
   (void)queue;
+  return no_terminal();
+}
+
+/* Not for a terminal of openpty either: fails with ENOTTY. */
+int tcsendbreak(int fd, int duration) {
+  (void)fd;
+  (void)duration;
   errno = ENOTTY;
   return -1;
+}
+
+/* No terminal has a process group or a session: these fail with ENOTTY. */
+pid_t tcgetpgrp(int fd) {
+  (void)fd;
+  errno = ENOTTY;
+  return -1;
+}
+
+int tcsetpgrp(int fd, pid_t group) {
+  (void)fd;
+  (void)group;
+  errno = ENOTTY;
+  return -1;
+}
+
+pid_t tcgetsid(int fd) {
+  (void)fd;
+  errno = ENOTTY;
+  return -1;
+}
+
+/* Gives an error number: ENODEV for the console, which has no path, and
+   ENOTTY for the other descriptors. */
+int ttyname_r(int fd, char *buf, size_t size) {
+  (void)buf;
+  (void)size;
+  return isatty(fd) ? ENODEV : ENOTTY;
+}
+
+/* No terminal has a name: gives NULL with errno set, as ttyname_r. */
+char *ttyname(int fd) {
+  errno = ttyname_r(fd, NULL, 0);
+  return NULL;
 }
 
 /* Gives the input speed in t. */
@@ -528,6 +726,14 @@ int chown(const char *path, uid_t owner, gid_t group) {
   return stat(path, &st);
 }
 
+/* The same for a link itself. */
+int lchown(const char *path, uid_t owner, gid_t group) {
+  struct stat st;
+  (void)owner;
+  (void)group;
+  return lstat(path, &st);
+}
+
 /* Gives the owner of an open file to the one user: it succeeds when fd
    is open. */
 int fchown(int fd, uid_t owner, gid_t group) {
@@ -546,7 +752,7 @@ int fchmod(int fd, mode_t mode) {
   OSErr err;
   short ref = __mac_fd_ref(fd);
   if (!ref) {
-    if (fd >= 0 && fd < 3)
+    if (__mac_fd_console(fd))
       return 0;
     errno = EBADF;
     return -1;
@@ -560,6 +766,22 @@ int fchmod(int fd, mode_t mode) {
   hp.fileParam.ioDirID = fcb.ioFCBParID;
   err = (mode & 0222) ? FMPB(PBHRstFLockSync, &hp) : FMPB(PBHSetFLockSync, &hp);
   return err == noErr ? 0 : fail(err);
+}
+
+/* Keeps the mask for the next umask, and gives the last one. Files on the
+   Mac have no permission bits, so it changes nothing else. */
+mode_t umask(mode_t mask) {
+  static mode_t cur = 022;
+  mode_t was = cur;
+  cur = mask & 0777;
+  return was;
+}
+
+/* A path always starts at the list of volumes: fails with ENOSYS. */
+int chroot(const char *path) {
+  (void)path;
+  errno = ENOSYS;
+  return -1;
 }
 
 /* The one user is in no other group. */
@@ -583,7 +805,8 @@ int pause(void) {
     nanosleep(&ts, NULL);
 }
 
-/* A program cannot make another process: fails with ENOSYS. */
+#if !defined(__powerpc__)       /* PowerPC: fork.c, spawn.c */
+/* A program cannot make a copy of itself: fails with ENOSYS. */
 pid_t fork(void) {
   errno = ENOSYS;
   return -1;
@@ -669,6 +892,8 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions,
   (void)fd;
   return 0;
 }
+
+#endif
 
 /* Makes a new folder from a template that ends in "XXXXXX", which it
    changes to the name it used. Gives the template, or NULL with errno

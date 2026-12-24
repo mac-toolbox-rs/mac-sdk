@@ -223,6 +223,8 @@ def build(cpu, a, clang, tmp, large=False):
         libs = list(cxxlib.LIBS) + libs
     if libc and a.console == "window":
         libs.insert(0, "libmacconsole.a")
+    if libc and a.main_task and cpu == "ppc":
+        libs.insert(0, "libmactask.a")
     if a.runtime:
         libs.append("libmacrt.a")
     objs += [os.path.join(libdir, n) for n in libs
@@ -294,6 +296,10 @@ def main():
     ap.add_argument("--console", choices=["file", "window"], default="file",
                     help="the C library's console: files next to the "
                     "program, or a window")
+    ap.add_argument("--main-task", action="store_true",
+                    help="run main in a preemptive Multiprocessing "
+                    "Services task (PowerPC, for command-line tools: main "
+                    "must not call the Toolbox)")
     ap.add_argument("--type", default="APPL",
                     help="file type (default APPL)")
     ap.add_argument("--background-only", action="store_true",
