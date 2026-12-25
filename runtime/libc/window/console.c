@@ -485,12 +485,14 @@ static int nahead;
 static int next_key(void) {
   EventRecord ev;
   int c;
-  if (nahead && state > 0) {
-    c = ahead[0];
-    BlockMoveData(ahead + 1, ahead, --nahead);
-    return c;
-  }
   for (;;) {
+    /* Also while this waits: when main runs in a task, the main thread takes
+       events too (proc.c). */
+    if (nahead && state > 0) {
+      c = ahead[0];
+      BlockMoveData(ahead + 1, ahead, --nahead);
+      return c;
+    }
 #if defined(__powerpc__)
     /* MP mode, while the program runs (a read): a wait of the library like
        any other. On the main thread it serves the tasks (their requests,

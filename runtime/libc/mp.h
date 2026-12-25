@@ -240,6 +240,8 @@ int __mac_mp_threads_running(void);
 struct timespec;
 int __mac_mp_sched_yield(void);
 int __mac_mp_nanosleep(const struct timespec *req);
+/* On a task: 1, with its stack, less the reserve (NULL when not known). */
+int __mac_mp_task_stack(char **lo, char **hi);
 void __mac_mp_wait(void);
 void __mac_mp_wait_quiet(void); /* the same for a wait that may sleep (__mac_wait_ticks) */
 

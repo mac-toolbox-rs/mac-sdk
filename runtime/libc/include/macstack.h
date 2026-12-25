@@ -54,6 +54,9 @@ struct __mac_stack_config {
 /* Fill every stack with a pattern when it is made, so that
    __mac_stack_peak can tell how deep it was used. */
 #define MAC_STACK_PAINT 1UL
+/* Run main in a preemptive task (proc.c). The linker sets it for a program
+   whose own code does not call the Toolbox. */
+#define MAC_STACK_MAIN_TASK 2UL
 extern struct __mac_stack_config __mac_stack_config;
 
 /* The size of the current thread's stack in bytes. */
@@ -66,7 +69,8 @@ size_t __mac_stack_free(void);
 
 /* The most bytes of the current thread's stack used so far, measured on the
    painted stack, or 0 when the stack was not painted (link with
-   --stack-paint, or call __mac_stack_paint). */
+   --stack-paint, or call __mac_stack_paint). A preemptive thread's stack is
+   never painted. */
 size_t __mac_stack_peak(void);
 
 /* Paints the current thread's stack below the stack pointer, so that

@@ -111,10 +111,13 @@ static pid_t wait_ended(pid_t pid, int *status) {
   return 0;
 }
 
-/* The end of the stack that sp is in: the main thread's is known; a task's is
-   where the chain of its frames ends. */
+/* The end of the stack that sp is in: the main thread's and a task's are
+   known; another thread's is where the chain of its frames ends. */
 static char *stack_end(char *sp) {
   const struct __mac_stack *s = __mac_mp_on_task() ? NULL : __mac_stack_current;
+  char *lo, *hi;
+  if (__mac_mp_task_stack(&lo, &hi) && hi)
+    return hi;
   if (s && s->lo && sp >= s->lo && sp < s->hi)
     return s->hi;
   while (*(char **)sp > sp && *(char **)sp - sp < 0x400000)

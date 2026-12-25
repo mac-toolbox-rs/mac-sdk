@@ -71,7 +71,8 @@ void __crt_main(void) {
 /* exit runs the exit hooks and then _exit's work (the sockets'
    __mac_exit_sockets, the console), all on the main thread, whichever
    thread calls it: hooks may call the Toolbox, which only the main thread
-   may. The hooks, in this order:
+   may. (When main runs in a task, proc.c, its exit runs the hooks there.)
+   The hooks, in this order:
      1. the functions given to atexit, on_exit and __cxa_atexit, the last
         registered first (this file keeps that list: see below). The C++
         static destructors are among them: on both CPUs clang registers
@@ -283,7 +284,7 @@ static void run_hooks(void) {
     flush_files();
 }
 
-/* The main thread's exit. */
+/* The main thread's exit, or that of the task that runs main. */
 static void __attribute__((__noreturn__)) exit_on_main(int status) {
   if (!exit_started) {
     exit_started = 1;
@@ -320,6 +321,11 @@ void exit(int status) {
 #if defined(__powerpc__)
   if (__mac_fork_exit)
     __mac_fork_exit(status, 1);
+  /* main's own task runs the hooks itself: it may hold the lock of a FILE or
+     of the program's, for which the main thread would wait for ever, and its
+     hooks do not call the Toolbox any more than main does. */
+  if (__mac_on_main_task() && !exit_started)
+    exit_on_main(status);
   if (__mac_mp_on_task()) {
     __mac_blue_call(exit_thunk, &status); /* comes back only if another exit runs */
     park_task();

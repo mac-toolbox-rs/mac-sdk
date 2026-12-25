@@ -415,7 +415,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
      the workers made at start-up have; otherwise 32 KB, as before the plan
      (64 KB stacks halved how many threads fit: 13 at once on the q800
      against 24, a-heap runs S68-R) and as pthread_attr_getstacksize says */
-  Size stack = attr && attr->__stacksize ? (Size)attr->__stacksize : (Size)default_stack();
+  Size stack = attr && attr->__stacksize ? (Size)((attr->__stacksize + 15) & ~15UL) : (Size)default_stack();
   static int heap_grown;
   if (!have_manager())
     return EAGAIN;

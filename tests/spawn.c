@@ -31,6 +31,7 @@
 #include <Processes.h>
 #include <unistd.h>
 #include <macspawn.h>
+#include <macstack.h>
 
 extern char **environ;
 
@@ -104,6 +105,21 @@ static int child(int argc, char **argv) {
     if (argv[2])
       ExitToShell(); /* a crash: the library's exit does not run */
     return 0;
+  }
+  if (!strcmp(what, "close")) { /* as git: its own fclose, then the flush at exit */
+    void *p[64];
+    printf("closed\n");
+    if (fclose(stdout) != 0)
+      return 1;
+    for (int i = 0; i < 64; i++)
+      if ((p[i] = malloc((size_t)(i % 16 + 1) * 4)))
+        memset(p[i], 0x5a, (size_t)(i % 16 + 1) * 4);
+    return 0;
+  }
+  if (!strcmp(what, "holds")) { /* exit with a FILE locked */
+    printf("held\n");
+    flockfile(stdout);
+    exit(0);
   }
   if (!strcmp(what, "abort"))
     abort();
@@ -371,6 +387,15 @@ static void interrupts(void) {
   check("pthread_kill", ok && done < 299 && time(NULL) - began < 20);
 }
 
+/* A stack whose size is not a multiple of 16 is aligned all the same. */
+static void *aligned(void *result) {
+  _Alignas(16) volatile char a[16];
+  size_t left = __mac_stack_free();
+  a[0] = 0;
+  *(int *)result = ((unsigned long)__builtin_frame_address(0) & 15) == 0 && left > 50000 && left < 70001;
+  return NULL;
+}
+
 static void parent(void) {
   int p[2], q[2], s, fd;
   pid_t a, b, c;
@@ -456,6 +481,22 @@ static void parent(void) {
   check("a request to quit", ask_to_quit(a) == 0);
   s = status_of(a);
   check("ends a sleeping program", WIFSIGNALED(s) && WTERMSIG(s) == SIGTERM);
+  pipe2(p, O_CLOEXEC);
+  a = start(-1, p[1], -1, "close", NULL);
+  b = start(-1, p[1], -1, "holds", NULL);
+  close(p[1]);
+  t = all(p[0]);
+  check("stdout closed, or locked, at exit", status_of(a) == 0 && status_of(b) == 0 && strstr(t, "closed\n") &&
+                                                 strstr(t, "held\n"));
+  s = 0;
+  {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 70001);
+    if (pthread_create(&th, &attr, aligned, &s) == 0)
+      pthread_join(th, NULL);
+  }
+  check("a stack of an odd size", s);
   s = status_of(start(-1, -1, -1, "abort", NULL));
   check("abort", s > 0);
 

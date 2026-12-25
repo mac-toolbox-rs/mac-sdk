@@ -37,6 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
+#include "macfile.h"
 #include "macos.h"
 #include "macspawn.h"
 #include "mp.h"

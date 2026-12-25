@@ -243,12 +243,22 @@ const struct __mac_stack *__mac_main_stack(void) {
 
 size_t __mac_stack_size(void) {
   struct __mac_stack *s = __mac_stack_current;
+#if defined(__powerpc__)
+  char *lo, *hi;
+  if (__mac_mp_task_stack(&lo, &hi))
+    return lo ? (size_t)(hi - lo) : 0;
+#endif
   return s && s->lo ? (size_t)(s->hi - s->lo) : 0;
 }
 
 size_t __mac_stack_free(void) {
   struct __mac_stack *s = __mac_stack_current;
   char *sp = stack_pointer();
+#if defined(__powerpc__)
+  char *lo, *hi;
+  if (__mac_mp_task_stack(&lo, &hi))
+    return lo && sp > lo && sp <= hi ? (size_t)(sp - lo) : 0;
+#endif
   if (!s || !s->lo || sp < s->lo + MAC_STACK_RESERVE || sp > s->hi)
     return 0;
   return (size_t)(sp - (s->lo + MAC_STACK_RESERVE));
@@ -257,7 +267,7 @@ size_t __mac_stack_free(void) {
 size_t __mac_stack_peak(void) {
   struct __mac_stack *s = __mac_stack_current;
   const volatile unsigned long *p;
-  if (!s || !s->lo || !s->painted)
+  if (__mac_mp_on_task() || !s || !s->lo || !s->painted) /* a task's is not painted */
     return 0;
   p = (const volatile unsigned long *)s->lo + GUARD_WORDS;
   while ((char *)p < s->hi && *p == PAINT)
@@ -266,7 +276,7 @@ size_t __mac_stack_peak(void) {
 }
 
 void __mac_stack_paint(void) {
-  if (__mac_stack_current && __mac_stack_current->lo)
+  if (!__mac_mp_on_task() && __mac_stack_current && __mac_stack_current->lo)
     paint_stack(__mac_stack_current);
 }
 

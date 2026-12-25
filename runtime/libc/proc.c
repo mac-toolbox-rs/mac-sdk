@@ -7,7 +7,10 @@
  * A command-line tool should run its main in a Multiprocessing Services
  * task: it then runs preemptively, beside the program that started it, the
  * other tools of a pipeline and the rest of the Mac, and a signal ends it
- * even while it computes. A program asks for it with
+ * even while it computes. The linker asks for it (MAC_STACK_MAIN_TASK in
+ * __mac_stack_config) when the program's own code does not call the Toolbox:
+ * the task's stack is then as big as the main thread's, and main runs on the
+ * main thread when there is no memory for it. A program asks for it with
  *
  *     const unsigned long __mac_main_task_stack = 1024 * 1024;
  *
@@ -36,6 +39,7 @@
 #include <Processes.h>
 #include <Quickdraw.h>
 #include <Windows.h>
+#include <macstack.h>
 #include "macos.h"
 #include "mp.h"
 #include "proc.h"
@@ -677,10 +681,18 @@ static void note_windows(void) {
   first_windows = WINDOW_LIST;
 }
 
+static int stopped;             /* Command-period in the window, for main in its task */
+
 int __mac_idle(void) {
   static int inside;
   EventRecord ev;
   int stop = 0;
+  if (__mac_mp_on_task()) {     /* the main thread does the rest (__mac_proc_run_main) */
+    stop = __atomic_exchange_n(&stopped, 0, __ATOMIC_ACQ_REL);
+    if (!stop)
+      __mac_wait();
+    return stop;
+  }
   if (inside) {
     __mac_wait();
     return 0;
@@ -751,8 +763,15 @@ static int main_argc;
 static char **main_argv;
 int main(int argc, char **argv);
 
+static pthread_t main_thread;   /* the task that runs main, when one does */
+
+int __mac_on_main_task(void) {
+  return main_thread && __mac_mp_on_task() && pthread_equal(main_thread, pthread_self());
+}
+
 static void *main_task(void *arg) {
   (void)arg;
+  main_thread = pthread_self();
   exit(main(main_argc, main_argv));
 }
 
@@ -762,16 +781,24 @@ static void *main_task(void *arg) {
 void __mac_proc_run_main(int argc, char **argv) {
   pthread_attr_t attr;
   pthread_t t;
+  unsigned long stack = __mac_main_task_stack;
   int r;
-  if (!__mac_mp || !__mac_main_task_stack)
+  if (!stack && __mac_stack_config.flags & MAC_STACK_MAIN_TASK) {
+    struct __mac_stack_info info;
+    __mac_stack_get_info(&info);
+    stack = info.given;
+  }
+  if (!__mac_mp || !stack)
     return;
   __mac_need_quickdraw();
   main_argc = argc;
   main_argv = argv;
   pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, __mac_main_task_stack);
+  pthread_attr_setstacksize(&attr, stack);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   r = pthread_create(&t, &attr, main_task, NULL);
+  if (r && !__mac_main_task_stack)
+    return;
   if (r) {
     static const char say[] = "not enough memory for the stack of main\n";
     write(2, say, sizeof say - 1);
@@ -784,6 +811,19 @@ void __mac_proc_run_main(int argc, char **argv) {
     if (__mac_children)
       __mac_children();
     __mac_mp_serve_poll();
+    if (__mac_console_idle) {   /* the console window's events */
+      int c = __mac_console_idle(__mac_con_want);
+      if (c & CON_LINE)
+        __mac_con_want = 2;
+      if (c & CON_STOP) {
+        __atomic_store_n(&stopped, 1, __ATOMIC_RELEASE);
+        if (__mac_children_stop)
+          __mac_children_stop();
+        else
+          raise(SIGINT);
+      }
+      continue;
+    }
     got = WaitNextEvent(everyEvent, &ev, __mac_doze(), NULL);
     __mac_dozed();
     if (got && ev.what == 23 /* kHighLevelEvent */ &&

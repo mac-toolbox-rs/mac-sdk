@@ -226,10 +226,23 @@ not enough of it for the program's partition (`--size`).
 - **Multitasking.** Mac OS gives the processor from one application to
   another only when that one asks for events, and the library does that
   in its waits and in `read` and `write`. A program that computes for long
-  keeps the others waiting. With `macapp.py --main-task` (`libmactask.a`)
-  its `main` runs in a preemptive task of Multiprocessing Services, and
-  the other programs go on beside it. The source does not change, but
-  `main` may not call the Toolbox.
+  keeps the others waiting, unless its `main` runs in a preemptive task of
+  Multiprocessing Services: the other programs then go on beside it, and a
+  signal ends it at once. The source does not change, but `main` may not
+  call the Toolbox.
+  - `pef-ld` asks for this when the program's own code calls no Toolbox
+    function (the C and C++ libraries' calls do not count: the main thread
+    makes them, and neither do MathLib's and MPLibrary's). It sees code that
+    it links, so a program that looks up a Toolbox function by its name
+    (`dlsym`) needs `--no-main-task`. `--main-task` is for a program that
+    has the main thread make its Toolbox calls (`__mac_blue_call`).
+    `--verbose` names the calls that keep `main` on the main thread.
+  - The task's stack is as big as the main thread's (`--stack`), so the
+    program needs that much memory more. Without it `main` runs on the
+    main thread, as it does before Mac OS 8.6.
+  - `macapp.py --main-task` (`libmactask.a`) is the same for one program,
+    with a stack of 1 MB. `macapp.py`'s own linker does not decide by
+    itself.
 - **Scripts.** A text file that begins with `#!PROGRAM WORDS` starts that
   program, as on Unix: with the words as one argument, the script's path
   and its arguments. The line may end with CR. `#!/usr/bin/env NAME` starts

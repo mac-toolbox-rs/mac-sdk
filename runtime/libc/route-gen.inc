@@ -751,6 +751,22 @@ int mac_is_tool(const char * a0) {
   return __mac_blue_mac_is_tool(a0);
 }
 
+int __mac_blue_mac_get_finder_info(const char *, void *);
+struct mac_get_finder_info_x { const char * a0; void * a1; int r; };
+static void mac_get_finder_info_t(void *p) { struct mac_get_finder_info_x *x = p; x->r = __mac_blue_mac_get_finder_info(x->a0, x->a1); }
+int mac_get_finder_info(const char * a0, void * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct mac_get_finder_info_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(mac_get_finder_info_t, &x); return x.r; }
+  return __mac_blue_mac_get_finder_info(a0, a1);
+}
+
+int __mac_blue_mac_set_finder_info(const char *, const void *);
+struct mac_set_finder_info_x { const char * a0; const void * a1; int r; };
+static void mac_set_finder_info_t(void *p) { struct mac_set_finder_info_x *x = p; x->r = __mac_blue_mac_set_finder_info(x->a0, x->a1); }
+int mac_set_finder_info(const char * a0, const void * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct mac_set_finder_info_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(mac_set_finder_info_t, &x); return x.r; }
+  return __mac_blue_mac_set_finder_info(a0, a1);
+}
+
 int __mac_blue_tcgetattr(int, struct termios *);
 struct tcgetattr_x { int a0; struct termios * a1; int r; };
 static void tcgetattr_t(void *p) { struct tcgetattr_x *x = p; x->r = __mac_blue_tcgetattr(x->a0, x->a1); }

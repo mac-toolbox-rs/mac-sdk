@@ -1696,10 +1696,10 @@ int __mac_mp_nanosleep(const struct timespec *req) {
     while (now_us() < end) {
       unsigned long long left = end - now_us();
       AbsoluteTime when;
-      if (__mac_thread_signal())
+      if (__mac_canceled() || __mac_thread_signal())
         return -1;
       if (left > NAP_US)
-        left = NAP_US;          /* pthread_kill does not wake it */
+        left = NAP_US;          /* neither of the two wakes it */
       when = AddDurationToAbsolute(duration_of(left), UpTime());
       park(t, 0, 0, &when);
     }
@@ -1721,6 +1721,16 @@ int __mac_mp_nanosleep(const struct timespec *req) {
 }
 
 /* ---- stacks ---- */
+
+/* On a task: its stack, without the reserve below it. 0 on another thread. */
+int __mac_mp_task_stack(char **lo, char **hi) {
+  struct mp_thread *t;
+  if (!__mac_mp || !whoami(&t))
+    return 0;
+  *lo = t && t->lo ? t->lo + TASK_RESERVE : NULL;
+  *hi = t ? t->hi : NULL;
+  return 1;
+}
 
 void __mac_mp_task_check(void) {
   struct mp_thread *t = task_self();
@@ -2446,6 +2456,8 @@ int __mac_mp_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   int detached = attr && attr->__detach == PTHREAD_CREATE_DETACHED;
   if (size < MIN_STACK)
     size = MIN_STACK;
+  size = (size + 15) & ~15UL;   /* the stack starts at its end, and the compiler
+                                   counts on an address that 16 divides */
   /* pool.c keeps free memory for each running thread: on the main thread
      it is added now, before the thread starts allocating */
   __mac_pool_threads(workers_busy + 1, !task_self());
