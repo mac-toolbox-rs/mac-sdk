@@ -2,7 +2,7 @@
  * (runtime/libc/longname.c): open, mkdir, mkfifo, stat, the directory
  * calls, rename, realpath, unlink and rmdir. On Mac OS 9 it does so on the
  * main thread and then on three threads at once, each in a folder of its
- * own; the first use of a long name is on a thread. On a System without the calls for such names it checks that they
+ * own; the first use of a long name is on a thread. A 68k Mac's HFS volumes have such names too. On a System without the calls for such names it checks that they
  * fail and that short names work. It prints "all ok" and if long names work at the end. It works
  * in the current folder, on an HFS Plus volume, and leaves nothing there.
  *
@@ -170,9 +170,11 @@ int main(void) {
   static char *names[] = {"one", "two", "three"};
   pthread_t t[3];
   const char *who = "main";
-  int i, fd = -1;
-  if (pthread_create(&t[0], NULL, first, &fd) == 0)
+  int i, fd = -1, threads = pthread_create(&t[0], NULL, first, &fd) == 0;
+  if (threads)
     pthread_join(t[0], NULL);
+  else                          /* System 7.1 without the Thread Manager */
+    first(&fd);
   if (fd < 0) {
     old_system();
   } else {
@@ -184,9 +186,9 @@ int main(void) {
     CHECK(rename(ALLOC, "short") == 0 && rename("short", CORE) == 0 && has(CORE, "alone"));
     CHECK(unlink(CORE) == 0 && open(CORE, O_RDONLY) < 0 && errno == ENOENT);
     run("main");
-    for (i = 0; i < 3; i++)
+    for (i = 0; threads && i < 3; i++)
       CHECK(pthread_create(&t[i], NULL, run, names[i]) == 0);
-    for (i = 0; i < 3; i++)
+    for (i = 0; threads && i < 3; i++)
       pthread_join(t[i], NULL);
   }
   i = failures;

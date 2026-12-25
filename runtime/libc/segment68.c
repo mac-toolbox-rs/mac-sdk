@@ -213,6 +213,21 @@ static void open_file(void) {
   err = GetProcessInformation(&me, &p);
   if (err == noErr)
     err = FSpOpenDF(&program, fsRdPerm, &ref);
+  if (err == noErr) {
+    /* A second copy that runs has no segments, but says where they are (spawn.c). */
+    struct {
+      long magic;
+      FSSpec original;
+    } at;
+    long n = sizeof at;
+    err = FSRead(ref, &n, &at);
+    if (err == noErr && at.magic == 'SEGF') {
+      FSClose(ref);
+      err = FSpOpenDF(&at.original, fsRdPerm, &ref);
+    }
+    if (err == eofErr)
+      err = noErr;
+  }
   if (err != noErr)
     failed(0, err);
   config.slot = (config.slot + 3) & ~3UL;

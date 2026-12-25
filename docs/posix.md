@@ -366,8 +366,15 @@ program sees the full name, also from `readdir`, `getcwd` and
 `realpath`.
 
 - The program does not need these calls to start. They are weak imports,
-  and the library asks Gestalt for them. Without them, and in 68k
-  programs, a name of more than 31 characters fails as before.
+  and the library asks Gestalt for them. Without them, a name of more
+  than 31 characters fails as before.
+- A 68k program has long names on every HFS volume. The library makes the
+  short name itself (the first 22 characters, `#`, and 8 characters made
+  from the whole name) and keeps the whole names in an invisible file in
+  the same folder, `~Long File Names`. When another name has the same
+  short name already, the item gets the next one. An item that the Finder
+  moved to another folder is found by its long name there, and is in that
+  folder's list from then on.
 - Characters of a long name must be ASCII. If not, the call fails with
   `ENAMETOOLONG`.
 - The full Mac path, with the short names in it, can have 255 characters.

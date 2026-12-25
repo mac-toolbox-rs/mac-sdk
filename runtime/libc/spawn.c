@@ -418,12 +418,33 @@ static int launch(FSSpec *spec, unsigned short flags, LaunchFlags more, void *pa
   pb.launchControlFlags = (LaunchFlags)(launchContinue | more);
   pb.launchAppSpec = spec;
   pb.launchAppParameters = params;
-  err = LaunchApplication(&pb);
 #if defined(__m68k__)
-  /* This program's own code may make room (segment68.c). */
-  if (err == memFullErr && __mac_memory_reclaim &&
-      __mac_memory_reclaim((unsigned long)pb.launchMinimumSize + 32768) != 0)
+  {
+    /* With little memory, code that programs keep though they do not run it
+       makes room (segment68.c): this one's at once, the others' at their next
+       wait. */
+    struct sh_table *t = __mac_sh_table(0);
+    EventRecord ev;
+    int turns;
+    if (TempFreeMem() < 3L << 20) {
+      if (t)
+        t->wanted++;
+      if (__mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+    }
     err = LaunchApplication(&pb);
+    for (turns = 0; (err == memFullErr || err == -605 /* memFragErr */) && turns < 6; turns++) {
+      if (!turns && t)
+        t->wanted++;
+      if (!turns && __mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+      else if (__mac_on_main())
+        WaitNextEvent(0, &ev, 1, NULL);
+      err = LaunchApplication(&pb);
+    }
+  }
+#else
+  err = LaunchApplication(&pb);
 #endif
   *psn = pb.launchProcessSN;
   switch (err) {
@@ -514,7 +535,9 @@ static OSErr copy_fork(short from, short to, char *buf, long size) {
   return err == eofErr ? noErr : err;
 }
 
-static OSErr copy_file(const FSSpec *from, const FSSpec *to, const FInfo *info) {
+/* Copies a program; not the segments of a 68k one (segment68.c), which are
+   most of it: with where, the copy's data fork only says where they are. */
+static OSErr copy_file(const FSSpec *from, const FSSpec *to, const FInfo *info, int where) {
   enum { SIZE = 65536 };
   char *buf = malloc(SIZE);
   int fork;
@@ -530,7 +553,21 @@ static OSErr copy_file(const FSSpec *from, const FSSpec *to, const FInfo *info) 
     err = fork ? HOpenRF(to->vRefNum, to->parID, to->name, fsRdWrPerm, &b)
                : HOpenDF(to->vRefNum, to->parID, to->name, fsRdWrPerm, &b);
     if (err == noErr) {
+#if defined(__m68k__)
+      long n = 4;
+      if (!fork && where && FSRead(a, &n, buf) == noErr && *(long *)buf == 'SEG8') {
+        *(long *)buf = 'SEGF';
+        memcpy(buf + 4, from, sizeof *from);
+        n = 4 + sizeof *from;
+        err = FSWrite(b, &n, buf);
+      } else {
+        SetFPos(a, fsFromStart, 0);
+        err = copy_fork(a, b, buf, SIZE);
+      }
+#else
+      (void)where;
       err = copy_fork(a, b, buf, SIZE);
+#endif
       FSClose(b);
     }
     FSClose(a);
@@ -558,7 +595,7 @@ static int free_copy(FSSpec *spec) {
   FSSpec to;
   Str255 name;
   unsigned long tag;
-  int place, n;
+  int place, n, full = 0;
   OSErr err;
   memcpy(name, spec->name, sizeof spec->name);
   memset(&pb, 0, sizeof pb);
@@ -596,15 +633,16 @@ static int free_copy(FSSpec *spec) {
       if (HGetFInfo(to.vRefNum, to.parID, to.name, &info) == noErr && info.fdType == 'temp')
         HDelete(to.vRefNum, to.parID, to.name); /* not finished */
       HGetFInfo(spec->vRefNum, spec->parID, spec->name, &info);
-      err = copy_file(spec, &to, &info);
+      err = copy_file(spec, &to, &info, !place); /* the first place is emptied at each start */
       if (err == noErr || err == dupFNErr) {
         *spec = to;
         return 0;
       }
+      full |= err == dskFulErr;
       break;                    /* this volume is locked or full */
     }
   }
-  return EAGAIN;
+  return full ? ENOSPC : EAGAIN;
 }
 
 /* Tells if the running process psn has this library (a tool). */
@@ -781,7 +819,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   short vref;
   long dir;
   if (!t)
-    return ENOSYS;
+    return __mac_has_processes() ? ENOMEM : ENOSYS;
   e = find_app(path, &spec, &fflags);
   if (e == ENOEXEC)
     return spawn_script(pid, path, a, argv, envp, depth);

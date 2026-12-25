@@ -195,6 +195,8 @@ static OSErr look(struct place *p, struct item *it) {
   it->folder = (pb.hFileInfo.ioFlAttrib & 0x10) != 0;
   it->id = it->folder ? pb.dirInfo.ioDrDirID : pb.hFileInfo.ioDirID;
   it->items = it->folder ? pb.dirInfo.ioDrNmFls : 0;
+  if (it->items == 1 && err == noErr && __mac_long_only(p->vref, p->dir, p->name, 0))
+    it->items = 0;
   return err;
 }
 
@@ -294,6 +296,7 @@ static OSErr bring(struct place *p, const struct place *to) {
 
 static OSErr delete_item(struct place *p) {
   HParamBlockRec pb;
+  (void)__mac_long_only(p->vref, p->dir, p->name, 1);
   if (!__mac_has_hfs())
     return FSDelete(p->name, 0);
   memset(&pb, 0, sizeof pb);

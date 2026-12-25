@@ -224,6 +224,7 @@ const struct __mac_fd_ops __mac_pipe_ops = {pipe_read, pipe_write,  pipe_ready, 
 /* A ring of the shared table with no ends yet, or NULL (main thread). */
 struct sh_pipe *__mac_sh_new_pipe(void) {
   struct sh_table *t = __mac_sh_table(1);
+  unsigned long size;
   int i;
   for (i = 0; t && i < SH_PIPES; i++) {
     struct sh_pipe *p = &t->pipes[i];
@@ -234,11 +235,15 @@ struct sh_pipe *__mac_sh_new_pipe(void) {
       DisposePtr((Ptr)p->buf);
       p->buf = NULL;
     }
-    if (!p->buf && !(p->buf = NewPtrSys(SHARED_SIZE))) {
+    p->size = SHARED_SIZE;
+    for (size = SHARED_SIZE; !p->buf && size >= 2048; size /= 2) {
+      p->size = size;
+      p->buf = NewPtrSys((Size)size); /* smaller when the system heap is full */
+    }
+    if (!p->buf) {
       p->used = 0;
       return NULL;
     }
-    p->size = SHARED_SIZE;
     p->head = p->len = 0;
     p->readers = p->writers = 0;
     p->lk = 0;

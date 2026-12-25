@@ -45,6 +45,7 @@
 
 extern const unsigned long __mac_main_task_stack;
 extern char **environ;
+extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
 
 #if defined(__m68k__)
 /* NewGestaltValue is new in System 7.5. NewGestalt is as old as Gestalt, but
@@ -747,6 +748,17 @@ int __mac_idle(void) {
     return 0;
   }
   inside = 1;
+#if defined(__m68k__)
+  {
+    static unsigned long gave;
+    struct sh_table *t = __mac_sh_table(0);
+    if (t && t->wanted != gave) {
+      gave = t->wanted;
+      if (__mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+    }
+  }
+#endif
   __mac_proc_signals();
   if (__mac_children)
     __mac_children();

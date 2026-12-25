@@ -101,6 +101,11 @@ struct sh_table {
   struct sh_file files[SH_FILES];
   struct sh_pipe pipes[SH_PIPES];
   struct sh_con cons[SH_CONS];
+#if defined(__m68k__)
+  /* Counts the times that a program had too little memory to start another
+     one: a program that waits gives back the code that it does not run. */
+  volatile unsigned long wanted;
+#endif
 };
 
 /* The terminals that programs make (openpty, pty.c). The programs on one see

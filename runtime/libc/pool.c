@@ -630,7 +630,13 @@ static Handle temp_take(unsigned long n) {
   if (!have_temp || !cap_ok(n))
     return NULL;
   if (temp_free() < n + keep_free &&
-      (!__mac_memory_reclaim || !__mac_memory_reclaim(n + keep_free) || temp_free() < n + keep_free))
+      (!__mac_memory_reclaim || !__mac_memory_reclaim(n + keep_free) || temp_free() < n + keep_free)
+#ifdef __m68k__
+      /* A small Mac: rather take from what the next program would want than
+         fail. The rest is for a segment or two (segment68.c). */
+      && temp_free() < n + 96 * 1024UL
+#endif
+  )
     return NULL;
   h = TempNewHandle((Size)n, &err);
   if ((!h || err != noErr) && __mac_memory_reclaim && __mac_memory_reclaim(n))

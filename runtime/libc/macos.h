@@ -97,9 +97,9 @@ int __mac_root_home(short vref, long parent, const unsigned char *name);
 enum { MAC_PATH_FIND, MAC_PATH_FILE, MAC_PATH_FOLDER, MAC_PATH_RENAME };
 int __mac_path_for(const char *path, Str255 out, int how);
 
-/* Names of more than 31 characters (longname.c; Mac OS 9). */
-#if defined(__powerpc__)
-/* 1 when the File Manager has the calls for them. */
+/* Names of more than 31 characters (longname.c; Mac OS 9, and HFS volumes on
+ * 68k). */
+/* 1 when there can be such names. */
 int __mac_long_names(void);
 /* The alias of the item with the long name c (len characters) in the folder
  * of a Mac path; how is as for __mac_path_for, and *made is 1 when it made
@@ -111,11 +111,14 @@ OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, i
 void __mac_long_name(short vref, long dir, Str255 name);
 /* Gives the item of a Mac path the long name c. */
 OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len);
+#if defined(__powerpc__)
+#define __mac_long_list(name) 0
+#define __mac_long_only(vref, dir, name, away) 0
 #else
-#define __mac_long_names() 0
-#define __mac_long_alias(folder, c, len, how, made, alias) ((void)(how), bdNamErr)
-#define __mac_long_name(vref, dir, name) ((void)0)
-#define __mac_long_rename(name, c, len) ((void)(len), bdNamErr)
+/* Whether this is the name of the file with a folder's long names. */
+int __mac_long_list(const unsigned char *name);
+/* Whether a folder has only that file in it; with away it is deleted. */
+int __mac_long_only(short vref, long dir, StringPtr name, int away);
 #endif
 
 /* Sets the type and the creator of the file of a Mac path (fd.c). */
