@@ -42,6 +42,17 @@
 #include "mp.h"
 #include "proc.h"
 
+/* route.h renames these to the unrouted ones in this file. The caller of
+   execve may be a task: it needs the ones that the main thread runs (route.c). */
+#undef posix_spawn
+#undef waitpid
+#undef close
+int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *a,
+                const posix_spawnattr_t *restrict attr, char *const argv[restrict],
+                char *const envp[restrict]);
+pid_t waitpid(pid_t pid, int *status, int options);
+int close(int fd);
+
 extern char **environ;
 
 #define SIGNALS 32
@@ -111,10 +122,13 @@ static pid_t wait_ended(pid_t pid, int *status) {
   return 0;
 }
 
-/* The end of the stack that sp is in: the main thread's is known; a task's is
-   where the chain of its frames ends. */
+/* The end of the stack that sp is in: the main thread's and a task's are
+   known; another thread's is where the chain of its frames ends. */
 static char *stack_end(char *sp) {
   const struct __mac_stack *s = __mac_mp_on_task() ? NULL : __mac_stack_current;
+  char *lo, *hi;
+  if (__mac_mp_task_stack(&lo, &hi) && hi)
+    return hi;
   if (s && s->lo && sp >= s->lo && sp < s->hi)
     return s->hi;
   while (*(char **)sp > sp && *(char **)sp - sp < 0x400000)
@@ -272,7 +286,7 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
   }
   if (now)
     leave(pid);
-  for (fd = 0; fd < SH_FDS; fd++)
+  for (fd = 0; fd < MAC_NFD; fd++)
     if (__mac_fd_cloexec(fd) >= 0)
       close(fd);
   waitpid(pid, &st, 0);

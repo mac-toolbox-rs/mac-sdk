@@ -295,6 +295,14 @@ int chown(const char * a0, uid_t a1, gid_t a2) {
   return __mac_blue_chown(a0, a1, a2);
 }
 
+int __mac_blue_lchown(const char *, uid_t, gid_t);
+struct lchown_x { const char * a0; uid_t a1; gid_t a2; int r; };
+static void lchown_t(void *p) { struct lchown_x *x = p; x->r = __mac_blue_lchown(x->a0, x->a1, x->a2); }
+int lchown(const char * a0, uid_t a1, gid_t a2) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct lchown_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(lchown_t, &x); return x.r; }
+  return __mac_blue_lchown(a0, a1, a2);
+}
+
 int __mac_blue_fchown(int, uid_t, gid_t);
 struct fchown_x { int a0; uid_t a1; gid_t a2; int r; };
 static void fchown_t(void *p) { struct fchown_x *x = p; x->r = __mac_blue_fchown(x->a0, x->a1, x->a2); }
@@ -751,6 +759,22 @@ int mac_is_tool(const char * a0) {
   return __mac_blue_mac_is_tool(a0);
 }
 
+int __mac_blue_mac_get_finder_info(const char *, void *);
+struct mac_get_finder_info_x { const char * a0; void * a1; int r; };
+static void mac_get_finder_info_t(void *p) { struct mac_get_finder_info_x *x = p; x->r = __mac_blue_mac_get_finder_info(x->a0, x->a1); }
+int mac_get_finder_info(const char * a0, void * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct mac_get_finder_info_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(mac_get_finder_info_t, &x); return x.r; }
+  return __mac_blue_mac_get_finder_info(a0, a1);
+}
+
+int __mac_blue_mac_set_finder_info(const char *, const void *);
+struct mac_set_finder_info_x { const char * a0; const void * a1; int r; };
+static void mac_set_finder_info_t(void *p) { struct mac_set_finder_info_x *x = p; x->r = __mac_blue_mac_set_finder_info(x->a0, x->a1); }
+int mac_set_finder_info(const char * a0, const void * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct mac_set_finder_info_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(mac_set_finder_info_t, &x); return x.r; }
+  return __mac_blue_mac_set_finder_info(a0, a1);
+}
+
 int __mac_blue_tcgetattr(int, struct termios *);
 struct tcgetattr_x { int a0; struct termios * a1; int r; };
 static void tcgetattr_t(void *p) { struct tcgetattr_x *x = p; x->r = __mac_blue_tcgetattr(x->a0, x->a1); }
@@ -781,6 +805,22 @@ static void tcsetwinsize_t(void *p) { struct tcsetwinsize_x *x = p; x->r = __mac
 int tcsetwinsize(int a0, const struct winsize * a1) {
   if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct tcsetwinsize_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(tcsetwinsize_t, &x); return x.r; }
   return __mac_blue_tcsetwinsize(a0, a1);
+}
+
+int __mac_blue_openpty(int *, int *, char *, const struct termios *, const struct winsize *);
+struct openpty_x { int * a0; int * a1; char * a2; const struct termios * a3; const struct winsize * a4; int r; };
+static void openpty_t(void *p) { struct openpty_x *x = p; x->r = __mac_blue_openpty(x->a0, x->a1, x->a2, x->a3, x->a4); }
+int openpty(int * a0, int * a1, char * a2, const struct termios * a3, const struct winsize * a4) {
+  if (__mac_mp_on_task()) { struct openpty_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; x.a4 = a4; __mac_blue_call(openpty_t, &x); return x.r; }
+  return __mac_blue_openpty(a0, a1, a2, a3, a4);
+}
+
+pid_t __mac_blue_getpgid(pid_t);
+struct getpgid_x { pid_t a0; pid_t r; };
+static void getpgid_t(void *p) { struct getpgid_x *x = p; x->r = __mac_blue_getpgid(x->a0); }
+pid_t getpgid(pid_t a0) {
+  if (__mac_mp_on_task()) { struct getpgid_x x; x.a0 = a0; __mac_blue_call(getpgid_t, &x); return x.r; }
+  return __mac_blue_getpgid(a0);
 }
 
 int __mac_blue_tcflush(int, int);

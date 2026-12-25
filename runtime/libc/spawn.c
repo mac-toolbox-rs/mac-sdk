@@ -769,7 +769,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   ProcessSerialNumber psn;
   FSSpec spec, app;
   unsigned short fflags;
-  int map[SH_FDS], opened[SH_FDS], nopened = 0, i, j, e, at_root;
+  int map[MAC_NFD], opened[SH_FDS], nopened = 0, i, j, e, at_root;
   short vref;
   long dir;
   if (!t)
@@ -796,12 +796,13 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
     goto out;
   p->app = app;
 
-  /* The child's descriptors: which of this program's each one is. */
-  for (i = 0; i < SH_FDS; i++)
+  /* The child's descriptors: which of this program's each one is. The child
+     gets those below SH_FDS; one above it can be copied to one below. */
+  for (i = 0; i < MAC_NFD; i++)
     map[i] = __mac_fd_cloexec(i) == 0 ? i : -1;
   for (i = 0; a && i < a->count; i++) {
     struct action *x = &a->list[i];
-    if (x->kind != ACT_CHDIR && (x->fd >= SH_FDS || x->to >= SH_FDS)) {
+    if (x->kind != ACT_CHDIR && (x->fd >= MAC_NFD || (x->kind == ACT_OPEN && x->fd >= SH_FDS) || x->to >= SH_FDS)) {
       e = EBADF;
       break;
     }
@@ -812,7 +813,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
         break;
       }
       opened[nopened++] = fd;
-      if (fd < SH_FDS && fd != x->fd && map[fd] < 0)
+      if (fd != x->fd && map[fd] < 0)
         map[fd] = -1;           /* only under the number asked for */
       map[x->fd] = fd;
       if (nopened == SH_FDS) {

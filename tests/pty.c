@@ -260,16 +260,19 @@ static pid_t start(char *what) {
   char *argv[] = {"pty", what, NULL};
   posix_spawn_file_actions_t a;
   pid_t pid = -1;
-  int e;
+  int e, high;
   openpty(&m, &s, NULL, NULL, NULL);
   posix_spawn_file_actions_init(&a);
+  high = fcntl(s, F_DUPFD_CLOEXEC, 40);  /* one that a child cannot have itself */
+  check("a high descriptor", high, 40);
   for (int i = 0; i < 3; i++)
-    posix_spawn_file_actions_adddup2(&a, s, i);
+    posix_spawn_file_actions_adddup2(&a, high, i);
   posix_spawn_file_actions_addclose(&a, m);
   posix_spawn_file_actions_addclose(&a, s);
   e = posix_spawn(&pid, self, &a, NULL, argv, environ);
   posix_spawn_file_actions_destroy(&a);
   close(s);
+  close(high);
   check("start", e, 0);
   return pid;
 }

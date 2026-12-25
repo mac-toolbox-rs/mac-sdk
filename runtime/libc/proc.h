@@ -204,6 +204,7 @@ void __mac_proc_signals(void);
 /* Runs main in an MP task when the program asks for that
    (__mac_main_task_stack). Comes back only if it does not. */
 void __mac_proc_run_main(int argc, char **argv);
+int __mac_on_main_task(void);   /* whether this is the task that runs main, when one does */
 
 /* The main thread's wait for another program: sleeps for a tick, so that
    the other programs and the MP tasks have the processor. Gives 1 when the

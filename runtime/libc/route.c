@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <pty.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -37,6 +38,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
+#include "macfile.h"
 #include "macos.h"
 #include "macspawn.h"
 #include "mp.h"

@@ -20,6 +20,7 @@
 #include <Resources.h>
 #include <AddressXlation.h>
 #include "macos.h"
+#include "mp.h"
 #include "socket.h"
 
 /* The selectors of the resolver's entry point. */
@@ -114,7 +115,22 @@ static Handle find_resolver(void) {
 }
 
 /* Closes the resolver when the program ends. */
-static void close_at_exit(void) { CloseResolver(); }
+#if defined(__powerpc__)
+static void close_on_main(void *arg) {
+  (void)arg;
+  CloseResolver();
+}
+#endif
+
+static void close_at_exit(void) {
+#if defined(__powerpc__)
+  if (__mac_mp_on_task()) {     /* main's own (exit.c) */
+    __mac_blue_call(close_on_main, NULL);
+    return;
+  }
+#endif
+  CloseResolver();
+}
 
 /* Loads and opens the resolver. Gives noErr when it is open (also when
    it was open before), or an error. */

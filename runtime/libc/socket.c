@@ -6,7 +6,8 @@
  * threads and programs run (__mac_wait).
  *
  * A MacTCP TCP stream holds one connection. A listening socket keeps
- * some streams waiting on its port (up to the backlog, at most 4);
+ * some streams waiting on its port (up to the backlog, at most 8, and 4
+ * on 68k);
  * accept takes a stream that has a connection and puts a new stream in
  * its place. A UDP socket is one UDP stream with one read in progress.
  *
@@ -123,11 +124,16 @@
 #endif
 
 /* [0] TCP streams made and not yet released, [1] TCPCreate failures,
-   [2] the last TCPCreate error, [3] streams left as they were (leaked). */
-volatile long __mac_sock_streams[4];
+   [2] the last TCPCreate error, [3] streams left as they were (leaked),
+   [4] for tests: so many more streams are not made (ENOBUFS). */
+volatile long __mac_sock_streams[5];
 #define TCP_BUFFER 16384      /* a TCP stream's receive buffer */
 #define UDP_BUFFER 8192       /* a UDP stream's receive buffer */
-#define MAX_PENDING 4         /* streams that wait for connections */
+#if defined(__powerpc__)
+#define MAX_PENDING 8         /* streams that wait for connections */
+#else
+#define MAX_PENDING 4
+#endif
 #define SEGMENT 32768         /* the most bytes one TCPSend sends */
 #define INBUF 8192            /* bytes taken from MacTCP but not read */
 #define NWATCH 4
@@ -788,13 +794,20 @@ static int new_stream(struct stream *t, struct sock *k) {
   TCPiopb pb;
   memset(t, 0, sizeof *t);
   t->a.k = k;
+  if (__mac_sock_streams[4] > 0) {
+    __mac_sock_streams[4]--;
+    errno = ENOBUFS;
+    return -1;
+  }
   if (!net_enter()) {
     errno = ENETDOWN;
     return -1;
   }
 #if defined(__powerpc__)
   if (ENGINE() && __mac_mp_on_task()) {
-    if ((t->s = spare_take(&t->buf)) != 0) {
+    t->s = spare_take(&t->buf);
+    __mac_mp_wake_main();       /* it makes the next one, and may be asleep */
+    if (t->s != 0) {
       __mac_sock_spares[0]++;
       __mac_sock_streams[0]++;
       net_leave();
@@ -1136,6 +1149,38 @@ static int accepted(struct inet *n) {
   return -1;
 }
 
+/* Opens a passive stream in each place of a listener that has none, because
+   there was no memory for one when its last was accepted. */
+static void refill(struct sock *k) {
+  struct inet *n = k->impl;
+  struct stream fresh;
+  int i, empty;
+  for (i = 0; i < n->npend; i++) {
+    LOCK(n);
+    empty = !n->pend[i].s && !n->taken[i] && !k->aborted && !k->lclosed;
+    if (empty)
+      n->taken[i] = 1;
+    UNLOCK(n);
+    if (!empty)
+      continue;
+    empty = !net_enter();
+    if (!empty && new_stream(&fresh, k) < 0) {
+      net_leave();
+      empty = 1;
+    }
+    LOCK(n);
+    if (!empty) {
+      n->pend[i] = fresh;
+      passive(&n->pend[i], k->host, k->port);
+    }
+    n->taken[i] = 0;
+    UNLOCK(n);
+    if (empty)
+      return;                   /* still none; the next accept tries again */
+    net_leave();
+  }
+}
+
 /* Gives the first stream that has a connection to the new socket "c", and
    opens a new passive stream in its place. */
 static int inet_accept(struct sock *k, struct sock *c, int nonblock) {
@@ -1144,6 +1189,7 @@ static int inet_accept(struct sock *k, struct sock *c, int nonblock) {
   struct waiter w;
   int i, r = 0;
   OSErr err;
+  refill(k);
   wait_begin(&w, k);
   for (;;) {
     if (k->aborted) {

@@ -28,7 +28,7 @@
 OSType _ftype = 'TEXT';
 OSType _fcreator = 'ttxt';
 
-#define NFD 32
+#define NFD MAC_NFD
 
 /* An open file description: what dup'd descriptors share (the file and its
    offset, or the pipe or socket). The offset is the library's own: every

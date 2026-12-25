@@ -49,6 +49,7 @@
 #define select __mac_blue_select
 #define ioctl __mac_blue_ioctl
 #define chown __mac_blue_chown
+#define lchown __mac_blue_lchown
 #define fchown __mac_blue_fchown
 #define fchmod __mac_blue_fchmod
 #define mmap __mac_blue_mmap
@@ -108,10 +109,14 @@
 #define mac_spawn_forget __mac_blue_mac_spawn_forget
 #define mac_open __mac_blue_mac_open
 #define mac_is_tool __mac_blue_mac_is_tool
+#define mac_get_finder_info __mac_blue_mac_get_finder_info
+#define mac_set_finder_info __mac_blue_mac_set_finder_info
 #define tcgetattr __mac_blue_tcgetattr
 #define tcsetattr __mac_blue_tcsetattr
 #define tcgetwinsize __mac_blue_tcgetwinsize
 #define tcsetwinsize __mac_blue_tcsetwinsize
+#define openpty __mac_blue_openpty
+#define getpgid __mac_blue_getpgid
 #define tcflush __mac_blue_tcflush
 #define tcdrain __mac_blue_tcdrain
 #endif

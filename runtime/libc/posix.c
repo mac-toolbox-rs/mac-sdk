@@ -319,6 +319,8 @@ static short ready_events(int fd, short events) {
 }
 
 #if defined(__powerpc__)
+static volatile unsigned long poll_moved; /* when a task's poll last found something (microseconds) */
+
 /* poll on an MP task (route.c sends it here only when every descriptor is
    one the task may use itself: files and AF_INET sockets in MP mode with
    __mac_mp_net). The task puts its semaphore among each socket's waiters
@@ -366,16 +368,23 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
       if (fds[i].revents)
         ready++;
     }
+    if (ready)
+      poll_moved = (unsigned long)__mac_microseconds();
     if (ready || timeout == 0 || (deadline && __mac_microseconds() >= deadline))
       break;
-    if (__mac_thread_signal()) {
+    if (__mac_thread_signal() || __mac_winched()) {
       ready = -1;
       break;
     }
     {
       unsigned long long d = deadline;
       if (!all_listed) {
-        unsigned long long p = __mac_microseconds() + 10000;
+        /* A pipe or a terminal cannot wake a task, so it looks: often soon
+           after something was ready, because in a copy one end waits for the
+           other all the time. */
+        unsigned long long p = __mac_microseconds();
+        unsigned long quiet = (unsigned long)p - poll_moved;
+        p += quiet < 20000 ? 500 : quiet < 200000 ? 4000 : 10000;
         if (!d || p < d)
           d = p;
       }
@@ -427,8 +436,12 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
 #endif
       return ready;
     }
-    if (__mac_thread_signal())
+    if (__mac_thread_signal()) {
+#if defined(__powerpc__)
+      __mac_wait_till(0);
+#endif
       return -1;
+    }
     __mac_wait();
   }
 }

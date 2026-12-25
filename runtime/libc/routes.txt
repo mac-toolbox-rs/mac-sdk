@@ -54,6 +54,7 @@ poll|int|HAND|wait
 select|int|HAND|wait
 ioctl|int|int,unsigned long,void *
 chown|int|const char *,uid_t,gid_t|fm
+lchown|int|const char *,uid_t,gid_t|fm
 fchown|int|int,uid_t,gid_t|fd
 fchmod|int|int,mode_t|fd
 mmap|void *|void *,size_t,int,int,int,off_t
@@ -114,9 +115,13 @@ mac_spawn_kind|int|pid_t,int|wait
 mac_spawn_forget|int|pid_t,int
 mac_open|int|const char *,char *const *
 mac_is_tool|int|const char *
+mac_get_finder_info|int|const char *,void *|fm
+mac_set_finder_info|int|const char *,const void *|fm
 tcgetattr|int|int,struct termios *|fd
 tcsetattr|int|int,int,const struct termios *|fd
 tcgetwinsize|int|int,struct winsize *|fd
 tcsetwinsize|int|int,const struct winsize *|fd
+openpty|int|int *,int *,char *,const struct termios *,const struct winsize *
+getpgid|pid_t|pid_t
 tcflush|int|int,int|fd
 tcdrain|int|int|wait

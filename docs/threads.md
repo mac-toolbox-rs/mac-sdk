@@ -132,7 +132,9 @@ so the C library divides the work:
   while they track the mouse, and serve the threads too. A main thread
   that computes, or tracks the mouse in a loop without an event call (a
   `StillDown` loop), holds that work until it next waits.
-- Only the main thread may call the Toolbox and the Memory Manager.
+- Only the main thread may call the Toolbox and the Memory Manager. A
+  program that does not call them may have its `main` in such a task too
+  ([posix.md](posix.md), Multitasking).
 - A thread's MP task is kept when the thread ends and runs the next
   thread (a worker); a worker whose stack is bigger than the default
   ends instead. Workers are made when first needed, or at start-up when
