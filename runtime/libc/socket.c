@@ -163,6 +163,7 @@ struct inet {
   struct stream pend[MAX_PENDING];  /* a listener's waiting streams (s 0: none) */
   char taken[MAX_PENDING];          /* being accepted by a thread */
   int npend;
+  unsigned long long again;         /* when relisten may try again (refill_clock) */
   struct apb closepb;               /* TCPClose after shutdown */
   int closing;
   struct apb rcv;                   /* with completions: the TCPRcv into in */
@@ -193,6 +194,18 @@ static volatile long glk;           /* bound[], the live list */
 #endif
 
 static unsigned long long now_us(void) { return __mac_microseconds(); }
+
+/* A listener that has no waiting stream left tries to make one this often. */
+#define REFILL_US 100000
+/* Microseconds, for relisten. Without tasks they come from TickCount, which
+   is cheap: every pass of a wait asks. */
+static unsigned long long refill_clock(void) {
+#if defined(__powerpc__)
+  if (__mac_mp)
+    return now_us();
+#endif
+  return TickCount() * 16667ULL;
+}
 
 /* The exit of the program (__mac_sock_exit) against the threads that still
    run. Every section that starts a call of the driver (start) or makes a
@@ -788,10 +801,13 @@ static OSErr create_code(void *pb, short code) {
 }
 #define create(pb) create_code(pb, TCPCreate)
 
-/* Makes a TCP stream for socket k. Gives 0, or -1 with errno. */
-static int new_stream(struct stream *t, struct sock *k) {
+/* Makes a TCP stream for socket k. Gives 0, or -1 with errno. With wait 0
+   a task that finds no spare tries once: it neither waits for memory nor for
+   the main thread. */
+static int new_stream(struct stream *t, struct sock *k, int wait) {
   OSErr err;
   TCPiopb pb;
+  (void)wait;                   /* 68k has no tasks */
   memset(t, 0, sizeof *t);
   t->a.k = k;
   if (__mac_sock_streams[4] > 0) {
@@ -840,7 +856,7 @@ static int new_stream(struct stream *t, struct sock *k) {
        this change too). */
     int i;
     err = call(&pb, TCPCreate);
-    for (i = 0; i < 5 && err == insufficientResources && !EXITING(); i++) {
+    for (i = 0; wait && i < 5 && err == insufficientResources && !EXITING(); i++) {
       AbsoluteTime when = AddDurationToAbsolute(10, UpTime());
       char *b;
       StreamPtr sp;
@@ -857,7 +873,7 @@ static int new_stream(struct stream *t, struct sock *k) {
       }
       err = call(&pb, TCPCreate);
     }
-    if (err == insufficientResources && !EXITING()) {
+    if (wait && err == insufficientResources && !EXITING()) {
       pb.csCode = TCPCreate;
       __mac_blue_call(create_on_main, &pb);
       err = pb.ioResult;
@@ -1115,7 +1131,7 @@ static int inet_listen(struct sock *k, int backlog) {
   want = backlog < 1 ? 1 : backlog > MAX_PENDING ? MAX_PENDING : backlog;
   for (i = 0; i < want; i++) {
     struct stream t;
-    if (new_stream(&t, k) < 0)
+    if (new_stream(&t, k, 1) < 0)
       break;
     LOCK(n);
     n->pend[n->npend] = t;
@@ -1150,8 +1166,9 @@ static int accepted(struct inet *n) {
 }
 
 /* Opens a passive stream in each place of a listener that has none, because
-   there was no memory for one when its last was accepted. */
-static void refill(struct sock *k) {
+   there was no memory for one when its last was accepted. wait is
+   new_stream's. */
+static void refill(struct sock *k, int wait) {
   struct inet *n = k->impl;
   struct stream fresh;
   int i, empty;
@@ -1164,7 +1181,7 @@ static void refill(struct sock *k) {
     if (!empty)
       continue;
     empty = !net_enter();
-    if (!empty && new_stream(&fresh, k) < 0) {
+    if (!empty && new_stream(&fresh, k, wait) < 0) {
       net_leave();
       empty = 1;
     }
@@ -1176,9 +1193,35 @@ static void refill(struct sock *k) {
     n->taken[i] = 0;
     UNLOCK(n);
     if (empty)
-      return;                   /* still none; the next accept tries again */
+      return;                   /* still none; relisten or the next accept tries again */
     net_leave();
   }
+}
+
+/* A listener with no waiting stream left gets no connection, so nothing
+   would wake a thread that waits for one: whoever waits (poll, accept) calls
+   this at each look, and it tries to make a stream every REFILL_US. Gives
+   the time to look again, or 0 when the listener has a stream. */
+static unsigned long long relisten(struct sock *k) {
+  struct inet *n = k->impl;
+  unsigned long long now, when = 0;
+  int i, due = 0;
+  if (k->aborted || k->lclosed)
+    return 0;
+  LOCK(n);
+  for (i = 0; i < n->npend && !n->pend[i].s; i++)
+    ;
+  if (i == n->npend) {
+    now = refill_clock();
+    due = now >= n->again || n->again - now > REFILL_US; /* or the clock changed: MP mode began */
+    if (due)
+      n->again = now + REFILL_US;
+    when = n->again;
+  }
+  UNLOCK(n);
+  if (due)
+    refill(k, 0);
+  return when;
 }
 
 /* Gives the first stream that has a connection to the new socket "c", and
@@ -1189,7 +1232,7 @@ static int inet_accept(struct sock *k, struct sock *c, int nonblock) {
   struct waiter w;
   int i, r = 0;
   OSErr err;
-  refill(k);
+  refill(k, 1);
   wait_begin(&w, k);
   for (;;) {
     if (k->aborted) {
@@ -1225,7 +1268,7 @@ static int inet_accept(struct sock *k, struct sock *c, int nonblock) {
       r = -1;
       break;
     }
-    wait_step(&w, 0);
+    wait_step(&w, relisten(k));
   }
   wait_end(&w);
   if (r < 0)
@@ -1245,12 +1288,13 @@ static int inet_accept(struct sock *k, struct sock *c, int nonblock) {
   c->host = t->a.pb.t.csParam.open.localHost;
   c->port = t->a.pb.t.csParam.open.localPort;
   c->connected = 1;
-  if (k->aborted || k->lclosed || new_stream(&fresh, k) < 0) {
+  if (k->aborted || k->lclosed || new_stream(&fresh, k, 1) < 0) {
     LOCK(n);
     t->s = 0;
     t->buf = 0;
     n->taken[i] = 0;
     UNLOCK(n);
+    wake(k);                    /* the others that wait: it may be the last (relisten) */
     net_leave();
     return 0;
   }
@@ -1291,7 +1335,7 @@ static int inet_connect(struct sock *k, const struct sockaddr *a, socklen_t len,
     errno = ENETDOWN;
     return -1;
   }
-  if (new_stream(&t, k) < 0) {
+  if (new_stream(&t, k, 1) < 0) {
     net_leave();
     return -1;
   }
@@ -1681,6 +1725,7 @@ static short inet_ready(struct sock *k) {
   if (k->listening) {
     if (k->lclosed)
       return POLLIN | POLLERR;
+    relisten(k);
     LOCK(n);
     r = accepted(n) >= 0 ? POLLIN : 0;
     UNLOCK(n);
@@ -2114,8 +2159,13 @@ static int sock_watch(void *obj, unsigned long sem, int on) {
 #endif
 }
 
+static unsigned long long sock_again(void *obj) {
+  struct sock *k = obj;
+  return k->family == AF_INET && k->type == SOCK_STREAM && k->listening ? relisten(k) : 0;
+}
+
 static const struct __mac_fd_ops sock_ops = {sock_read, sock_write, sock_ready, sock_close, sock_nread,
-                                             S_IFSOCK, sock_direct, sock_abort, sock_watch};
+                                             S_IFSOCK, sock_direct, sock_abort, sock_watch, sock_again};
 
 /* Gives the socket of fd and keeps it until sock_put (it stays also if
    another thread closes fd meanwhile), or NULL with errno set (ENOTSOCK

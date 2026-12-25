@@ -40,7 +40,10 @@ These functions work: `socket`, `bind`, `listen`, `accept`, `accept4`,
 
 - A TCP socket is one MacTCP stream. A listening socket keeps up to 8
   streams (4 on 68k) that wait for connections (passive opens). `listen`
-  uses the smaller of the backlog and that number.
+  uses the smaller of the backlog and that number. When there is no
+  memory for a new stream, and the listener has none left, `accept`,
+  `poll` and `select` try again every tenth of a second while they wait.
+  Until then the Mac refuses connections to that port.
 - A TCP send sends at most 32 KB with one `TCPSend` call. `send`
   continues until it sends all bytes, unless the socket is
   nonblocking.

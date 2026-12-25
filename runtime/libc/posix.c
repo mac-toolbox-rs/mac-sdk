@@ -388,6 +388,11 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
         if (!d || p < d)
           d = p;
       }
+      for (i = 0; i < n; i++) {
+        unsigned long long p = listed[i] && ops[i]->again ? ops[i]->again(obj[i]) : 0;
+        if (p && (!d || p < d))
+          d = p;
+      }
       __mac_mp_block(d);
     }
   }

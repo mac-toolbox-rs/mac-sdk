@@ -330,7 +330,7 @@ static long master_nread(void *obj) {
 }
 
 static const struct __mac_fd_ops master_ops = {master_read,  master_write, master_ready, master_close,
-                                               master_nread, S_IFCHR,      NULL,         NULL, NULL};
+                                               master_nread, S_IFCHR,      NULL,         NULL, NULL, NULL};
 
 static void resized(struct sh_pty *p) {
   __mac_con_signal(p->con, SIGWINCH);
