@@ -55,6 +55,10 @@ struct sock {
 
 /* Makes the AF_UNIX part of a new socket (unix.c). */
 int __mac_unix_new(struct sock *k);
+/* Closes the PPC ports at the program's end: _exit calls it through
+   __mac_exit_ports, which the first AF_UNIX socket or named pipe sets. */
+void __mac_unix_exit(void);
+extern void (*__mac_exit_ports)(void);
 
 /* Ends a connect in progress whose call has ended (socket.c). */
 int __mac_sock_connected(struct sock *k);

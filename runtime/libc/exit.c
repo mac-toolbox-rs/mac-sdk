@@ -69,9 +69,9 @@ void __crt_main(void) {
 }
 
 /* exit runs the exit hooks and then _exit's work (the sockets'
-   __mac_exit_sockets, the console), all on the main thread, whichever
-   thread calls it: hooks may call the Toolbox, which only the main thread
-   may. (When main runs in a task, proc.c, its exit runs the hooks there.)
+   __mac_exit_sockets and __mac_exit_ports, the console), all on the main
+   thread, whichever thread calls it: hooks may call the Toolbox, which only
+   the main thread may. (When main runs in a task, proc.c, its exit runs the hooks there.)
    The hooks, in this order:
      1. the functions given to atexit, on_exit and __cxa_atexit, the last
         registered first (this file keeps that list: see below). The C++
@@ -317,6 +317,10 @@ static void __attribute__((__noreturn__)) park_task(void) {
 }
 #endif
 
+/* Closes the ports of AF_UNIX sockets and named pipes (unix.c sets it, so
+   that a program without them does not link it). */
+void (*__mac_exit_ports)(void);
+
 void exit(int status) {
 #if defined(__powerpc__)
   if (__mac_fork_exit)
@@ -361,6 +365,11 @@ void _exit(int status) {
     f();
   }
 #endif
+  if (__mac_exit_ports) {
+    void (*f)(void) = __mac_exit_ports;
+    __mac_exit_ports = 0;
+    f();
+  }
   /* After an allocation the pool could not meet, an abnormal end says how
      big the pool was (Rust's "memory allocation of N bytes failed" comes
      before it). */
