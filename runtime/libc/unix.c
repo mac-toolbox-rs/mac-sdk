@@ -29,6 +29,7 @@
 #include <PPCToolbox.h>
 #include "macos.h"
 #include "mp.h"
+#include "proc.h"
 #include "socket.h"
 
 /* The PPC Toolbox's results, which the headers do not name. */
@@ -38,7 +39,8 @@ enum {
   kPortNameExistsErr = -910,
   kUserRejectErr = -912,
   kPortClosedErr = -916,
-  kSessClosedErr = -917
+  kSessClosedErr = -917,
+  kNoInformErr = -926        /* the port is there, but does not wait for a session */
 };
 
 #define BLOCK 2048           /* the most bytes that one read takes */
@@ -59,9 +61,13 @@ struct ux {
   int reading, eof;
   char buf[BLOCK];
   long len, off;             /* bytes read and not given yet */
+  struct ux *next;           /* in live */
   char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
   char peer[sizeof(((struct sockaddr_un *)0)->sun_path)];
 };
+
+static struct ux *live;      /* every socket and named pipe that is open */
+static int exiting;          /* the program ends: no port opens any more */
 
 /* Starts the PPC Toolbox the first time. Gives 0, or -1 with errno. */
 static int ppc_start(void) {
@@ -94,6 +100,7 @@ static int ppc_errno(OSErr err) {
   switch (err) {
   case kNoPortErr:
   case kDestPortErr:
+  case kNoInformErr:
   case kUserRejectErr: return ECONNREFUSED;
   case kPortNameExistsErr: return EADDRINUSE;
   case kPortClosedErr:
@@ -114,10 +121,21 @@ static void port_name(PPCPortRec *r, const char *path) {
   memcpy(r->u.portTypeStr, "\pPOSIX socket", 13);
 }
 
-/* Opens the port named by path. Gives 0, or -1 with errno. */
+/* Opens the port named by path. Gives 0, or -1 with errno.
+
+   The PPC Toolbox keeps one spare port, and makes the next one only when a
+   program gives the system time (SystemTask, WaitNextEvent; not by itself,
+   however long the program waits). Without a spare one PPCOpen fails with
+   kNoPortErr at once, so a program that opened two ports in a row failed. */
+#define OPEN_TRIES 6
 static int open_port(struct ux *u, const char *path) {
   PPCOpenPBRec pb;
   OSErr err;
+  int tries = 0;
+  if (exiting) {
+    errno = ENETDOWN;
+    return -1;
+  }
   port_name(&u->name, path);
   memset(&u->here, 0, sizeof u->here);
   u->here.locationKindSelector = ppcNoLocation;
@@ -126,8 +144,16 @@ static int open_port(struct ux *u, const char *path) {
   pb.portName = &u->name;
   pb.locationName = &u->here;
   pb.networkVisible = 0;
-  PPCOpenAsync(&pb);
-  err = wait_call(&pb);
+  for (;;) {
+    PPCOpenAsync(&pb);
+    err = wait_call(&pb);
+    if (err != kNoPortErr || ++tries == OPEN_TRIES)
+      break;
+#if defined(__powerpc__)
+    __mac_need_quickdraw();
+#endif
+    SystemTask();
+  }
   if (err != noErr) {
     errno = ppc_errno(err);
     return -1;
@@ -436,9 +462,44 @@ static int ux_shutdown(struct sock *k, int how) {
   return 0;
 }
 
+/* The exit of a program (exit.c): closes the ports that are still open. The
+   PPC Toolbox does not do it: the name of a port stayed taken after its
+   program had ended, and the calls in progress went on with memory that was
+   the program's no more. Waits at most 2 seconds for them. Nothing is freed:
+   another thread may still be in a call here. */
+void __mac_unix_exit(void) {
+  unsigned long start = TickCount();
+  struct ux *u;
+  exiting = 1;
+  /* A session ends with the port that it is on. */
+  for (u = live; u; u = u->next) {
+    static PPCClosePBRec pb; /* static: it stays when the time is over */
+    if (!u->has_port)
+      continue;
+    u->has_port = 0;
+    memset(&pb, 0, sizeof pb);
+    pb.portRefNum = u->port;
+    PPCCloseAsync(&pb);
+    while (!ended(&pb)) {
+      if (TickCount() - start > 120)
+        return;
+      __mac_wait();
+    }
+  }
+  /* The calls that were in progress end with an error. */
+  for (u = live; u; u = u->next)
+    while ((u->informing && !ended(&u->inform)) || (u->reading && !ended(&u->rd))) {
+      if (TickCount() - start > 120)
+        return;
+      __mac_wait();
+    }
+}
+
 /* Ends the session and closes the port. */
 static void ux_close(struct sock *k) {
-  struct ux *u = k->impl;
+  struct ux *u = k->impl, **at;
+  if (exiting)
+    return;                  /* __mac_unix_exit has it */
   if (u->has_sess) {
     PPCEndPBRec pb;
     memset(&pb, 0, sizeof pb);
@@ -457,6 +518,13 @@ static void ux_close(struct sock *k) {
     while (u->informing && !ended(&u->inform))
       __mac_wait();
   }
+  if (exiting)
+    return;                  /* the program ended during a wait above */
+  for (at = &live; *at; at = &(*at)->next)
+    if (*at == u) {
+      *at = u->next;
+      break;
+    }
   free(u);
 }
 
@@ -481,13 +549,17 @@ static const struct proto ux_proto = {ux_bind, ux_listen, ux_accept, ux_connect,
 
 /* Makes a new AF_UNIX socket, after it starts the PPC Toolbox. */
 int __mac_unix_new(struct sock *k) {
+  struct ux *u;
   if (ppc_start() < 0)
     return -1;
-  k->impl = calloc(1, sizeof(struct ux));
-  if (!k->impl) {
+  k->impl = u = calloc(1, sizeof(struct ux));
+  if (!u) {
     errno = ENOBUFS;
     return -1;
   }
+  u->next = live;
+  live = u;
+  __mac_exit_ports = __mac_unix_exit;
   k->proto = &ux_proto;
   return 0;
 }

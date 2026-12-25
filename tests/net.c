@@ -298,6 +298,34 @@ static void check_fifo(void) {
   unlink("pipe");
 }
 
+/* Ports opened in a row, with no time for the system between them, and one
+   that stays open when the program ends: exit must close it, or the next run
+   of this test on the same Mac finds its path in use (the simulators look for
+   ports that are open at the end). */
+static void check_ports(void) {
+  struct sockaddr_un un;
+  int s[4], i, ok = 1;
+  memset(&un, 0, sizeof un);
+  un.sun_family = AF_UNIX;
+  for (i = 0; i < 4; i++) {
+    s[i] = socket(AF_UNIX, SOCK_STREAM, 0);
+    sprintf(un.sun_path, "/tmp/ports-%d.sock", i);
+    ok &= bind(s[i], (struct sockaddr *)&un, sizeof un) == 0;
+  }
+  check("four ports in a row", ok);
+  for (i = 0; i < 4; i++)
+    close(s[i]);
+  s[0] = socket(AF_UNIX, SOCK_STREAM, 0);
+  strcpy(un.sun_path, "/tmp/left-open.sock");
+  check("the last run's path is free", bind(s[0], (struct sockaddr *)&un, sizeof un) == 0);
+  s[1] = socket(AF_UNIX, SOCK_STREAM, 0);
+  errno = 0;
+  check("no connection before listen",
+        connect(s[1], (struct sockaddr *)&un, sizeof un) < 0 && errno == ECONNREFUSED);
+  close(s[1]);
+  check("listen, and leave it open", listen(s[0], 1) == 0);
+}
+
 int main(void) {
   check_pipe();
   check_names();
@@ -307,6 +335,7 @@ int main(void) {
   check_udp();
   check_unix();
   check_fifo();
+  check_ports();
   printf(failures ? "FAILED\n" : "all ok\n");
   return failures != 0;
 }

@@ -336,6 +336,7 @@ class FakeNet:
         self.pending = []       # (kind, pb, stream) of calls in progress
         self.ports = {}         # PPC port refNum -> name
         self.next_port = 1
+        self.spare = 1          # ports that PPCOpen can give (see event)
         self.sessions = {}      # PPC session -> dict(peer, reads, writes, closed)
         self.next_sess = 1
         self.informs = []       # (pb, port) of PPCInform calls in progress
@@ -619,7 +620,10 @@ class FakeNet:
             name = self.port_name(f.r32(pb + 46))
             if name in self.ports.values():
                 err = -910                      # portNameExistsErr
+            elif not self.spare:
+                err = -903                      # noPortErr
             else:
+                self.spare -= 1
                 ref = self.next_port
                 self.next_port += 1
                 self.ports[ref] = name
@@ -628,6 +632,8 @@ class FakeNet:
             name = self.port_name(f.r32(pb + 46))
             if name not in self.ports.values():
                 err = -903                      # noPortErr
+            elif not any(self.ports.get(i[1]) == name for i in self.informs):
+                err = -926                      # noInformErr
             else:
                 self.starts.append((pb, f.r16(pb + 38), name))
         elif sel == 3:                          # PPCInform
@@ -657,6 +663,18 @@ class FakeNet:
             return 0
         self.done(pb, err)
         return err
+
+    def event(self):
+        """The system gets time (SystemTask, WaitNextEvent): the PPC
+        Toolbox makes the spare port, as Mac OS 9 does. It keeps only one."""
+        self.spare = 1
+
+    def left_open(self):
+        """Tells if the program ended with open PPC ports, which a Mac
+        does not close: their names stay in use."""
+        for name in self.ports.values():
+            print(f"the program left the PPC port {name.decode('mac_roman')!r} open")
+        return bool(self.ports)
 
     def end_session(self, sess):
         """Ends a session and its other end."""
@@ -1742,6 +1760,8 @@ def main():
         def addr(off):
             return struct.unpack_from(">I", args, off)[0]
 
+        if net and name in ("SystemTask", "GetNextEvent", "WaitNextEvent"):
+            net.event()
         if (name == "NewWindow" or name == "NewCWindow") and screen:
             w = screen.new_window(addr(22), addr(18),
                                   struct.unpack_from(">i", args, 0)[0])
@@ -1826,6 +1846,8 @@ def main():
             screen.summary()
         sys.exit("sim68k: the program did not reach ExitToShell")
     if screen and not screen.summary():
+        sys.exit(1)
+    if net and net.left_open():
         sys.exit(1)
     balance = state["sp"] - STACK_TOP
     print(f"sim68k: reached ExitToShell; stack {'balanced' if balance == 0 else f'off by {balance}'}")

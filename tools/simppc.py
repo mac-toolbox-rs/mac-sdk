@@ -587,6 +587,9 @@ def main():
         "EventAvail": lambda: (uc.mem_write(arg(1), bytes(16)), ret(0)),
         "PPCInit": lambda: ret(0),
     })
+    # The calls that give the system time.
+    for n in ("SystemTask", "GetNextEvent", "WaitNextEvent"):
+        funcs[n] = lambda call=funcs[n]: (net.event(), call())
     for i, n in enumerate(("Open", "Start", "Inform", "Accept", "Reject",
                            "Write", "Read", "End", "Close")):
         for kind in ("Sync", "Async"):
@@ -733,6 +736,8 @@ def main():
         screen.summary()
         sys.exit("simppc: the program did not finish")
     if not screen.summary():
+        sys.exit(1)
+    if net.left_open():
         sys.exit(1)
     print("simppc: the program ended")
     if a.exit_status:

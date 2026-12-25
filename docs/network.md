@@ -81,6 +81,16 @@ made. Two programs that use the same path connect.
 - `bind` opens the port (`PPCOpen`). `listen` waits for a session
   (`PPCInform`). `connect` opens a port with no name and starts a
   session (`PPCStart`).
+- One connection can wait for `accept`, whatever the backlog is. The next
+  `connect` fails with `ECONNREFUSED` until `accept` takes it, as it does
+  when the other program has not called `listen` yet.
+- The Mac keeps one spare port, and makes the next one when a program
+  gives the system time. When there is none, the library calls
+  `SystemTask` and tries again.
+- When the program ends (`exit`, `_exit`, a signal), the library closes
+  its ports, so that the next program can use the same path. A program
+  that calls `ExitToShell` itself must close its sockets first: the PPC
+  Toolbox leaves the ports open, and the path stays in use.
 - The data goes in PPC blocks. `shutdown(SHUT_WR)` sends an empty block,
   and the other end then reads 0 bytes.
 - A PPC write ends only when the other end reads. A program that sends
