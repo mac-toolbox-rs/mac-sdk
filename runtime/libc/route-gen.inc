@@ -295,6 +295,14 @@ int chown(const char * a0, uid_t a1, gid_t a2) {
   return __mac_blue_chown(a0, a1, a2);
 }
 
+int __mac_blue_lchown(const char *, uid_t, gid_t);
+struct lchown_x { const char * a0; uid_t a1; gid_t a2; int r; };
+static void lchown_t(void *p) { struct lchown_x *x = p; x->r = __mac_blue_lchown(x->a0, x->a1, x->a2); }
+int lchown(const char * a0, uid_t a1, gid_t a2) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct lchown_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(lchown_t, &x); return x.r; }
+  return __mac_blue_lchown(a0, a1, a2);
+}
+
 int __mac_blue_fchown(int, uid_t, gid_t);
 struct fchown_x { int a0; uid_t a1; gid_t a2; int r; };
 static void fchown_t(void *p) { struct fchown_x *x = p; x->r = __mac_blue_fchown(x->a0, x->a1, x->a2); }

@@ -1712,8 +1712,10 @@ int __mac_mp_nanosleep(const struct timespec *req) {
   }
   __mac_mp_wait_quiet();
   while (now_us() < end) {
-    if (__mac_canceled() || __mac_thread_signal())
+    if (__mac_canceled() || __mac_thread_signal()) {
+      __mac_wait_over();
       return -1;
+    }
     __mac_mp_wait_quiet();
   }
   __mac_wait_over();

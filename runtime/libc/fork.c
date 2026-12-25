@@ -42,6 +42,17 @@
 #include "mp.h"
 #include "proc.h"
 
+/* route.h renames these to the unrouted ones in this file. The caller of
+   execve may be a task: it needs the ones that the main thread runs (route.c). */
+#undef posix_spawn
+#undef waitpid
+#undef close
+int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *a,
+                const posix_spawnattr_t *restrict attr, char *const argv[restrict],
+                char *const envp[restrict]);
+pid_t waitpid(pid_t pid, int *status, int options);
+int close(int fd);
+
 extern char **environ;
 
 #define SIGNALS 32

@@ -436,8 +436,12 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
 #endif
       return ready;
     }
-    if (__mac_thread_signal())
+    if (__mac_thread_signal()) {
+#if defined(__powerpc__)
+      __mac_wait_till(0);
+#endif
       return -1;
+    }
     __mac_wait();
   }
 }

@@ -237,6 +237,9 @@ not enough of it for the program's partition (`--size`).
     see what a library calls. `--main-task` is for a program that has the
     main thread make its Toolbox calls (`__mac_blue_call`), or whose
     libraries make none.
+    So does a program that uses both `longjmp` and `signal` or
+    `sigaction`: the main thread runs the signal handlers, and a handler
+    that jumps back into `main` can do so only if `main` runs there too.
     `--verbose` names the calls that keep `main` on the main thread.
   - The task's stack is as big as the main thread's (`--stack`), so the
     program needs that much memory more. Without it `main` runs on the

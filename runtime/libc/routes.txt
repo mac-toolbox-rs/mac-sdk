@@ -54,6 +54,7 @@ poll|int|HAND|wait
 select|int|HAND|wait
 ioctl|int|int,unsigned long,void *
 chown|int|const char *,uid_t,gid_t|fm
+lchown|int|const char *,uid_t,gid_t|fm
 fchown|int|int,uid_t,gid_t|fd
 fchmod|int|int,mode_t|fd
 mmap|void *|void *,size_t,int,int,int,off_t

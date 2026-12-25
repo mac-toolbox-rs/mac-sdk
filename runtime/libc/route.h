@@ -49,6 +49,7 @@
 #define select __mac_blue_select
 #define ioctl __mac_blue_ioctl
 #define chown __mac_blue_chown
+#define lchown __mac_blue_lchown
 #define fchown __mac_blue_fchown
 #define fchmod __mac_blue_fchmod
 #define mmap __mac_blue_mmap
