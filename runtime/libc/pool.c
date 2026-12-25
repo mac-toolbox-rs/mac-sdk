@@ -618,6 +618,9 @@ static int cap_ok(unsigned long n) {
 /* segment.c sets it once a segment is in: frees code that is not in use
    until a block of n bytes fits in temporary memory; 0 when it freed none. */
 unsigned long (*__mac_memory_reclaim)(unsigned long n);
+#ifdef __m68k__
+extern const unsigned long __mac_segment_config[] __attribute__((weak)); /* segment68.c */
+#endif
 
 static Handle temp_take(unsigned long n) {
   OSErr err;
@@ -1682,6 +1685,11 @@ void __mac_pool_init(void) {
       m = 8 * 1024 * 1024UL;
     if (have_temp)
       m = tf / 2;
+#ifdef __m68k__
+    /* With segments, half would be for the code: that gives way to the heap. */
+    if (have_temp && __mac_segment_config)
+      m = tf;
+#endif
     overflow_max = m;
   }
   info.overflow_max = overflow_max;

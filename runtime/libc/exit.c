@@ -25,6 +25,9 @@
 
 int main(int argc, char **argv);
 void __crt_main(void);
+#if defined(__m68k__)
+void (*__mac_segments_settings)(void); /* segment68.c */
+#endif
 void __libc_init_array(void);
 void __mac_mem_plan(void);
 void __mac_pool_init(void);
@@ -59,6 +62,10 @@ void __crt_main(void) {
     name[i] = (char)app[1 + i];
   name[n] = 0;
   __mac_proc_attach(&argc, &argv); /* the arguments and descriptors of a parent (proc.c) */
+#if defined(__m68k__)
+  if (__mac_segments_settings)
+    __mac_segments_settings();
+#endif
   __libc_init_array();          /* static constructors */
 #if defined(__powerpc__)
   __mac_proc_run_main(argc, argv); /* comes back when main runs here */

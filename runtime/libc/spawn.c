@@ -37,6 +37,9 @@
 #include "proc.h"
 
 extern char **environ;
+#if defined(__m68k__)
+extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
+#endif
 
 /* LaunchApplication's flags that the headers do not have */
 enum { kLaunchDontSwitch = 0x0200, kLaunchNoFileFlags = 0x0800 };
@@ -416,6 +419,12 @@ static int launch(FSSpec *spec, unsigned short flags, LaunchFlags more, void *pa
   pb.launchAppSpec = spec;
   pb.launchAppParameters = params;
   err = LaunchApplication(&pb);
+#if defined(__m68k__)
+  /* This program's own code may make room (segment68.c). */
+  if (err == memFullErr && __mac_memory_reclaim &&
+      __mac_memory_reclaim((unsigned long)pb.launchMinimumSize + 32768) != 0)
+    err = LaunchApplication(&pb);
+#endif
   *psn = pb.launchProcessSN;
   switch (err) {
   case noErr: return 0;

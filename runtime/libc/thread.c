@@ -1009,6 +1009,14 @@ int __mac_in_main_task(void) {
   return 1;
 }
 
+/* The call that a preemptive task has the main thread make (mp.h): for programs
+   that name it. */
+#undef __mac_blue_call
+void __mac_blue_call(void (*fn)(void *), void *arg);
+void __mac_blue_call(void (*fn)(void *), void *arg) {
+  fn(arg);
+}
+
 /* On the main thread, not on one that pthread_create made. */
 int __mac_on_main(void) {
   return pthread_self() == (pthread_t)&main_thread;
