@@ -219,7 +219,7 @@ static void open_file(void) {
       long magic;
       FSSpec original;
     } at;
-    long n = sizeof at;
+    long n = 4 + sizeof at.original; /* sizeof at has padding with -malign-int */
     err = FSRead(ref, &n, &at);
     if (err == noErr && at.magic == 'SEGF') {
       FSClose(ref);

@@ -40,6 +40,11 @@
 #endif
 #define SH_SELECTOR SH_SEL('cRpr', 'cR6r')
 #define SH_MAGIC 0x63527031UL   /* 'cRp1': the layout below */
+/* A 68k program can be built with 4-byte alignment (-malign-int): what
+   programs share is the same for all. */
+#if defined(__m68k__)
+#pragma pack(push, 2)
+#endif
 enum { SH_PROCS = 32, SH_FILES = 96, SH_PIPES = 48, SH_CONS = 8, SH_FDS = 32, SH_OBJS = 16 };
 
 struct sh_file {
@@ -126,6 +131,10 @@ struct sh_ptys {
   unsigned long magic;
   struct sh_pty p[SH_CONS];
 };
+#if defined(__m68k__)
+#pragma pack(pop)
+_Static_assert(sizeof(struct termios) % 4 == 0, "the same for all programs");
+#endif
 /* The table, as __mac_sh_table. */
 struct sh_ptys *__mac_sh_ptys(int make);
 /* The terminal of a console, or NULL when it is another program's console
@@ -295,10 +304,16 @@ void __mac_sh_release(struct sh_obj *obj);
 void __mac_sh_unheld(void *p, int kind);
 
 /* filelock.c: the locks of files, in a table that programs share. */
+#if defined(__m68k__)
+#pragma pack(push, 2)          /* it is in the shared table of locks */
+#endif
 struct __mac_file_id {
   short vref;                   /* the volume */
   long num;                     /* the file's number there */
 };
+#if defined(__m68k__)
+#pragma pack(pop)
+#endif
 struct __mac_lock_info {
   unsigned long pid;            /* 0: nobody's lock is in the way */
   int excl;
