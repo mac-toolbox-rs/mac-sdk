@@ -99,6 +99,7 @@ struct sh_table *__mac_sh_table(int make) {
 
 static struct sh_ptys *ptys;
 const struct __mac_fd_ops *__mac_pty_ops;
+void (*__mac_pty_resized)(struct sh_pty *p);
 
 OSErr __mac_gestalt_new(OSType selector, long value) {
   return new_gestalt_value ? new_gestalt_value(selector, value) : __mac_unimpErr;
@@ -164,6 +165,8 @@ static long rcon_read(void *obj, void *buf, size_t n, int nonblock) {
       errno = EAGAIN;
       return -1;
     }
+    if (__mac_winched())
+      return -1;
     /* A terminal set to give what there is: after VTIME tenths of a second. */
     if (p && !(p->t.c_lflag & ICANON) && !p->t.c_cc[VMIN] && TickCount() - start >= 6UL * p->t.c_cc[VTIME])
       return 0;
@@ -383,6 +386,25 @@ int __mac_proc_exit(int status) {
   return child;
 }
 
+static volatile unsigned long winches;  /* SIGWINCH handlers that have run */
+
+/* Before a wait goes on: whether the terminal has changed its size since a wait
+   ended for that last. The wait then ends with EINTR, and a full-screen program
+   draws anew now, not at the next key. A handler that ran before the wait
+   counts too. Elsewhere the time between a program's look at its handler's flag
+   and its wait is very short; here a window's size changes while no other
+   program runs, and the signal comes at whatever call follows. */
+int __mac_winched(void) {
+  static unsigned long told;
+  if (__mac_on_main())
+    __mac_proc_signals();
+  if (told == winches)
+    return 0;
+  told = winches;
+  errno = EINTR;
+  return 1;
+}
+
 void __mac_proc_signals(void) {
   long sig;
   void (*was)(int);
@@ -397,6 +419,8 @@ void __mac_proc_signals(void) {
   } else if (was != SIG_DFL && was != SIG_ERR && sig != SIGKILL) {
     signal((int)sig, was);
     raise((int)sig);
+    if (sig == SIGWINCH)
+      winches++;
   } else if (sig != SIGCHLD && sig != SIGWINCH && sig != SIGURG && sig != SIGCONT) {
     dying = (int)sig;
     _exit(128 + (int)sig);
@@ -622,6 +646,31 @@ void __mac_changed(void) {
       break;
   if (i < SH_SLEEPERS && !__mac_mp_wake_others())
     __mac_wake_sleepers();
+}
+
+static unsigned long wait_from, wait_to, wait_till;
+
+void __mac_wait_over(void) {
+  wait_from = wait_till = 0;
+}
+
+void __mac_wait_till(unsigned long tick) {
+  wait_till = tick;
+}
+
+long __mac_wait_ticks(void) {
+  unsigned long now = TickCount();
+  long n, left;
+  if (!wait_from || now - wait_to > 1) /* the program did something else since */
+    wait_from = now;
+  n = (long)(now - wait_from);
+  n = n < 2 ? 0 : n < 60 ? 1 : n < 300 ? 2 : 3;
+  left = (long)(wait_till - now);
+  return !wait_till || n <= left ? n : left > 0 ? left : 0;
+}
+
+void __mac_waited(void) {
+  wait_to = TickCount();
 }
 
 static void note_windows(void) {

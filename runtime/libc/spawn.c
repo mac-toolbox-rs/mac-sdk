@@ -264,7 +264,9 @@ static void signal_all(struct sh_con *c, int sig, int mine) {
   struct sh_table *t = __mac_sh_table(0);
   int i;
   for (i = 0; t && i < SH_PROCS; i++)
-    if (t->procs[i].state == SH_ATTACHED && t->procs[i].sig != SIGKILL && is_on(t, i, c, mine))
+    if (t->procs[i].state == SH_ATTACHED && t->procs[i].sig != SIGKILL &&
+        (sig != SIGWINCH || !t->procs[i].sig) && /* takes no other signal's place */
+        is_on(t, i, c, mine))
       t->procs[i].sig = sig;
   __mac_changed();
 }
