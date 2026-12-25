@@ -76,6 +76,10 @@ struct __mac_thread {
   int idle;                            /* on the idle list, no thread */
   unsigned long stack_size;            /* the worker's stack */
   struct __mac_thread *idle_next;
+#if defined(__m68k__)
+  const char *fp;                      /* the frame it waits in, for the segment loader; NULL: it has not begun or is idle */
+  const char *top;                     /* the end of the stack that its functions use */
+#endif
 };
 
 static struct __mac_thread main_thread;
@@ -86,6 +90,25 @@ static struct __mac_thread *threads;
 int __mac_threads_exist(void) {
   return threads != NULL;
 }
+
+#if defined(__m68k__)
+/* For the segment loader (segment68.c): calls walk with the frame that each
+   waiting thread is in and the end of its stack. Gives the end of the running
+   thread's stack; NULL when that is the main thread. A thread waits in yield
+   only: one that calls YieldToAnyThread itself is not seen, so a program with
+   segments calls sched_yield. */
+extern const struct __mac_stack *__mac_main_stack(void);
+const char *__mac_thread_stacks(void (*walk)(const char *fp, const char *top)) {
+  const struct __mac_thread *self = pthread_self(), *t;
+  const struct __mac_stack *stack = __mac_main_stack();
+  if (self != &main_thread && main_thread.fp)
+    walk(main_thread.fp, stack->hi);
+  for (t = threads; t; t = t->next)
+    if (t != self && t->fp && !t->done)
+      walk(t->fp, t->top);
+  return self == &main_thread ? NULL : self->top;
+}
+#endif
 
 static int manager;                    /* 0: not known, 1: present, -1: absent */
 /* The keys, from malloc, nkeys long. Both tables grow when they are used, so
@@ -132,6 +155,10 @@ static void yield(void) {
   int saved = errno;
   struct __mac_stack *mine = __mac_stack_current;
   __mac_stack_check();
+#if defined(__m68k__)
+  if (threads)
+    ((struct __mac_thread *)pthread_self())->fp = __builtin_frame_address(0);
+#endif
   /* overflow memory that is free again goes back (pool.c); in MP mode the
      main thread's wait does it */
   if (!__mac_mp) {
@@ -265,7 +292,13 @@ static pascal void *thread_entry(void *param) {
     __mac_stack_thread_start(&t->stack, id, free_bytes);
     t->stack_known = t->stack.lo != NULL;
   }
+#if defined(__m68k__)
+  t->top = (const char *)__builtin_frame_address(0) + 8;
+#endif
   for (;;) {
+#if defined(__m68k__)
+    t->fp = NULL;
+#endif
     while (!t->has_job) {
       __mac_stack_current = NULL;
       SetThreadState(kCurrentThreadID, kStoppedThreadState, kNoThreadID);

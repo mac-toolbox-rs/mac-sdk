@@ -99,7 +99,7 @@ struct {
 
 extern char __start[];                  /* the image */
 extern void __mac_segment_fault(void);
-extern int __mac_threads_exist(void);   /* thread.c */
+extern const char *__mac_thread_stacks(void (*walk)(const char *fp, const char *top));   /* thread.c */
 extern const struct __mac_stack *__mac_main_stack(void);
 extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
 extern void (*__mac_segments_report)(void); /* exit.c */
@@ -369,15 +369,19 @@ static unsigned long give(unsigned long chunk) {
 static __attribute__((noinline)) int find_used(void) {
   const char *fp = __builtin_frame_address(0);
   const struct __mac_stack *stack = __mac_main_stack();
+  const char *top;
   unsigned long i;
-  if (!stack || fp < stack->lo || fp >= stack->hi || __mac_threads_exist()) {
-    info.refused++;
-    return 0;
-  }
   for (i = 0; i < nslots; i++)
     if (slots[i].in)
       slots[i].in->used = 0;
-  walk(fp, stack->hi);
+  top = __mac_thread_stacks(walk);
+  if (!top)
+    top = stack->hi;
+  if (fp >= top || (top == stack->hi && fp < stack->lo)) {
+    info.refused++;
+    return 0;
+  }
+  walk(fp, top);
   constant.used = 1;
   if (loading)
     loading->used = 1;
