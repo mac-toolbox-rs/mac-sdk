@@ -939,8 +939,20 @@ static void wait_turn(void) {
   if (!__mac_mp)
     __mac_proc_hook();          /* MP mode: __mac_mp_blue_poll does it */
 #endif
-  MPV(__mac_mp_wait());
+  MPV(__mac_mp_wait_quiet());
   yield();
+#if defined(__powerpc__)
+  if ((__mac_me || __mac_children || __mac_wait_events()) && !__mac_threads_running()) {
+    EventRecord ev;
+    int saved = errno;
+    __mac_need_quickdraw();
+    if (WaitNextEvent(__mac_wait_events(), &ev, __mac_wait_ticks(), NULL))
+      __mac_wait_event(&ev);
+    __mac_waited();
+    errno = saved;
+    return;
+  }
+#endif
   now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;

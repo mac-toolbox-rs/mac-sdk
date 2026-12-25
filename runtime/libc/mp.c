@@ -1497,11 +1497,24 @@ void __mac_mp_serve_poll(void) {
   blue_poll(0);
 }
 
+void __mac_mp_wait_quiet(void) {
+  if (task_self())
+    MPYield();
+  else
+    blue_poll(2);
+}
+
+/* events: 0, no event call; 1, one at every tick; 2, a wait: when no task
+   needs the main thread, it gives the other programs their turn at once and
+   sleeps, instead of looking again and again until the next tick (an idle server
+   kept the processor busy). */
 static void blue_poll(int events) {
   static unsigned long last;
   unsigned long now;
   unsigned long long outer = 0;
   int on_main = on_main_stack(stack_pointer());
+  int quiet = events == 2 && on_main && !hook_off && !__mac_mp_threads_running() &&
+              (__mac_me || __mac_children || __mac_wait_events());
   now = TickCount();
   if (on_main) {
     /* the whole poll counts for main_stuck: the blue task can stop
@@ -1514,7 +1527,7 @@ static void blue_poll(int events) {
     main_at_wait();
     serve_tasks();
   }
-  if (now != last) {
+  if (now != last || quiet) {
     long *a5 = *(long **)0x904;
     int saved = errno;
     short take = on_main && !hook_off ? __mac_wait_events() : 0;
@@ -1525,7 +1538,10 @@ static void blue_poll(int events) {
       EventRecord ev;
       Boolean got = false;
       in_poll = 1;
-      if (take || __mac_me || __mac_children)
+      if (quiet) {
+        got = WaitNextEvent(take, &ev, __mac_wait_ticks(), NULL);
+        __mac_waited();
+      } else if (take || __mac_me || __mac_children)
         got = WaitNextEvent(take, &ev, __mac_me || __mac_children, NULL); /* EventAvail gives a child no time */
       else
         EventAvail(0, &ev);
@@ -1689,12 +1705,18 @@ int __mac_mp_nanosleep(const struct timespec *req) {
     }
     return 0;
   }
-  __mac_mp_blue_poll();
+  __mac_wait_over();
+  if (us < 0x7FFFFFFFULL * 16000) {
+    unsigned long till = TickCount() + (unsigned long)(us * 60 / 1000000);
+    __mac_wait_till(till | !till);
+  }
+  __mac_mp_wait_quiet();
   while (now_us() < end) {
     if (__mac_canceled() || __mac_thread_signal())
       return -1;
-    __mac_mp_blue_poll();
+    __mac_mp_wait_quiet();
   }
+  __mac_wait_over();
   return 0;
 }
 

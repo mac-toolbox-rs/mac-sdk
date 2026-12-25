@@ -305,8 +305,11 @@ it. At the end of the last program on the terminal `poll` gives
   typed ahead stays for the program that reads next.
 - The program with `master` does this work in its `read`, `write` and
   `poll` of it. So it must not stop making them while programs run there.
-- There is no job control (Control-Z does nothing), no `SIGWINCH`, and no
-  path for a terminal: `ttyname` gives `ENODEV`.
+- A new size (`TIOCSWINSZ` on `master`) gives the programs on the terminal
+  `SIGWINCH`. After its handler, a read of the terminal and `poll` end with
+  `EINTR`, so that a full-screen program can draw anew at once.
+- There is no job control (Control-Z does nothing), and no path for a
+  terminal: `ttyname` gives `ENODEV`.
 - The Mac can have 8 consoles and terminals at the same time.
 
 `tests/pty.c` checks this.

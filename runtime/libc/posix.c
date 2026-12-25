@@ -402,6 +402,9 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
     return task_poll(fds, n, timeout);
 #endif
   end = TickCount() + (timeout > 0 ? ((unsigned long)timeout * 60 + 999) / 1000 : 0);
+#if defined(__powerpc__)
+  __mac_wait_till(timeout > 0 ? end | !end : 0);
+#endif
   for (;;) {
     nfds_t i;
     int ready = 0;
@@ -410,8 +413,20 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
       if (fds[i].revents)
         ready++;
     }
-    if (ready || timeout == 0 || (timeout > 0 && (long)(end - TickCount()) <= 0))
+#if defined(__powerpc__)
+    if (!ready && timeout && __mac_winched()) {
+      __mac_wait_till(0);
+      return -1;
+    }
+#endif
+    if (ready || timeout == 0 || (timeout > 0 && (long)(end - TickCount()) <= 0)) {
+#if defined(__powerpc__)
+      __mac_wait_till(0);
+      if (ready)                /* polls that find nothing are one wait */
+        __mac_wait_over();
+#endif
       return ready;
+    }
     if (__mac_thread_signal())
       return -1;
     __mac_wait();
@@ -589,13 +604,16 @@ int tcgetwinsize(int fd, struct winsize *size) {
   return no_terminal();
 }
 
-/* The programs on the terminal get no SIGWINCH: one that wants the size
-   asks for it when it draws. */
+/* A new size that the program with the master sets gives the programs on the
+   terminal SIGWINCH. */
 int tcsetwinsize(int fd, const struct winsize *size) {
 #if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p) {
+    int same = p->size.ws_row == size->ws_row && p->size.ws_col == size->ws_col;
     p->size = *size;
+    if (!same && __mac_pty_resized)
+      __mac_pty_resized(p);
     return 0;
   }
 #endif

@@ -126,6 +126,7 @@ void __mac_pty_drop(struct sh_pty *p);
 /* The functions of the master side once the program has made a terminal
    (NULL: it need not have pty.c). Its object starts with the struct sh_pty *. */
 extern const struct __mac_fd_ops *__mac_pty_ops;
+extern void (*__mac_pty_resized)(struct sh_pty *p); /* its new size is set */
 
 /* spawn.c. A console with no programs, or NULL. */
 struct sh_con *__mac_sh_new_con(void);
@@ -160,6 +161,17 @@ void __mac_dozed(void);
 /* A wait whose end nobody announces (a time, the network): the main thread
    looks again at the next tick. */
 void __mac_doze_not(void);
+/* The same without an announcement: the ticks that such a wait of the main
+   thread may sleep now, when the program has no other threads. At first 0,
+   which lets the other programs run and comes back at once; the longer
+   nothing happens, the longer. __mac_waited follows the sleep. A new wait
+   begins with __mac_wait_over, and __mac_wait_till gives the tick (not 0) by
+   which it must have looked again. */
+long __mac_wait_ticks(void);
+void __mac_waited(void);
+void __mac_wait_over(void);
+void __mac_wait_till(unsigned long tick);
+int __mac_winched(void); /* a wait is to end with EINTR: the terminal has another size */
 /* thread.c: a turn of a wait that __mac_changed ends. */
 void __mac_wait_woken(void);
 /* Something changed that other programs may wait for (any thread). */

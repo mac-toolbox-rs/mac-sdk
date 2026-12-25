@@ -332,6 +332,10 @@ static long master_nread(void *obj) {
 static const struct __mac_fd_ops master_ops = {master_read,  master_write, master_ready, master_close,
                                                master_nread, S_IFCHR,      NULL,         NULL, NULL};
 
+static void resized(struct sh_pty *p) {
+  __mac_con_signal(p->con, SIGWINCH);
+}
+
 static const struct termios plain = {
   .c_iflag = BRKINT | ICRNL | IXON,
   .c_oflag = OPOST | ONLCR,
@@ -355,6 +359,7 @@ int openpty(int *master, int *slave, char *name, const struct termios *t, const 
     return -1;
   }
   __mac_pty_ops = &master_ops;
+  __mac_pty_resized = resized;
   p->t = t ? *t : plain;
   p->size = size ? *size : (struct winsize){24, 80};
   m->p = p;

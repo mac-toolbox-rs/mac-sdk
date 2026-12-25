@@ -199,6 +199,12 @@ static void cancel(int sig) {
   mac_cancel_io(1);
 }
 
+static volatile int sizes;
+static void sized(int sig) {
+  (void)sig;
+  sizes++;
+}
+
 static int child(const char *what) {
   char b[200];
   if (!strcmp(what, "cat")) {
@@ -231,6 +237,19 @@ static int child(const char *what) {
     mac_cancel_io(0);
     puts("done");
     return sleeps && reads ? 4 : 9;
+  }
+  if (!strcmp(what, "sizes")) {
+    struct pollfd p = {0, POLLIN, 0};
+    struct winsize z = {0, 0};
+    signal(SIGWINCH, sized);
+    puts("ready");
+    fflush(stdout);
+    check("a read", read(0, b, 9) == -1 ? errno : 0, EINTR);
+    fflush(stdout);
+    check("a poll", poll(&p, 1, -1) == -1 ? errno : 0, EINTR);
+    fflush(stdout);
+    tcgetwinsize(0, &z);
+    return read(0, b, 9) == 2 && sizes == 2 ? z.ws_col : 9;
   }
   sleep(60);
   return 0;
@@ -303,8 +322,26 @@ static void programs(void) {
   check("its status", waitpid(pid, &status, 0) == pid ? status >> 8 : -1, 4);
   close(m);
 
+  pid = start("sizes");
+  until("waits", "ready\r\n", "ready\r\n");
+  for (int i = 0; i < 2; i++) {
+    struct winsize z = {24, (unsigned short)(90 + i)};
+    usleep(300000);             /* it is in its wait */
+    ioctl(m, TIOCSWINSZ, &z);
+    ioctl(m, TIOCSWINSZ, &z);   /* the same size: no second signal */
+    until("a new size", "ok\r\n", i ? "a poll: ok\r\n" : "a read: ok\r\n");
+  }
+  type("a\r");
+  until("the signals are over", NULL, "a\r\n");
+  check("its status", waitpid(pid, &status, 0) == pid ? status >> 8 : -1, 91);
+  close(m);
+
   pid = start("sleep");
   usleep(500000);
+  struct winsize big = {50, 200};
+  ioctl(m, TIOCSWINSZ, &big);   /* no handler: nothing happens */
+  usleep(300000);
+  check("it goes on", waitpid(pid, &status, WNOHANG), 0);
   close(m);
   check("SIGHUP", waitpid(pid, &status, 0) == pid ? status : -1, SIGHUP);
 }

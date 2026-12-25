@@ -109,6 +109,12 @@
 #include <Multiverse.h>
 #include "macos.h"
 #include "mp.h"
+#if defined(__powerpc__)
+#include "proc.h"
+#define NEW_WAIT() __mac_wait_over()
+#else
+#define NEW_WAIT() ((void)0)
+#endif
 #include "socket.h"
 #if defined(__powerpc__)
 #include <MixedMode.h>
@@ -653,6 +659,7 @@ static OSErr call(void *pb, short code) {
   p->csCode = code;
   p->ioResult = inProgress;
   PBControlAsync((ParmBlkPtr)p);
+  NEW_WAIT();
   while (!done(pb))
     __mac_wait();
   return p->ioResult;
@@ -670,6 +677,7 @@ static void wait_begin(struct waiter *w, struct sock *k) {
   w->k = k;
   w->sem = 0;
   w->listed = 0;
+  NEW_WAIT();
 #if defined(__powerpc__)
   if (ENGINE() && (w->sem = __mac_mp_self_sem()) != 0)
     w->listed = watch_add(k, w->sem);
@@ -710,6 +718,7 @@ static void wait_end(struct waiter *w) {
 /* Waits up to ms for the call of a to finish. Gives 1 when it did. */
 static int settle(struct apb *a, unsigned long ms) {
   unsigned long long end = now_us() + (unsigned long long)ms * 1000;
+  NEW_WAIT();
   while (!finished(a)) {
     if (now_us() >= end || EXITING())
       return 0;
