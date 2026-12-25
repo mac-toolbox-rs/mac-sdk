@@ -123,6 +123,28 @@ static void check_posix(void) {
   m[2] = 'Q';
   check("munmap", munmap(m2, 4) == 0 && munmap(m, 8) == 0 && pread(fd, buf, 3, 0) == 3 &&
                       memcmp(buf, "XZQ", 3) == 0 && munmap(m, 8) != 0);
+  /* A mapping that is not written back does not hold a descriptor: more of
+     them than there are descriptors, and the file can still be opened. A
+     writable one shares the block of a read-only one, and writes back. */
+  {
+    char *maps[40];
+    int i, good = 1, more;
+    for (i = 0; i < 40; i++) {
+      maps[i] = mmap(NULL, 8, PROT_READ, i & 1 ? MAP_SHARED : MAP_PRIVATE, fd, 0);
+      good &= maps[i] != MAP_FAILED && memcmp(maps[i], "XZQ", 3) == 0;
+    }
+    more = dup(fd);
+    check("mmap 40", good && more >= 0 && close(more) == 0 && maps[1] == maps[3] && maps[0] != maps[1]);
+    m = mmap(NULL, 8, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    m[2] = 'R';
+    check("mmap to write", m == maps[1] && msync(m, 8, MS_SYNC) == 0 && pread(fd, buf, 3, 0) == 3 &&
+                               memcmp(buf, "XZR", 3) == 0 && maps[0][2] == 'Q');
+    m[2] = 'Q';
+    good = munmap(m, 8) == 0;
+    for (i = 0; i < 40; i++)
+      good &= munmap(maps[i], 8) == 0;
+    check("munmap 40", good && pread(fd, buf, 3, 0) == 3 && memcmp(buf, "XZQ", 3) == 0);
+  }
   close(fd);
   m = mmap(NULL, 1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   check("mmap anonymous", m != MAP_FAILED && m[0] == 0 && m[999] == 0 &&

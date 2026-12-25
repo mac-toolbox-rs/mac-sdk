@@ -39,10 +39,12 @@ struct mapping {
   char *addr;
   size_t len;
   int refs;        /* the mmap calls that gave this block */
-  int fd;          /* a copy (dup) of the file's descriptor, or -1 */
+  int fd;          /* a copy (dup) of the file's descriptor when write_back,
+                      or -1: another mapping must not use up a descriptor */
   short vol;       /* the file's volume and file number, for sharing */
   long file;
   off_t offset;    /* where the block starts in the file */
+  int shared;      /* a MAP_SHARED mapping of a file */
   int write_back;  /* MAP_SHARED with PROT_WRITE */
 };
 
@@ -121,12 +123,15 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
     /* Another MAP_SHARED mapping of the same bytes gives its block. */
     if (flags & MAP_SHARED)
       for (m = mappings; m; m = m->next)
-        if (m->fd >= 0 && m->vol == vol && m->file == file &&
+        if (m->shared && m->vol == vol && m->file == file &&
             offset >= m->offset &&
             offset + (off_t)len <= m->offset + (off_t)m->len) {
-          m->refs++;
-          if (prot & PROT_WRITE)
+          if ((prot & PROT_WRITE) && !m->write_back) {
+            if ((m->fd = dup(fd)) < 0)
+              return MAP_FAILED;
             m->write_back = 1;
+          }
+          m->refs++;
           return m->addr + (offset - m->offset);
         }
   }
@@ -148,7 +153,9 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
   m->fd = -1;
   if (!(flags & MAP_ANONYMOUS)) {
     ssize_t got = pread(fd, m->addr, len, offset);
-    if (got < 0 || (m->fd = dup(fd)) < 0) {
+    m->shared = (flags & MAP_SHARED) != 0;
+    m->write_back = m->shared && (prot & PROT_WRITE);
+    if (got < 0 || (m->write_back && (m->fd = dup(fd)) < 0)) {
       free(m->addr);
       free(m);
       return MAP_FAILED;
@@ -156,7 +163,6 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
     m->vol = vol;
     m->file = file;
     m->offset = offset;
-    m->write_back = (flags & MAP_SHARED) && (prot & PROT_WRITE);
   }
   m->next = mappings;
   mappings = m;
