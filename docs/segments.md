@@ -108,8 +108,20 @@ bits.
   code to keep. Better give none: code is then kept until memory runs out, and
   a cache that is smaller than what the program uses at a time loads the same
   segments again and again.
-- **The heap** may take all temporary memory but an eighth, not half of it as
-  in other programs: code gives way to it.
+- **The heap** may take all temporary memory but an eighth (128 KB at the
+  least), not half of it as in other programs: code gives way to it.
+- **No fragmentation:** segments and pages lie in slots of one size, in chunks
+  of temporary memory. A slot that is freed fits the next segment, and a chunk
+  whose slots are all free goes back to the Mac.
+- **Constants** that only the program's own code uses are cut into pages, which
+  are loaded and freed like code. A constant with addresses in it is relocated
+  when its page is loaded.
+- **Frame pointers:** compile with `-fno-omit-frame-pointer` (Rust: `-C
+  force-frame-pointers`). The loader finds the code in use by following %a6
+  through the stack. Code without frames that calls into another segment can be
+  freed while it is still to return there.
+- **No addresses of labels** (`&&label`) kept in static tables of code in
+  segments: a segment that is loaded again lies somewhere else.
 - **Resident:** the libraries given with `-l`, constants and data, what
   `--resident GLOB` names, functions with unwind tables (`-fno-exceptions
   -fno-asynchronous-unwind-tables` leaves them out), and what is reached with a
@@ -117,4 +129,6 @@ bits.
 - **Trace:** `MAC_SEGMENT_TRACE` works without `MAC_MEMORY_REPORT`. Constructors
   load segments before `main`, so the variable must be set by the program that
   starts this one, or in a resident constructor of priority 101.
-- Nothing is freed while the program has more threads than one.
+- **Threads:** the stacks of all threads are followed, each from where it last
+  gave way in the library. A thread that calls `YieldToAnyThread` itself is not
+  seen: use `sched_yield`.
