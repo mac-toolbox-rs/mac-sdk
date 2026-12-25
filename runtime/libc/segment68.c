@@ -22,14 +22,21 @@
  * Temporary memory is where other programs start, and each needs one free
  * block for its partition, so segments must not lie about in it. The slots are
  * in chunks: the first (FIRST) has the loader's own tables too and stays. More
- * (NEXT) are taken only while KEEP bytes in one piece are left after it; a Mac
- * with less memory loads its segments over each other in the first chunk. Low
+ * (NEXT) are taken only while KEEP bytes in one piece are left after it, or
+ * half of what was free at first. A Mac with less memory loads its segments
+ * over each other in the first chunk (half as large when less than SMALL is
+ * free), and takes small ones only for what is running at the same time. Low
  * slots are used first, so that what stays on the stack for long is low, and
  * the chunks above can go.
  *
- * The constants that only one segment uses are not in the image either. They
- * are loaded with the segment the first time and then stay in their slots, for
- * pointers to them can be anywhere.
+ * A program must not keep an address inside a function (GCC's labels as
+ * values) from one call to the next: the segment can be somewhere else then.
+ * code-ld keeps functions with tables of such addresses in the image.
+ *
+ * The constants that only segments use are not in the image either, unless many
+ * do. They are in pages: one for each segment, with what it alone uses, and
+ * small ones with what several share. A page is loaded with the first segment
+ * that refers to it, and then stays, for pointers to it can be anywhere.
  */
 #if defined(__m68k__)
 #include <errno.h>
@@ -59,13 +66,19 @@ struct segment {
   char *base;                           /* the code, or NULL when it is out */
   unsigned short live;                  /* 0: its entries lead to the loader (age) */
   unsigned short used;                  /* unload: a return address is in it */
-  unsigned long constants, constants_size; /* the constants it alone uses, in the data fork */
-  unsigned long constants_kept;         /* 0: it has none */
-  char *constants_base;                 /* where they are, or NULL */
+  unsigned long pages;                  /* how many pages of constants it refers to */
+};
+
+/* A page of constants; the linker writes the first four. */
+struct page {
+  unsigned long offset, size;           /* in the data fork */
+  unsigned long kept;                   /* the constants */
+  unsigned long pages;                  /* the pages that it refers to */
+  char *base;                           /* where they are, or NULL */
 };
 
 struct header {
-  unsigned long magic, code, entries, patches, self, outer, near;
+  unsigned long magic, code, entries, patches, self, outer, pages;
 };
 
 #define MAGIC 0x53454738UL /* 'SEG8' */
@@ -79,7 +92,9 @@ struct {
   struct segment *table;
   unsigned long slot;                   /* the largest segment, but for single large functions */
   unsigned long cache;                  /* bytes of code to keep at most, 0: what memory allows */
-} __mac_segment_config = {MAGIC, 0, 0, 0, 0};
+  unsigned long npages;
+  struct page *pages;
+} __mac_segment_config = {MAGIC, 0, 0, 0, 0, 0, 0};
 #define config __mac_segment_config
 
 extern char __start[];                  /* the image */
@@ -90,10 +105,11 @@ extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
 extern void (*__mac_segments_report)(void); /* exit.c */
 extern void (*__mac_segments_settings)(void);
 
-enum { FIRST = 512 * 1024L, NEXT = 256 * 1024L, KEEP = 3 * 1024 * 1024L, CHUNKS = 200 };
+enum { FIRST = 512 * 1024L, NEXT = 256 * 1024L, KEEP = 3 * 1024 * 1024L, SMALL = 1536 * 1024L, CHUNKS = 200 };
 
 /* What slots with constants hold, and the second and later slots of a segment. */
 static struct segment constant, more;
+static struct segment *loading;          /* it must not go */
 
 static struct slot {
   char *at;
@@ -117,6 +133,7 @@ static short ref;                       /* the data fork */
 static char *lists;                     /* a segment's lists of relocations */
 static unsigned long since_aging;
 static unsigned long limit;
+static unsigned long keep;              /* KEEP, or half of what there was at first */
 
 static void flush(void) {
   __asm__ volatile(".short 0xA0BD" : : : "d0", "d1", "a0", "a1", "memory"); /* _FlushCodeCache */
@@ -224,31 +241,78 @@ static void age(void) {
       arm(slots[i].in, 0);
 }
 
-/* Marks the segments that a word on the stack points into. The stack can have
-   a return address at any even address. */
+/* The segment whose code is at p, or NULL. */
+static struct segment *owner(const char *p) {
+  unsigned long lo = 0, hi = nslots;
+  if (!nslots || p < slots[0].at || p >= slots[nslots - 1].at + config.slot)
+    return NULL;
+  while (hi - lo > 1) {
+    unsigned long mid = (lo + hi) / 2;
+    if (slots[mid].at <= p)
+      lo = mid;
+    else
+      hi = mid;
+  }
+  if (!slots[lo].in || p >= slots[lo].at + config.slot)
+    return NULL;
+  while (slots[lo].in == &more)
+    lo--;
+  return slots[lo].in == &constant ? NULL : slots[lo].in;
+}
+
+/* Tells if a jsr or a bsr can end at p, so that p can be a return address. */
+static int after_call(const char *p) {
+  const unsigned short *w = (const unsigned short *)p;
+  int i;
+  for (i = 1; i <= 4; i++)
+    if ((w[-i] & 0xFFC0) == 0x4E80 || (w[-i] & 0xFF00) == 0x6100)
+      return 1;
+  return 0;
+}
+
+static int in_image(const char *p) {
+  extern char __reloc_table[];
+  return p >= __start + 8 && p < __start + (unsigned long)&__reloc_table;
+}
+
+/* Marks the segments that a word on the stack can be a return address into. It
+   can be at any even address. */
 static void mark(const char *sp, const char *top) {
-  char *first, *last;
-  if (!nslots)
-    return;
-  first = slots[0].at;
-  last = slots[nslots - 1].at + config.slot;
   for (; sp + 4 <= top; sp += 2) {
-    char *p = *(char *const *)sp;
-    unsigned long lo = 0, hi = nslots;
-    if (p < first || p >= last)
-      continue;
-    while (hi - lo > 1) {
-      unsigned long mid = (lo + hi) / 2;
-      if (slots[mid].at <= p)
-        lo = mid;
-      else
-        hi = mid;
-    }
-    if (!slots[lo].in || p >= slots[lo].at + config.slot)
-      continue;
-    while (slots[lo].in == &more)
-      lo--;
-    slots[lo].in->used = 1;
+    const char *p = *(char *const *)sp;
+    struct segment *s = (unsigned long)p & 1 ? NULL : owner(p);
+    if (s && after_call(p))
+      s->used = 1;
+  }
+}
+
+/* Tells if a function's frame is at fp: its A6, and then where it returns to. */
+static int is_frame(const char *fp, const char *top) {
+  const char *ret;
+  if (((unsigned long)fp & 1) || fp + 8 > top)
+    return 0;
+  ret = ((const char *const *)fp)[1];
+  return !((unsigned long)ret & 1) && (in_image(ret) || owner(ret)) && after_call(ret);
+}
+
+/* Marks the segments that a function is running in, by the frames that A6
+   links. Old return addresses are all over a deep stack, so looking at every
+   word of it would keep twice as much. A function without a frame may lie
+   between two others only in the image (the C library's assembly), so where a
+   call comes from there, all words up to the next frame count; and all words
+   above a frame that does not lead to another one. */
+static void walk(const char *fp, const char *top) {
+  for (;;) {
+    const char *up = ((const char *const *)fp)[0], *ret = ((const char *const *)fp)[1];
+    struct segment *s = owner(ret);
+    int linked = up > fp && is_frame(up, top);
+    if (s)
+      s->used = 1;
+    if (!s || !linked)
+      mark(fp + 8, linked ? up : top);
+    if (!linked)
+      return;
+    fp = up;
   }
 }
 
@@ -288,18 +352,20 @@ static unsigned long give(unsigned long chunk) {
 
 /* Marks the segments that a function is running in. Gives 0 when that cannot be told. */
 static __attribute__((noinline)) int find_used(void) {
-  const char *sp = __builtin_frame_address(0);
+  const char *fp = __builtin_frame_address(0);
   const struct __mac_stack *stack = __mac_main_stack();
   unsigned long i;
-  if (!stack || sp < stack->lo || sp >= stack->hi || __mac_threads_exist()) {
+  if (!stack || fp < stack->lo || fp >= stack->hi || __mac_threads_exist()) {
     info.refused++;
     return 0;
   }
   for (i = 0; i < nslots; i++)
     if (slots[i].in)
       slots[i].in->used = 0;
-  mark(sp, stack->hi);
+  walk(fp, stack->hi);
   constant.used = 1;
+  if (loading)
+    loading->used = 1;
   return 1;
 }
 
@@ -393,7 +459,7 @@ static int add_chunk(unsigned long n) {
   OSErr err;
   Handle h;
   char *at;
-  unsigned long i, k, c, tables = 0, longest = 0, all = 0;
+  unsigned long i, k, c, tables = 0, longest = 0, all = 0, constants = 0;
   for (c = 0; c < CHUNKS && chunks[c]; c++)
     ;
   if (c == CHUNKS)
@@ -404,11 +470,15 @@ static int add_chunk(unsigned long n) {
       unsigned long rest = s->size - s->kept - sizeof(struct header);
       if (rest > longest)
         longest = rest;
-      rest = s->constants_size - s->constants_kept;
-      if (rest > longest)
-        longest = rest;
-      all += SLOTS(s->kept + sizeof(struct header)) + SLOTS(s->constants_kept);
+      all += SLOTS(s->kept + sizeof(struct header));
     }
+    for (i = 0; i < config.npages; i++) {
+      const struct page *p = &config.pages[i];
+      if (p->size - p->kept > longest)
+        longest = p->size - p->kept;
+      constants += p->kept;
+    }
+    all += 2 * SLOTS(constants) + 8;    /* what is left of a slot can be too small */
     longest = (longest + 3) & ~3UL;
     most_slots = all + n;
     tables = longest + most_slots * sizeof *slots;
@@ -444,14 +514,21 @@ static int add_chunk(unsigned long n) {
 
 /* Adds a chunk of n slots or more. With must, KEEP and the limit do not count. */
 static int more_slots(unsigned long n, int must) {
-  unsigned long want = (slots ? NEXT : FIRST) / config.slot;
   Size grow;
+  unsigned long room = (unsigned long)TempMaxMem(&grow), want;
+  if (!slots) {
+    want = room < SMALL ? FIRST / 2 : FIRST;
+    keep = room / 2 < KEEP ? room / 2 : KEEP;
+  } else {
+    want = must || keep < KEEP ? NEXT / 4 : NEXT; /* memory is short */
+  }
+  want /= config.slot;
   if (want < n)
     want = n;
   if (!must && slots) {
     if (limit && held + want * config.slot > limit)
       return 0;
-    if ((unsigned long)TempMaxMem(&grow) < want * config.slot + KEEP)
+    if (room < want * config.slot + keep)
       return 0;
   } else if (limit && held + want * config.slot > limit) {
     want = limit > held ? (limit - held) / config.slot : 0;
@@ -542,31 +619,57 @@ static char *place(unsigned long n) {
   return t->at;
 }
 
-/* Loads the constants of a segment. They stay when the segment goes. */
-static void load_constants(struct segment *s) {
-  unsigned long head[3];
-  unsigned char *to_self, *to_image;
-  OSErr err;
-  char *at = place(s->constants_kept);
-  if (!at)
-    failed((unsigned long)(s - config.table), memFullErr);
-  err = SetFPos(ref, fsFromStart, (long)s->constants);
-  if (err == noErr)
-    err = get(head, sizeof head);
-  if (err == noErr)
-    err = get(at, (long)s->constants_kept);
-  if (err == noErr)
-    err = get(lists, (long)(s->constants_size - s->constants_kept - sizeof head));
-  if (err == noErr && head[0] != CONSTANTS)
-    err = badFormat;
-  if (err != noErr)
-    failed((unsigned long)(s - config.table), err);
-  to_self = (unsigned char *)lists;
-  to_image = to_self + head[1];
-  relocate(at, to_self, to_image, (unsigned long)at);
-  relocate(at, to_image, to_image + head[2], (unsigned long)__start);
-  s->constants_base = at;
-  constant_bytes += s->constants_kept;
+/* Pages that have their place but are not read yet: a list through their first long. */
+static struct page *unread;
+
+/* The place of a page, which is read later when it is not in memory. */
+static unsigned long page_base(unsigned long n) {
+  struct page *p = &config.pages[n];
+  if (!p->base) {
+    p->base = place(p->kept);
+    if (!p->base)
+      failed((unsigned long)(loading - config.table), memFullErr);
+    *(struct page **)p->base = unread;
+    unread = p;
+    constant_bytes += p->kept;
+  }
+  return (unsigned long)p->base;
+}
+
+/* Relocates what is at code, with the pages it refers to and the lists that follow them. */
+static void relocate_all(char *code, unsigned long pages, unsigned long self, unsigned long outer) {
+  const unsigned short *of = (const unsigned short *)lists;
+  const unsigned char *list = (const unsigned char *)(of + 2 * pages);
+  relocate(code, list, list + self, (unsigned long)code);
+  list += self;
+  relocate(code, list, list + outer, (unsigned long)__start);
+  list += outer;
+  for (; pages; pages--, of += 2) {
+    relocate(code, list, list + of[1], page_base(of[0]));
+    list += of[1];
+  }
+}
+
+static OSErr read_pages(void) {
+  while (unread) {
+    struct page *p = unread;
+    unsigned long head[3];
+    OSErr err;
+    unread = *(struct page **)p->base;
+    err = SetFPos(ref, fsFromStart, (long)p->offset);
+    if (err == noErr)
+      err = get(head, sizeof head);
+    if (err == noErr)
+      err = get(p->base, (long)p->kept);
+    if (err == noErr)
+      err = get(lists, (long)(p->size - p->kept - sizeof head));
+    if (err == noErr && head[0] != CONSTANTS)
+      err = badFormat;
+    if (err != noErr)
+      return err;
+    relocate_all(p->base, p->pages, head[1], head[2]);
+  }
+  return noErr;
 }
 
 static void load(struct segment *s) {
@@ -574,14 +677,11 @@ static void load(struct segment *s) {
   struct slot *t;
   struct header *h;
   unsigned long size, rest, i, *at;
-  unsigned char *list;
   OSErr err;
   char *code;
   Microseconds(&from);
   if (!ref)
     open_file();
-  if (s->constants_kept && !s->constants_base)
-    load_constants(s);
   size = (s->kept + sizeof *h + 3) & ~3UL;
   t = take(size);
   if (!t)
@@ -598,17 +698,17 @@ static void load(struct segment *s) {
     err = badFormat;
   if (err != noErr)
     failed((unsigned long)(s - config.table), err);
-  list = (unsigned char *)lists;
-  relocate(code, list, list + h->self, (unsigned long)code);
-  list += h->self;
-  relocate(code, list, list + h->outer, (unsigned long)__start);
-  list += h->outer;
-  relocate(code, list, list + h->near, (unsigned long)s->constants_base);
+  hold(t, size, s, &more);
+  s->base = t->at;
+  loading = s;
+  relocate_all(code, h->pages, h->self, h->outer);
+  err = read_pages();
+  loading = NULL;
+  if (err != noErr)
+    failed((unsigned long)(s - config.table), err);
   at = (unsigned long *)(code + h->code) + h->entries;
   for (i = 0; i < h->patches; i++)
     *(char **)(__start + at[2 * i]) = code + at[2 * i + 1];
-  hold(t, size, s, &more);
-  s->base = t->at;
   __mac_memory_reclaim = reclaim;
   since_aging++;
   if (since_aging >= nslots / 4 && nslots > 16 && !trace)
@@ -672,12 +772,19 @@ void __mac_segment_load(struct entry *e) {
 
 /* An entry's jsr comes here. Its return address is 6 after the entry, and is
    made the address of the entry, which is a jmp when it is called again. All
-   registers are as the caller of the function left them. */
+   registers are as the caller of the function left them. The caller's return
+   address and A6 are put on the stack as a frame, for walk(). */
 __attribute__((naked)) void __mac_segment_fault(void) {
   __asm__("sub.l #6, (%sp)\n\t"
           "movem.l %d0-%d1/%a0-%a1, -(%sp)\n\t"
-          "move.l (16,%sp), -(%sp)\n\t"
+          "move.l (16,%sp), %d0\n\t"
+          "move.l (20,%sp), -(%sp)\n\t"
+          "move.l %a6, -(%sp)\n\t"
+          "move.l %sp, %a6\n\t"
+          "move.l %d0, -(%sp)\n\t"
           "jsr __mac_segment_load\n\t"
+          "lea (4,%sp), %sp\n\t"
+          "move.l (%sp)+, %a6\n\t"
           "lea (4,%sp), %sp\n\t"
           "movem.l (%sp)+, %d0-%d1/%a0-%a1\n\t"
           "rts\n\t");
