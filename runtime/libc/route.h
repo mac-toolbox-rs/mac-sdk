@@ -114,6 +114,8 @@
 #define tcsetattr __mac_blue_tcsetattr
 #define tcgetwinsize __mac_blue_tcgetwinsize
 #define tcsetwinsize __mac_blue_tcsetwinsize
+#define openpty __mac_blue_openpty
+#define getpgid __mac_blue_getpgid
 #define tcflush __mac_blue_tcflush
 #define tcdrain __mac_blue_tcdrain
 #endif

@@ -120,5 +120,7 @@ tcgetattr|int|int,struct termios *|fd
 tcsetattr|int|int,int,const struct termios *|fd
 tcgetwinsize|int|int,struct winsize *|fd
 tcsetwinsize|int|int,const struct winsize *|fd
+openpty|int|int *,int *,char *,const struct termios *,const struct winsize *
+getpgid|pid_t|pid_t
 tcflush|int|int,int|fd
 tcdrain|int|int|wait

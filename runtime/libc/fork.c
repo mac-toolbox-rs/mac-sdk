@@ -275,7 +275,7 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
   }
   if (now)
     leave(pid);
-  for (fd = 0; fd < SH_FDS; fd++)
+  for (fd = 0; fd < MAC_NFD; fd++)
     if (__mac_fd_cloexec(fd) >= 0)
       close(fd);
   waitpid(pid, &st, 0);

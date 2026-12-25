@@ -117,6 +117,36 @@ static void check_tcp(void) {
   close(l);
 }
 
+/* A listener whose accept had no memory for a new waiting stream makes one
+   later: it does not stay deaf. */
+static void check_short_of_memory(void) {
+  extern volatile long __mac_sock_streams[];
+  struct sockaddr_in a;
+  socklen_t n = sizeof a;
+  int l = socket(AF_INET, SOCK_STREAM, 0), c, d, s;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  check("short: listen", bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 1) == 0 &&
+                             getsockname(l, (struct sockaddr *)&a, &n) == 0);
+  c = socket(AF_INET, SOCK_STREAM, 0);
+  check("short: connect", connect(c, (struct sockaddr *)&a, sizeof a) == 0);
+  d = socket(AF_INET, SOCK_STREAM, 0);
+  __mac_sock_streams[4] = 1;    /* the next one is not made */
+  s = accept(l, NULL, NULL);
+  check("short: accept", s >= 0);
+  close(s);
+  close(c);
+  check("short: no other yet", fcntl(l, F_SETFL, O_NONBLOCK) == 0 && accept(l, NULL, NULL) < 0 && errno == EAGAIN);
+  check("short: connect again", connect(d, (struct sockaddr *)&a, sizeof a) == 0);
+  fcntl(l, F_SETFL, 0);
+  s = accept(l, NULL, NULL);
+  check("short: accept again", s >= 0);
+  close(s);
+  close(d);
+  close(l);
+}
+
 /* UDP over the loopback network. */
 static void check_udp(void) {
   struct sockaddr_in a, from;
@@ -208,6 +238,7 @@ int main(void) {
   check_pipe();
   check_names();
   check_tcp();
+  check_short_of_memory();
   check_udp();
   check_unix();
   check_fifo();

@@ -40,7 +40,7 @@ These functions work: `socket`, `bind`, `listen`, `accept`, `accept4`,
 
 - A TCP socket is one MacTCP stream. A listening socket keeps up to 4
   streams that wait for connections (passive opens). `listen` uses the
-  smaller of the backlog and 4.
+  smaller of the backlog and 8 (4 on 68k).
 - A TCP send sends at most 32 KB with one `TCPSend` call. `send`
   continues until it sends all bytes, unless the socket is
   nonblocking.

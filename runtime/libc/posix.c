@@ -368,7 +368,7 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
     }
     if (ready || timeout == 0 || (deadline && __mac_microseconds() >= deadline))
       break;
-    if (__mac_thread_signal()) {
+    if (__mac_thread_signal() || __mac_winched()) {
       ready = -1;
       break;
     }

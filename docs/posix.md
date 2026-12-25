@@ -232,10 +232,11 @@ not enough of it for the program's partition (`--size`).
   call the Toolbox.
   - `pef-ld` asks for this when the program's own code calls no Toolbox
     function (the C and C++ libraries' calls do not count: the main thread
-    makes them, and neither do MathLib's and MPLibrary's). It sees code that
-    it links, so a program that looks up a Toolbox function by its name
-    (`dlsym`) needs `--no-main-task`. `--main-task` is for a program that
-    has the main thread make its Toolbox calls (`__mac_blue_call`).
+    makes them, and neither do MathLib's and MPLibrary's). A program that
+    uses `dlopen` counts as one that calls the Toolbox: the linker cannot
+    see what a library calls. `--main-task` is for a program that has the
+    main thread make its Toolbox calls (`__mac_blue_call`), or whose
+    libraries make none.
     `--verbose` names the calls that keep `main` on the main thread.
   - The task's stack is as big as the main thread's (`--stack`), so the
     program needs that much memory more. Without it `main` runs on the

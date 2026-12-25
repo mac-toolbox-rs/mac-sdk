@@ -799,6 +799,22 @@ int tcsetwinsize(int a0, const struct winsize * a1) {
   return __mac_blue_tcsetwinsize(a0, a1);
 }
 
+int __mac_blue_openpty(int *, int *, char *, const struct termios *, const struct winsize *);
+struct openpty_x { int * a0; int * a1; char * a2; const struct termios * a3; const struct winsize * a4; int r; };
+static void openpty_t(void *p) { struct openpty_x *x = p; x->r = __mac_blue_openpty(x->a0, x->a1, x->a2, x->a3, x->a4); }
+int openpty(int * a0, int * a1, char * a2, const struct termios * a3, const struct winsize * a4) {
+  if (__mac_mp_on_task()) { struct openpty_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; x.a4 = a4; __mac_blue_call(openpty_t, &x); return x.r; }
+  return __mac_blue_openpty(a0, a1, a2, a3, a4);
+}
+
+pid_t __mac_blue_getpgid(pid_t);
+struct getpgid_x { pid_t a0; pid_t r; };
+static void getpgid_t(void *p) { struct getpgid_x *x = p; x->r = __mac_blue_getpgid(x->a0); }
+pid_t getpgid(pid_t a0) {
+  if (__mac_mp_on_task()) { struct getpgid_x x; x.a0 = a0; __mac_blue_call(getpgid_t, &x); return x.r; }
+  return __mac_blue_getpgid(a0);
+}
+
 int __mac_blue_tcflush(int, int);
 struct tcflush_x { int a0; int a1; int r; };
 static void tcflush_t(void *p) { struct tcflush_x *x = p; x->r = __mac_blue_tcflush(x->a0, x->a1); }

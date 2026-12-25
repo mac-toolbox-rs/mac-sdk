@@ -85,10 +85,11 @@ static int user_folder(short *vref, long *dir, Str255 name) {
 }
 
 /* Reads who uses the Mac now: that can change while a program runs. */
-static void read_user(void) {
+static void read_user(void *unused) {
   Str255 name, path;
   short vref;
   long dir;
+  (void)unused;
   root.user[0] = 0;
   if (user_folder(&vref, &dir, name) < 0 || name[0] >= sizeof root.user ||
       mac_path(vref, dir, path) < 0 || path[0] > 250)
@@ -130,7 +131,7 @@ static int find(void) {
   root.dir = pb.dirInfo.ioDrDirID;
   if (!(pb.dirInfo.ioFlAttrib & 0x10) || root.dir <= 2 || mac_path(root.vref, root.dir, root.path) < 0)
     return -1;
-  read_user();
+  read_user(NULL);
   return 1;
 }
 
@@ -144,8 +145,15 @@ const struct __mac_root *__mac_root(void) {
   return state > 0 ? &root : NULL;
 }
 
+static void look(void *unused) {
+  (void)unused;
+  __mac_root();
+}
+
 void __mac_root_again(void) {
   state = 0;
+  if (__mac_mp_on_task())       /* only the main thread can look for it */
+    __mac_blue_call(look, NULL);
 }
 
 int __mac_root_name(const char *c, unsigned len, const char **mac) {
@@ -179,8 +187,10 @@ int __mac_root_home(short vref, long parent, const unsigned char *name) {
 static void user_entry(struct passwd *pw, char *home, char *name) {
 #if defined(__powerpc__)
   if (__mac_root()) {
-    if (!__mac_mp_on_task())
-      read_user();
+    if (__mac_mp_on_task())
+      __mac_blue_call(read_user, NULL);
+    else
+      read_user(NULL);
     if (root.user[0])
       strcpy(name, root.user);
     strcat(strcpy(home, "/home/"), name);
@@ -225,9 +235,19 @@ void mac_unix_root_again(void) {
 #endif
 }
 
+#if defined(__powerpc__)
+static void look_for_root(void *r) { *(const struct __mac_root **)r = __mac_root(); }
+#endif
+
 const char *mac_unix_root(void) {
   static char path[256];
-  const struct __mac_root *r = __mac_root();
+  const struct __mac_root *r;
+#if defined(__powerpc__)
+  if (__mac_mp_on_task())
+    __mac_blue_call(look_for_root, &r);
+  else
+#endif
+    r = __mac_root();
   if (!r)
     return NULL;
   {

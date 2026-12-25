@@ -263,6 +263,9 @@ void __mac_dir_set_fd(DIR *d, int fd);
    way to wait for a pipe, a socket or a driver. */
 void __mac_wait(void);
 
+/* The descriptors that a program can have open (fd.c). */
+#define MAC_NFD 64
+
 /* pthread_kill (threadsig.c). A wait asks __mac_thread_signal: it runs the
    handlers of the signals for this thread and gives 1, with EINTR. */
 int __mac_thread_signal(void);

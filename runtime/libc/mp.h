@@ -209,6 +209,9 @@ void __mac_mp_init(void);
    a request the main thread runs at its next wait; the caller's errno goes
    in and comes back. */
 void __mac_blue_call(void (*fn)(void *), void *arg);
+/* On a task: ends the main thread's sleep in an event call, so that it looks
+   at what there is to do. */
+void __mac_mp_wake_main(void);
 /* The same for a call that may wait (a socket, a pipe, the console, the
    resolver): on a task it is made by a proxy, a Thread Manager thread of the
    main task, so that the main thread goes on running the other requests while
