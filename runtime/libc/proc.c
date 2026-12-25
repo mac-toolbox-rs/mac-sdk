@@ -243,7 +243,7 @@ static int rcon_direct(void *obj) {
 }
 
 const struct __mac_fd_ops __mac_rcon_ops = {rcon_read,  rcon_write,  rcon_ready, rcon_close, rcon_nread,
-                                            S_IFCHR, rcon_direct, NULL,       NULL};
+                                            S_IFCHR, rcon_direct, NULL,       NULL,       NULL};
 
 /* ---- the start ---- */
 

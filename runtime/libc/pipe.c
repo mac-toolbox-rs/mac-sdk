@@ -218,7 +218,7 @@ static int pipe_direct(void *obj) {
 }
 
 const struct __mac_fd_ops __mac_pipe_ops = {pipe_read, pipe_write,  pipe_ready, pipe_close, pipe_nread,
-                                            S_IFIFO,   pipe_direct, NULL,       NULL};
+                                            S_IFIFO,   pipe_direct, NULL,       NULL,       NULL};
 #define pipe_ops __mac_pipe_ops
 
 /* A ring of the shared table with no ends yet, or NULL (main thread). */
@@ -428,7 +428,7 @@ static long pipe_nread(void *obj) {
 }
 
 static const struct __mac_fd_ops pipe_ops = {
-    pipe_read, pipe_write, pipe_ready, pipe_close, pipe_nread, S_IFIFO, NULL, NULL, NULL};
+    pipe_read, pipe_write, pipe_ready, pipe_close, pipe_nread, S_IFIFO, NULL, NULL, NULL, NULL};
 
 /* Makes a pipe: fds[0] reads what fds[1] writes. flags may have
    O_NONBLOCK and O_CLOEXEC (which changes nothing). */

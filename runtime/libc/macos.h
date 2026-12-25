@@ -206,6 +206,9 @@ struct __mac_fd_ops {
      signals when its state changes; gives 0 when there is no room (the
      waiter then polls). */
   int (*watch)(void *obj, unsigned long sem, int on);
+  /* The time (__mac_microseconds) at which a task that waits for obj must
+     look again although nothing signals its semaphore, or 0. May be NULL. */
+  unsigned long long (*again)(void *obj);
 };
 
 /* Gives a new descriptor (3 or more) for obj, with the open() flags

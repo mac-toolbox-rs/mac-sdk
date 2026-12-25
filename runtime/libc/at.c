@@ -72,7 +72,7 @@ static int dir_direct(void *obj) {
 
 static const struct __mac_fd_ops dir_ops = {
   dir_read, dir_write, dir_ready, dir_close, dir_nread, S_IFDIR,
-  dir_direct, NULL, NULL,
+  dir_direct, NULL, NULL, NULL,
 };
 
 int __mac_dir_open(const char *path, int flags) {

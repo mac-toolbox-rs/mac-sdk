@@ -328,7 +328,7 @@ static long con_nread(void *obj) {
 
 static const struct __mac_fd_ops con_ops = {
   con_read, con_write, con_ready, con_close, con_nread, S_IFCHR,
-  NULL, NULL, NULL,
+  NULL, NULL, NULL, NULL,
 };
 
 /* The null device: /dev/null, and a standard descriptor that the parent of
@@ -350,7 +350,7 @@ static int null_direct(void *obj) {
 
 static const struct __mac_fd_ops null_ops = {
   null_read, null_write, con_ready, con_close, con_nread, S_IFCHR,
-  null_direct, NULL, NULL,
+  null_direct, NULL, NULL, NULL,
 };
 
 /* The description of fd for a new descriptor (the table lock held), with

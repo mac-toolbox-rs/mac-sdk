@@ -147,6 +147,70 @@ static void check_short_of_memory(void) {
   close(l);
 }
 
+/* Connects to the address as soon as something listens there again, once
+   the listener has had its failures (check_deaf). Gives 1 when it did. */
+static void *late_client(void *arg) {
+  extern volatile long __mac_sock_streams[];
+  const struct sockaddr_in *a = arg;
+  int i, c, r;
+  for (i = 0; i < 5000; i++) {
+    usleep(1000);
+    if (__mac_sock_streams[4] > 0)
+      continue;
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    r = connect(c, (const struct sockaddr *)a, sizeof *a);
+    close(c);
+    if (r == 0)
+      return (void *)1;
+  }
+  return NULL;
+}
+
+/* A listener that has no waiting stream left, and a program that already
+   waits, in poll or in accept, when there is memory for one again. */
+static void check_deaf(void) {
+  extern volatile long __mac_sock_streams[];
+  struct sockaddr_in a;
+  socklen_t n = sizeof a;
+  struct pollfd pf;
+  pthread_t t;
+  void *res;
+  int l = socket(AF_INET, SOCK_STREAM, 0), c, s, r;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  check("deaf: listen", bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 1) == 0 &&
+                            getsockname(l, (struct sockaddr *)&a, &n) == 0);
+  c = socket(AF_INET, SOCK_STREAM, 0);
+  check("deaf: connect", connect(c, (struct sockaddr *)&a, sizeof a) == 0);
+  __mac_sock_streams[4] = 2;    /* accept's new stream, and poll's first try */
+  s = accept(l, NULL, NULL);
+  check("deaf: accept", s >= 0);
+  close(s);
+  close(c);
+  pthread_create(&t, NULL, late_client, &a);
+  pf.fd = l;
+  pf.events = POLLIN;
+  r = poll(&pf, 1, 4000);
+  check("deaf: poll sees the next one", r == 1 && (pf.revents & POLLIN));
+  __mac_sock_streams[4] = 0;
+  pthread_join(t, &res);
+  check("deaf: it connected", res != NULL);
+  if (r == 1) {                 /* else accept would wait for ever */
+    __mac_sock_streams[4] = 3;  /* accept's new stream, and two tries of the next accept */
+    s = accept(l, NULL, NULL);
+    check("deaf: accept it", s >= 0);
+    close(s);
+    pthread_create(&t, NULL, late_client, &a);
+    s = accept(l, NULL, NULL);
+    check("deaf: accept waits for a stream", s >= 0);
+    close(s);
+    pthread_join(t, &res);
+    check("deaf: that one connected", res != NULL);
+  }
+  close(l);
+}
+
 /* UDP over the loopback network. */
 static void check_udp(void) {
   struct sockaddr_in a, from;
@@ -239,6 +303,7 @@ int main(void) {
   check_names();
   check_tcp();
   check_short_of_memory();
+  check_deaf();
   check_udp();
   check_unix();
   check_fifo();
