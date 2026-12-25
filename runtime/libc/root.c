@@ -23,7 +23,6 @@
 #include "macspawn.h"
 #include "mp.h"
 
-#if defined(__powerpc__)
 #include <Aliases.h>
 #include <Folders.h>
 
@@ -180,12 +179,10 @@ int __mac_root_home(short vref, long parent, const unsigned char *name) {
   return state > 0 && root.user[0] && vref == root.user_vref && parent == root.user_dir &&
          memcmp(name, "\004Unix", 5) == 0;
 }
-#endif
 
 /* The Mac has one user at a time: the owner, called "mac" here, or the user
  * of Multiple Users who logged in. */
 static void user_entry(struct passwd *pw, char *home, char *name) {
-#if defined(__powerpc__)
   if (__mac_root()) {
     if (__mac_mp_on_task())
       __mac_blue_call(read_user, NULL);
@@ -195,7 +192,6 @@ static void user_entry(struct passwd *pw, char *home, char *name) {
       strcpy(name, root.user);
     strcat(strcpy(home, "/home/"), name);
   }
-#endif
   memset(pw, 0, sizeof *pw);
   pw->pw_name = name;
   pw->pw_uid = getuid();
@@ -230,23 +226,17 @@ int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, stru
 
 /* macspawn.h */
 void mac_unix_root_again(void) {
-#if defined(__powerpc__)
   __mac_root_again();
-#endif
 }
 
-#if defined(__powerpc__)
 static void look_for_root(void *r) { *(const struct __mac_root **)r = __mac_root(); }
-#endif
 
 const char *mac_unix_root(void) {
   static char path[256];
   const struct __mac_root *r;
-#if defined(__powerpc__)
   if (__mac_mp_on_task())
     __mac_blue_call(look_for_root, &r);
   else
-#endif
     r = __mac_root();
   if (!r)
     return NULL;

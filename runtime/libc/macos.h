@@ -78,7 +78,6 @@ struct __mac_root {
   long user_dir;
   Str255 user_path;             /* the Mac path of that folder "Unix" */
 };
-#if defined(__powerpc__)
 /* NULL when there is none. The first call is on the main thread. */
 const struct __mac_root *__mac_root(void);
 /* Makes the next path look for it again: an installer has made one. */
@@ -90,12 +89,6 @@ int __mac_root_name(const char *c, unsigned len, const char **mac);
 const char *__mac_root_nth(unsigned i);
 /* Whether the folder name in folder parent is "/home/USER". */
 int __mac_root_home(short vref, long parent, const unsigned char *name);
-#else
-#define __mac_root() ((const struct __mac_root *)0)
-#define __mac_root_name(c, len, mac) ((void)(mac), 0)
-#define __mac_root_nth(i) ((const char *)0)
-#define __mac_root_home(vref, parent, name) 0
-#endif
 
 /* The same. When the path's last part is a name of more than 31 characters
  * and there is no such item, MAC_PATH_FILE and MAC_PATH_FOLDER make an

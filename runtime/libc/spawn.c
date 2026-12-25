@@ -15,7 +15,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -1270,4 +1269,3 @@ int mac_open(const char *app, char *const docs[]) {
   }
   return launch(&spec, flags, kLaunchNoFileFlags, NULL, &psn);
 }
-#endif

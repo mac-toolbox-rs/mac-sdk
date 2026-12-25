@@ -36,7 +36,7 @@ for cpu in m68k ppc; do
     # exit.c has too: picolibc's only call of it registers the flush of the
     # open FILEs, and exit.c runs that after everything else.
     m68k) target=m68k-apple-macos; family=m68k; cpuname=68000; flags="'-mcpu=68000', '-mcmodel=large', '-Dexit=__picolibc_exit', '-Datexit=__picolibc_atexit', "
-      mflags="-mcmodel=large"; errno="-Dnewlib-global-errno=true"; route=""; single=true ;;
+      mflags="-mcmodel=large -Wno-atomic-alignment"; errno="-Dnewlib-global-errno=true"; route=""; single=true ;;
     # PowerPC: errno is a function (mp.c), one errno per MP task, and the Mac
     # layer's POSIX entry points are routed to the main thread (route.h, route.c).
     # picolibc has its locks there (stdio FILEs, its global lock: libc/lock.c),

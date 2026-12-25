@@ -149,9 +149,7 @@ static int open_port(struct ux *u, const char *path) {
     err = wait_call(&pb);
     if (err != kNoPortErr || ++tries == OPEN_TRIES)
       break;
-#if defined(__powerpc__)
     __mac_need_quickdraw();
-#endif
     SystemTask();
   }
   if (err != noErr) {

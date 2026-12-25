@@ -1,4 +1,4 @@
-/* Programs that start programs (PowerPC): what the parent (spawn.c), the
+/* Programs that start programs: what the parent (spawn.c), the
  * child (proc.c), the descriptors (fd.c) and the pipes (pipe.c) share.
  *
  * Mac OS has no fork, and no program is given arguments, descriptors or an
@@ -27,12 +27,18 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #ifndef MAC_PROC_H
 #define MAC_PROC_H
-#if defined(__powerpc__)
 #include <stddef.h>
 #include <termios.h>
 #include <Files.h>
 
-#define SH_SELECTOR 'cRpr'
+/* 68k programs have tables of their own: their longs are 2-byte aligned, and
+   their locks are no locks for the MP tasks of PowerPC programs. */
+#if defined(__m68k__)
+#define SH_SEL(ppc, m68k) (m68k)
+#else
+#define SH_SEL(ppc, m68k) (ppc)
+#endif
+#define SH_SELECTOR SH_SEL('cRpr', 'cR6r')
 #define SH_MAGIC 0x63527031UL   /* 'cRp1': the layout below */
 enum { SH_PROCS = 32, SH_FILES = 96, SH_PIPES = 48, SH_CONS = 8, SH_FDS = 32, SH_OBJS = 16 };
 
@@ -100,7 +106,7 @@ struct sh_table {
 /* The terminals that programs make (openpty, pty.c). The programs on one see
    the struct sh_con; its settings and size are here. They have a table of
    their own, so that sh_table stays as programs built before know it. */
-#define SH_PTY_SELECTOR 'cRpt'
+#define SH_PTY_SELECTOR SH_SEL('cRpt', 'cR6t')
 #define SH_PTY_MAGIC 0x63527431UL /* 'cRt1' */
 struct sh_pty {
   struct sh_con *volatile con;  /* NULL: free */
@@ -143,7 +149,7 @@ void __mac_con_signal(struct sh_con *c, int sig);
    program may wait for (a ring, an exit, a signal) wakes the sleepers. A
    wake that comes just before the sleep begins can be lost: DOZE_MAX bounds
    what that costs. This table too is one of its own (see struct sh_ptys). */
-#define SH_DOZE_SELECTOR 'cRpz'
+#define SH_DOZE_SELECTOR SH_SEL('cRpz', 'cR6z')
 #define SH_DOZE_MAGIC 0x63527A31UL /* 'cRz1' */
 enum { SH_SLEEPERS = 64, DOZE_MAX = 12 /* ticks */ };
 struct sh_doze {
@@ -179,12 +185,21 @@ void __mac_changed(void);
 /* The wakes themselves (the main thread, or mp.c's waker). */
 void __mac_wake_sleepers(void);
 /* mp.c: has the waker make them. 0: not on a task, or it cannot. */
+#if defined(__powerpc__)
 int __mac_mp_wake_others(void);
+#else
+#define __mac_mp_wake_others() 0
+#endif
+#if defined(__powerpc__)
 int __mac_mp_can_wake(void);
+#else
+#define __mac_mp_can_wake() 0
+#endif
 
 /* The table, made when make is set (the main thread) and there is none.
    NULL: there is none, or this System has no NewGestaltValue. */
 struct sh_table *__mac_sh_table(int make);
+int __mac_has_processes(void);
 
 /* This program's entry when a parent started it, or NULL. */
 extern struct sh_proc *__mac_me;
@@ -246,12 +261,20 @@ void __mac_sh_enter(void);
 void __mac_sh_leave(void);
 
 /* mp.c */
+#if defined(__powerpc__)
 int __mac_mp_serving(void);     /* the main thread runs a task's request now */
+#else
+#define __mac_mp_serving() 0
+#endif
 void __mac_breathe(void);
 int __mac_canceled(void);       /* 1, with errno, after mac_cancel_io(1) */
 void __mac_sigpipe(void);       /* raise(SIGPIPE); a parent sees which signal it was */
 int __mac_on_main(void);        /* on the main thread's own stack */
+#if defined(__powerpc__)
 void __mac_mp_nap(int ms);      /* a task sleeps */
+#else
+#define __mac_mp_nap(ms) ((void)(ms))
+#endif
 
 /* fd.c. export describes descriptor fd for a child, and counts one more
    reference: 0, or an errno. import makes a description for obj in the
@@ -308,7 +331,6 @@ void *__mac_pipe_import(const struct sh_obj *obj);
 
 /* proc.c: a child's console */
 extern const struct __mac_fd_ops __mac_rcon_ops;
-#endif
 /* fork.c. The number of the child that this program is now, or 0; what it
    does at _exit (flush 0) and at exit; waitpid's first look. */
 extern pid_t __mac_fork_pid;

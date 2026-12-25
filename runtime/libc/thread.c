@@ -865,7 +865,7 @@ int sched_yield(void) {
    System 6. A wait of more than 0 always lets the other threads run one
    time, also when the time ends at once. */
 int nanosleep(const struct timespec *req, struct timespec *rem) {
-  unsigned long long us, end;
+  unsigned long long us, end, left;
   if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000L) {
     errno = EINVAL;
     return -1;
@@ -887,13 +887,19 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   if (us)
     yield();
   while (__mac_microseconds() < end) {
-#if defined(__powerpc__)
     if (__mac_canceled())
       return -1;
-#endif
     if (__mac_thread_signal())
       return -1;
-    yield();
+    left = end - __mac_microseconds();
+    if ((long long)left > 20000) { /* the other programs too, and signals from them */
+      unsigned long at = TickCount() + (left < 60000000 ? (unsigned long)left / 16667 : 3600);
+      __mac_wait_till(at | !at);
+      __mac_wait();
+      __mac_wait_till(0);
+    } else {
+      yield();
+    }
   }
   if (rem) {
     rem->tv_sec = 0;
@@ -915,15 +921,8 @@ int usleep(useconds_t usec) {
    calls. EventAvail with an empty mask takes no event from the program.
    It is called only when the program has started QuickDraw (CurrentA5
    points to a port), because the Event Manager needs it. */
-#if defined(__powerpc__)
 static void wait_turn(void);
-#endif
 void __mac_wait(void) {
-#if !defined(__powerpc__)
-  static unsigned long last;
-  unsigned long now;
-#endif
-#if defined(__powerpc__)
   __mac_doze_not();
   wait_turn();
 }
@@ -938,10 +937,8 @@ static void wait_turn(void) {
   unsigned long now;
   if (!__mac_mp)
     __mac_proc_hook();          /* MP mode: __mac_mp_blue_poll does it */
-#endif
   MPV(__mac_mp_wait_quiet());
   yield();
-#if defined(__powerpc__)
   if ((__mac_me || __mac_children || __mac_wait_events()) && !__mac_threads_running()) {
     EventRecord ev;
     int saved = errno;
@@ -952,23 +949,18 @@ static void wait_turn(void) {
     errno = saved;
     return;
   }
-#endif
   now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;
-#if defined(__powerpc__)
     short take = __mac_wait_events();
-#endif
     last = now;
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
-#if defined(__powerpc__)
       if (take || __mac_me || __mac_children) { /* EventAvail gives a child no time */
         if (WaitNextEvent(take, &ev, __mac_me || __mac_children, NULL))
           __mac_wait_event(&ev);
       } else
-#endif
         EventAvail(0, &ev);
       errno = saved;
     }
@@ -1015,5 +1007,10 @@ int __mac_thread_mode(void) {
 /* Every thread may call the Toolbox when threads are cooperative. */
 int __mac_in_main_task(void) {
   return 1;
+}
+
+/* On the main thread, not on one that pthread_create made. */
+int __mac_on_main(void) {
+  return pthread_self() == (pthread_t)&main_thread;
 }
 #endif

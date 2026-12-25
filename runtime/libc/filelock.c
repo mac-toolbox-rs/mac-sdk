@@ -17,7 +17,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <string.h>
 #include <MacMemory.h>
@@ -282,6 +281,3 @@ void __mac_lock_moved(void *from, struct sh_file *to) {
     }
   UNLOCK();
 }
-#else
-typedef int not_empty;
-#endif

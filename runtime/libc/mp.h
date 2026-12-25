@@ -272,6 +272,15 @@ void __mac_entropy_init_mp(void);
 #define __mac_mp_fm 0
 #define __mac_mp_net 0
 #define __mac_mp_on_task() 0
+/* The locks of the shared tables (proc.h): one thread of one program runs at a
+   time, and none gives the processor away while it holds a lock. */
+#define __mac_ll_lock(l) ((void)(*(l) = 1))
+#define __mac_ll_unlock(l) ((void)(*(l) = 0))
+#define MPYield() ((void)0)
+#define __mac_mp_block(deadline) ((void)(deadline))
+#define __mac_mp_serve_poll() ((void)0)
+#define __mac_mp_task_stack(lo, hi) (*(lo) = *(hi) = NULL, 0)
+#define __mac_blue_call(fn, arg) ((fn)(arg))
 static __inline__ void __mac_cwd(short *vref, long *dir) {
   *vref = 0;
   *dir = 0;
