@@ -16,18 +16,51 @@ library then puts these folders into `/`, beside the volumes:
 | `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
 | `/Volumes` | the volumes alone; a volume called `usr` is only there |
 | `/Disk/...` | a volume, as without a Unix root |
-| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The owner of the Mac is `mac`, whose home is a plain folder `home:mac` |
+| `/home/NAME` | for each user of Multiple Users who has logged in at the Mac before: the folder `Unix` in the user's Documents folder (`Users:NAME:Documents`), since a limited user may write nowhere else that lasts. The home of the owner of the Mac is a plain folder `home:NAME` |
+| `/tmp` | while a limited user of Multiple Users is logged in: the system's folder `Temporary Items` |
 
-- **Where it is:** the alias `Unix Root` in the Preferences folder leads to it, so that it can be moved or renamed; a program
+- **Where it is:** the alias `Unix Root` in the system's Preferences folder leads to it, so that it can be moved or renamed; a program
   that runs then still has the old place. The environment variable `UNIX_ROOT` (the folder's path) goes before the alias, and an
   empty one means no root. A program looks once, at its first path, or before its first thread; `__mac_root_again()` makes it
   look again.
 - **Without one** nothing changes: `/` has the volumes.
 - `getcwd` and `realpath` give an item one path: `/usr/bin`, also for `/bin` and for `/Disk/Unix/usr/bin`.
-- `getpwuid` and `getpwnam` know the one user who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root
-  the home is `/`.
+- `getpwuid` gives who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root the home is `/`. The owner's
+  name is the first one in `/etc/passwd` (up to 31 characters before a `:`), and `mac` without that file. Another user has the name of
+  their account in small letters without spaces and accents (`boblee` for "Bob Lee"), with a 2 behind it if that is the owner's name or
+  another user's. In a program with the owner's name in `LOGNAME` it gives the owner, whoever is logged in: a server that started with
+  the Mac sets it, for its sessions. `getpwnam` knows them all, and `mac_user_account` (`macspawn.h`) the account's own name. Everybody is user 0.
+- **Text files** that programs make belong to SimpleText (`ttxt`), or to the application whose creator (four letters) is in the
+  environment variable `MAC_CREATOR`. A program can also set `_fcreator` itself.
 
-`tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
+### Users
+
+A server that runs for the owner can start programs for another user of Multiple Users, while the owner or nobody is logged in:
+`mac_spawn_user("ann")` (`macspawn.h`), then `posix_spawn`. Such a program, and all that it starts, has that user's name and home, and
+the library keeps it apart:
+
+| | |
+|---|---|
+| Reads | everything except the homes and the `Users` folders of others, and the system's Preferences folder |
+| Writes | the user's own folder, `/tmp` and Shared Documents |
+| Runs | programs from these places and from the Unix root |
+| Signals | only programs of the same user |
+
+What is refused fails with `EACCES`, and signals, `mac_open` and `mac_spawn_user` with `EPERM`. Who a program runs for is in the system
+heap, not in its environment. This is a rule of the library and not of the Mac, whose memory and File Manager are open to every program:
+it stops mistakes, but not a program that calls the Toolbox itself to get around it. Paths outside the user's
+own folder, `/tmp`, `/usr` and `/etc` cost one or two calls more in such a program, and nothing in others.
+
+While a **limited** user is logged in, Mac OS itself lets no program write outside that user's folders, whoever it runs for.
+
+While Multiple Users is on, the main thread makes the file calls of a preemptive `main` and of threads (`mp.c`). Mac OS 9 patches the
+File Manager then, and a call that the system makes for a task can hang the whole Mac.
+
+That patch also makes each call of the File Manager slow, for every program on the Mac: `PBGetCatInfoSync` took 0.1 ms without Multiple Users,
+0.5 to 0.9 ms with the owner at the Mac and 1.5 to 2.3 ms with a normal user there (QEMU, Mac OS 9.2.1). So `users.c` decides about most paths of a
+session without a call.
+
+`tests/root.c` tests this. The code is `runtime/libc/root.c` and `users.c`, and `convert` in `path.c`.
 
 ## Functions that work
 

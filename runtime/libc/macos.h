@@ -73,10 +73,9 @@ struct __mac_root {
   short vref;
   long dir;
   Str255 path;                  /* its Mac path, with ":" at the end */
-  char user[32];                /* a user of Multiple Users, else "" */
-  short user_vref;              /* "/home/USER" is the folder "Unix" in this one */
-  long user_dir;
-  Str255 user_path;             /* the Mac path of that folder "Unix" */
+  char user[32];                /* the user of Multiple Users at the Mac ("boblee"), else "" */
+  char owner[32];               /* the owner's name in /etc/passwd, else "" */
+  Str255 tmp_path;              /* "/tmp" of a limited user, else "" */
 };
 #if defined(__powerpc__)
 /* NULL when there is none. The first call is on the main thread. */
@@ -88,13 +87,51 @@ void __mac_root_again(void);
 int __mac_root_name(const char *c, unsigned len, const char **mac);
 /* The i-th of them, or NULL. */
 const char *__mac_root_nth(unsigned i);
-/* Whether the folder name in folder parent is "/home/USER". */
-int __mac_root_home(short vref, long parent, const unsigned char *name);
+/* The Mac path of folder dir, with ":" at its end; -1 when there is none. */
+int __mac_folder_name(short vref, long dir, Str255 out);
+/* An account's name as "/home/NAME" has it; out has 32 bytes. */
+void __mac_unix_name(const unsigned char *name, char *out);
+int __mac_users_on(void);
+
+/* The users of Multiple Users (users.c). */
+void __mac_users_begin(void);
+/* The Mac path of "/home/NAME", with ":" at its end; 0: it is no user's. */
+int __mac_home_path(const char *name, unsigned len, Str255 out);
+/* The user whose "/home/USER" the folder name in folder parent is, or NULL. */
+const char *__mac_home_name(short vref, long parent, const unsigned char *name);
+int __mac_in_home(void);        /* is the current folder "/home", with homes that are not in it? */
+const char *__mac_home_nth(int i);      /* 0 reads the accounts again */
+const char *__mac_home_account(long dir); /* the user with that folder in "Users" */
+/* The user that this program runs for when it is not who uses the Mac: a
+   server's session (mac_spawn_user), else "". */
+extern char __mac_session[32];
+int __mac_user_give(int proc);
+void __mac_user_take(int proc);
+int __mac_user_may_signal(long pid);
+/* What such a program may do: 0, or -1 with EACCES. The first is for an item, by
+   its Mac path from the current folder; the second for what is in a folder. */
+int __mac_user_item(const unsigned char *path, int write);
+int __mac_user_folder(short vref, long dir);
+int __mac_user_is_home(const unsigned char *path); /* is it a "/home/NAME" itself? 0 in other programs */
+int __mac_user_runs(short vref, long dir);      /* 1: programs in this folder */
+/* The Mac path of "/tmp" when it is not the root's, or NULL. */
+const unsigned char *__mac_root_tmp(void);
+int __mac_user_limited(void);
 #else
 #define __mac_root() ((const struct __mac_root *)0)
 #define __mac_root_name(c, len, mac) ((void)(mac), 0)
 #define __mac_root_nth(i) ((const char *)0)
-#define __mac_root_home(vref, parent, name) 0
+#define __mac_home_path(name, len, out) 0
+#define __mac_home_name(vref, parent, name) ((const char *)0)
+#define __mac_home_nth(i) ((const char *)0)
+#define __mac_in_home() 0
+#define __mac_session ""
+#define __mac_user_item(path, write) 0
+#define __mac_user_folder(vref, dir) 0
+#define __mac_user_is_home(path) 0
+#define __mac_root_tmp() ((const unsigned char *)0)
+#define __mac_user_limited() 0
+#define __mac_users_on() 0
 #endif
 
 /* The same. When the path's last part is a name of more than 31 characters
@@ -103,6 +140,10 @@ int __mac_root_home(short vref, long parent, const unsigned char *name);
  * holds the replace lock (mp.h): it does not wait for a rename. */
 enum { MAC_PATH_FIND, MAC_PATH_FILE, MAC_PATH_FOLDER, MAC_PATH_RENAME };
 int __mac_path_for(const char *path, Str255 out, int how);
+/* The same for an item that is to be made, changed or deleted. */
+int __mac_path_write(const char *path, Str255 out, int how);
+/* The volume that a full Mac path begins with, or 0. */
+short __mac_volume_of(const Str255 name);
 
 /* Names of more than 31 characters (longname.c; Mac OS 9). */
 #if defined(__powerpc__)

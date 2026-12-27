@@ -15,7 +15,7 @@ static int info(const char *path, void *get, const void *set) {
   long dir = 0;
   int hfs = __mac_has_hfs();
   OSErr err;
-  if (__mac_path(path, name) < 0)
+  if ((set ? __mac_path_write(path, name, MAC_PATH_FIND) : __mac_path(path, name)) < 0)
     return -1;
   if (hfs)
     __mac_cwd(&vref, &dir);

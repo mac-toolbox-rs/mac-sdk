@@ -520,7 +520,8 @@ int open(const char *path, int flags, ...) {
     return dup(0);
   if (__mac_is_root(path))
     return __mac_dir_open(path, flags);
-  made = __mac_path_for(path, name, flags & O_CREAT ? MAC_PATH_FILE : MAC_PATH_FIND);
+  made = ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)) ? __mac_path_write : __mac_path_for)(
+      path, name, flags & O_CREAT ? MAC_PATH_FILE : MAC_PATH_FIND);
   if (made < 0)
     return -1;
   if (made) {

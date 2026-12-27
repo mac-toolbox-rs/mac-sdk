@@ -51,7 +51,7 @@ static int put_away(const char *path);
 int unlink(const char *path) {
   Str255 name;
   OSErr err;
-  if (__mac_path(path, name) < 0)
+  if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
     return -1;
   err = __mac_delete(name);
 #if defined(__powerpc__)
@@ -347,7 +347,7 @@ int rename(const char *from, const char *to) {
    empty path, a volume, or a path that ends in "..". */
 static int place_of(const char *path, struct place *p) {
   unsigned i;
-  if (__mac_path_for(path, p->name, MAC_PATH_RENAME) < 0)
+  if (__mac_path_write(path, p->name, MAC_PATH_RENAME) < 0)
     return -1;
   if (p->name[0] == 0) {
     errno = ENOENT;
@@ -359,6 +359,10 @@ static int place_of(const char *path, struct place *p) {
       p->keep = i;
   if (p->keep == p->name[0]) {
     errno = EINVAL;
+    return -1;
+  }
+  if (__mac_user_is_home(p->name)) { /* "/home" is not the user's */
+    errno = EACCES;
     return -1;
   }
   __mac_cwd(&p->vref, &p->dir);
