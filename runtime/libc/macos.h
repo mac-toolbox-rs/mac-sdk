@@ -127,6 +127,7 @@ int __mac_user_limited(void);
 #define __mac_user_folder(vref, dir) 0
 #define __mac_root_tmp() ((const unsigned char *)0)
 #define __mac_user_limited() 0
+#define __mac_users_on() 0
 #endif
 
 /* The same. When the path's last part is a name of more than 31 characters

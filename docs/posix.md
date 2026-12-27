@@ -53,6 +53,9 @@ program, and nothing in others.
 
 While a **limited** user is logged in, Mac OS itself lets no program write outside that user's folders, whoever it runs for.
 
+While Multiple Users is on, the main thread makes the file calls of a preemptive `main` and of threads (`mp.c`). Mac OS 9 patches the
+File Manager then, and a call that the system makes for a task can hang the whole Mac.
+
 `tests/root.c` tests this. The code is `runtime/libc/root.c` and `users.c`, and `convert` in `path.c`.
 
 ## Functions that work
