@@ -858,7 +858,17 @@ void __mac_mp_pace_done(void) {
    So the system is done with a call once the task's next call has
    returned, and two slots a task, used in turn, are enough: the slot of a
    call is written again only after the call after it has returned. One
-   slot also passed, but there the slot is overwritten before that. */
+   slot also passed, but there the slot is overwritten before that.
+
+   Multiple Users: while a user with a limited account is logged in, Mac OS
+   9 checks every File Manager call of every program with a patch of its
+   own, which makes more calls and spins until they are done. The system makes
+   a task's call at interrupt level. When the patch then has to read the disk,
+   the disk's interrupt is held off, the read never ends and the whole Mac
+   hangs (the first git init after a login; later the catalog is in the
+   cache). So the main thread makes the tasks' calls then, as a cooperative
+   program does (__mac_user_limited, asked at each call: the user can change
+   while a program runs). MAC_FM_MAIN does it for every user. */
 static volatile uint32_t fm_ticket, fm_turn;
 static WDPBRec fm_barrier;
 
@@ -939,6 +949,18 @@ static struct fm_ring *ring_of(struct mp_thread *t) {
   return t->fm;
 }
 
+/* A task's call made by the main thread (MAC_FM_MAIN). */
+struct fm_main_call {
+  short (*fn)(void *);
+  void *pb;
+  short err;
+};
+
+static void fm_on_main(void *arg) {
+  struct fm_main_call *c = arg;
+  c->err = c->fn(c->pb);
+}
+
 short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2) {
   struct mp_thread *t;
   unsigned long fl = __mac_fm_flags;
@@ -953,6 +975,11 @@ short __mac_fm_pb(short (*fn)(void *), void *pb, unsigned long size, int name2) 
     err = fn(pb);
     __mac_mp_blue_hold(0);
     return err;
+  }
+  if ((fl & MAC_FM_MAIN) || __mac_user_limited()) {
+    struct fm_main_call c = {fn, pb, 0};
+    __mac_blue_call(fm_on_main, &c);
+    return c.err;
   }
   r = ring_of(t);
   turn = __mac_mp_pace(1);
@@ -1859,6 +1886,7 @@ void __mac_mp_init(void) {
   /* Gestalt, whose answer it keeps, gives a task a wrong one (longname.c). */
   (void)__mac_long_names();
   (void)__mac_root();           /* the Toolbox calls that find it (root.c) */
+  (void)__mac_user_limited();
   __mac_mp = 1;
   __mac_entropy_init_mp();
   io_init();

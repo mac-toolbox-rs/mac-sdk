@@ -92,18 +92,22 @@ static void unix_name(const unsigned char *name, char *out) {
 
 /* Whether the user who is logged in may write only in a few folders: an
    account with the limited Finder or with Panels. */
-static int is_limited(void) {
+int __mac_user_limited(void) {
   /* Offsets of giVersion and giUserEnvironment in MultiUserGestalt, which is
      like this from version 3 on (Mac OS 9 has 6 or 7). */
   enum { VERSION = 0, ENVIRONMENT = 208, NORMAL_FINDER = 1 };
-  long v;
-  Handle h;
+  static Handle record; /* the system's own, there from its start */
+  static int asked;
   short version, environment;
-  if (__mac_gestalt('mfdr', &v) != noErr || !v)
+  if (!asked) { /* before the first task (__mac_mp_begin): it is a Toolbox call */
+    long v;
+    record = __mac_gestalt('mfdr', &v) == noErr ? (Handle)v : NULL;
+    asked = 1;
+  }
+  if (!record || !*record)
     return 0;
-  h = (Handle)v;
-  memcpy(&version, *h + VERSION, 2);
-  memcpy(&environment, *h + ENVIRONMENT, 2);
+  memcpy(&version, *record + VERSION, 2);
+  memcpy(&environment, *record + ENVIRONMENT, 2);
   return version >= 3 && environment != NORMAL_FINDER;
 }
 
@@ -133,7 +137,7 @@ static void read_user(void *unused) {
   memcpy(root.user_path, path, path[0] + 1u);
   root.user_vref = vref;
   root.user_dir = dir;
-  if (is_limited() &&
+  if (__mac_user_limited() &&
       FindFolder(kOnSystemDisk, kTemporaryFolderType, kCreateFolder, &vref, &dir) == noErr &&
       mac_path(vref, dir, path) == 0)
     memcpy(root.tmp_path, path, path[0] + 1u);

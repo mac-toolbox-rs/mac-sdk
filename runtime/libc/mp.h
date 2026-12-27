@@ -155,6 +155,7 @@ enum {
   MAC_FM_BARE = 0x8,        /* with MAC_FM_NO_SLOTS: no barrier either (experiments only) */
   MAC_FM_POISON_NOW = 0x10, /* experiment: a bad ioNamePtr in the slot as soon as the call returns */
   MAC_FM_POISON_PREV = 0x20,/* experiment: a bad ioNamePtr in the slot of the call before, once this one returns */
+  MAC_FM_MAIN = 0x40,       /* the main thread makes the tasks' calls, as for a limited user (mp.c) */
   MAC_FM_RING_SHIFT = 8     /* bits 8-11: slots per task (1 or 2; 0 is the default, 2) */
 };
 /* The old form: FMSYNC(call) makes the call on a task with a barrier call

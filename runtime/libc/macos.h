@@ -94,12 +94,14 @@ const char *__mac_root_nth(unsigned i);
 int __mac_root_home(short vref, long parent, const unsigned char *name);
 /* The Mac path of "/tmp" when it is not the root's, or NULL. */
 const unsigned char *__mac_root_tmp(void);
+int __mac_user_limited(void);
 #else
 #define __mac_root() ((const struct __mac_root *)0)
 #define __mac_root_name(c, len, mac) ((void)(mac), 0)
 #define __mac_root_nth(i) ((const char *)0)
 #define __mac_root_home(vref, parent, name) 0
 #define __mac_root_tmp() ((const unsigned char *)0)
+#define __mac_user_limited() 0
 #endif
 
 /* The same. When the path's last part is a name of more than 31 characters
