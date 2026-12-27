@@ -4,7 +4,7 @@
  * POSIX additions (dup, fcntl, pread, pwrite, fsync, access, chmod,
  * futimens, chdir, realpath, mmap, shm_open, poll, ioctl, uname, dlopen
  * and the functions that fail), the folder descriptors (openat,
- * fdopendir, unlinkat, fchmodat) and truncate, utimes and statvfs, malloc, realloc and the aligned allocations, setjmp, qsort, strtod,
+ * fdopendir, unlinkat, fchmodat), file names in UTF-8 and MacRoman, truncate, utimes and statvfs, malloc, realloc and the aligned allocations, setjmp, qsort, strtod,
  * printf's conversions, the time zone, the fine clock (CLOCK_MONOTONIC
  * and usleep), getentropy and arc4random, static constructors and
  * atexit. It is over 32 KB of 68k code, so tools/macapp.py builds it with
@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <malloc.h>
+#include <macfile.h>
 #include <macmem.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -261,6 +262,86 @@ static void check_at(void) {
                                      stat("atdir", &st) != 0 && close(dfd) == 0);
 }
 
+/* The one item of folder dir: 1 when its name is name. */
+static int only(const char *dir, const char *name) {
+  DIR *d = opendir(dir);
+  struct dirent *e = d ? readdir(d) : NULL;
+  int ok = e && strcmp(e->d_name, name) == 0 && !readdir(d);
+  if (d)
+    closedir(d);
+  return ok;
+}
+
+static int make(const char *path) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  return fd >= 0 && close(fd) == 0;
+}
+
+/* File names are UTF-8 here and MacRoman on the disk. */
+__attribute__((noinline)) static void check_names(void) { /* main has its 32 KB of 68k code */
+#define TM "\xE2\x84\xA2"
+#define E_ACUTE "\xC3\xA9"
+  char was[1024], buf[1024], want[1100], name[32 * 2 + 3];
+  unsigned char mac[256];
+  struct stat st;
+  int i, bad = 0;
+  mkdir("n", 0755);
+  check("a name in UTF-8", make("n/QuickDraw" TM " 3D") && only("n", "QuickDraw" TM " 3D"));
+  check("the same in MacRoman", stat("n/QuickDraw\xAA 3D", &st) == 0 && S_ISREG(st.st_mode));
+  check("its Mac path", mac_pascal_path("n/QuickDraw" TM " 3D", mac) == 0 &&
+                            memcmp(mac, "\020:n:QuickDraw\xAA 3D", 17) == 0);
+  check("rename to a name in MacRoman", rename("n/QuickDraw" TM " 3D", "n/caf\x8E") == 0 &&
+                                            only("n", "caf" E_ACUTE));
+  check("a letter and an accent", access("n/cafe\xCC\x81", F_OK) == 0 && access("n/cafe", F_OK) != 0);
+  check("rename in UTF-8", rename("n/cafe\xCC\x81", "n/a:b" TM) == 0 && only("n", "a:b" TM) &&
+                               unlink("n/a:b" TM) == 0);
+  /* a character that is cut off counts as bytes of MacRoman */
+  check("half a character", make("n/x\xE2\x84") && only("n", "x\xE2\x80\x9A\xC3\x91") &&
+                                unlink("n/x\xE2\x80\x9A\xC3\x91") == 0);
+  /* 31 characters, of 62 bytes */
+  strcpy(name, "n/");
+  for (i = 0; i < 31; i++)
+    strcat(name, E_ACUTE);
+  check("31 characters", make(name) && only("n", name + 2) && unlink(name) == 0);
+  for (i = 0x80; i < 0x100; i++) {      /* every character there and back */
+    DIR *d;
+    struct dirent *e;
+    char raw[] = {'n', '/', (char)i, 0};
+    strcpy(name, "n/");
+    if (!make(raw) || !(d = opendir("n")))
+      break;
+    e = readdir(d);
+    if (e)
+      strcat(name, e->d_name);
+    closedir(d);
+    if (!e || strlen(name) < 4 || unlink(name) != 0 || access(raw, F_OK) == 0)
+      bad++;
+  }
+  check("all of MacRoman", i == 0x100 && bad == 0);
+  /* a folder, its path, and the current folder */
+  check("getcwd", getcwd(was, sizeof was) != NULL);
+  snprintf(want, sizeof want, "%s/n/" E_ACUTE "t" E_ACUTE, was);
+  check("mkdir", mkdir("n/\x8Et" E_ACUTE, 0755) == 0 && only("n", E_ACUTE "t" E_ACUTE));
+  check("realpath in UTF-8", realpath("n/\x8Et\x8E", buf) && strcmp(buf, want) == 0);
+  check("getcwd in UTF-8", chdir("n/" E_ACUTE "t" E_ACUTE) == 0 && getcwd(buf, sizeof buf) &&
+                               strcmp(buf, want) == 0 && chdir(was) == 0);
+  check("openat in it", (i = open(want, O_RDONLY)) >= 0 && mkdirat(i, "\xAA", 0755) == 0 &&
+                            only(want, TM) && unlinkat(i, TM, AT_REMOVEDIR) == 0 && close(i) == 0);
+  check("rmdir in UTF-8", rmdir("n/" E_ACUTE "t" E_ACUTE) == 0);
+  /* MacRoman has no such character, and this System no Unicode names */
+#define NIHON "\xE6\x97\xA5\xE6\x9C\xAC"
+  check("no such name", open("n/" NIHON, O_RDONLY) < 0 && errno == ENOENT &&
+                            stat(NIHON, &st) < 0 && errno == ENOENT &&
+                            open("n/" NIHON "/a", O_WRONLY | O_CREAT, 0644) < 0 && errno == ENOENT);
+  check("no such name can be made", open("n/" NIHON, O_WRONLY | O_CREAT, 0644) < 0 && errno == EILSEQ &&
+                                        open(NIHON, O_WRONLY | O_CREAT, 0644) < 0 && errno == EILSEQ &&
+                                        mkdir("n/" NIHON, 0755) < 0 && errno == EILSEQ);
+  check("nor given", make("n/a") && rename("n/a", "n/" NIHON) < 0 && errno == EILSEQ &&
+                         rename("n/" NIHON, "n/b") < 0 && errno == ENOENT && only("n", "a") &&
+                         unlink("n/a") == 0);
+  check("the end of the names", rmdir("n") == 0);
+}
+
 /* dup2 onto descriptors 0 to 2, and back to the console from a copy that
    dup made: how a program runs a function with other standard files. */
 static void check_redirect(void) {
@@ -368,7 +449,8 @@ int main(int argc, char **argv) {
   jmp_buf env;
   volatile int jumped = 0;
 
-  check("argv", argc == 1 && strncmp(argv[0], "libc", 4) == 0);   /* the name */
+  /* the name, which tests/run.sh gives a character that is not ASCII */
+  check("argv", argc == 1 && strncmp(argv[0], "libc", 4) == 0 && !strchr(argv[0], '\xAA'));
   check("constructor", constructed == 42);
 
   snprintf(buf, sizeof buf, "%d|%5.2f|%-4s|%x|%ld", -12, 3.14159, "ab", 255u,
@@ -495,6 +577,7 @@ int main(int argc, char **argv) {
     remove("dir/one.txt");
     remove("dir/two.txt");
     check("rmdir", rmdir("dir") == 0 && stat("dir", &st) != 0);
+    check_names();
     {
       char tmpl[] = "tmpXXXXXX";
       check("mkdtemp", mkdtemp(tmpl) == tmpl && strncmp(tmpl, "tmp", 3) == 0 &&

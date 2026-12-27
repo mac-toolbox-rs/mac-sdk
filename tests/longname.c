@@ -1,4 +1,5 @@
-/* Checks names of more than 31 characters in the C library
+/* Checks names of more than 31 characters, and names with characters that
+ * MacRoman lacks, in the C library
  * (runtime/libc/longname.c): open, mkdir, mkfifo, stat, the directory
  * calls, rename, realpath, unlink and rmdir. On Mac OS 9 it does so on the
  * main thread and then on three threads at once, each in a folder of its
@@ -150,6 +151,68 @@ static void *run(void *arg) {
   return NULL;
 }
 
+/* Names in UTF-8 of which MacRoman lacks a character, or of more than 31
+   characters with accents. Without the calls they cannot be made. */
+#define NIHON "\xE6\x97\xA5\xE6\x9C\xAC"
+#define E_ACUTE "\xC3\xA9"
+static int unicode(void) {
+  static const char *const names[] = {
+      NIHON ".txt", "\xF0\x9F\x98\x80", "caf" E_ACUTE " " NIHON,
+      "r" E_ACUTE "sum" E_ACUTE " with a name of more than 31 characters",
+      "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87" /* z and c with marks that MacRoman lacks */};
+  enum { NAMES = sizeof names / sizeof *names };
+  const char *who = "unicode";
+  char here[512], path[700], want[700], real[1024], many[2 + 90 * 3 + 1] = "u/";
+  struct dirent *e;
+  struct stat st;
+  DIR *d;
+  int i, all;
+  CHECK(mkdir("u", 0755) == 0);
+  if (!put("u/" NIHON, O_EXCL, "x")) {
+    CHECK(open("u/" NIHON, O_CREAT | O_RDWR, 0644) < 0 && errno == EILSEQ);
+    CHECK(open("u/" NIHON, O_RDONLY) < 0 && errno == ENOENT);
+    CHECK(rmdir("u") == 0);
+    return 0;
+  }
+  CHECK(unlink("u/" NIHON) == 0 && getcwd(here, sizeof here));
+  for (i = 0; i < NAMES; i++) {
+    const char *n = names[i];
+    snprintf(path, sizeof path, "u/%s", n);
+    CHECK(put(path, O_EXCL, "uni") && has(path, "uni"));
+    d = opendir("u"); /* the name on the disk may have its accents apart */
+    e = readdir(d);
+    snprintf(want, sizeof want, "u/%s", e ? e->d_name : "none");
+    CHECK(e && !readdir(d) && has(want, "uni"));
+    if (e && strcmp(want, path) != 0)
+      printf("%s is listed as %s\n", path, want);
+    CHECK(i == NAMES - 1 || strcmp(want, path) == 0);
+    closedir(d);
+    CHECK(rename(path, "u/short") == 0 && lists("u", "short", &all) == 1 && all == 1);
+    CHECK(rename("u/short", path) == 0 && has(want, "uni") && !has("u/short", "uni"));
+    CHECK(unlink(want) == 0 && stat(path, &st) < 0 && errno == ENOENT);
+    CHECK(mkdir(path, 0755) == 0 && chdir(path) == 0 && getcwd(real, sizeof real) != NULL);
+    snprintf(path, sizeof path, "%s/%s", here, want);
+    CHECK(strcmp(real, path) == 0 && put("in it", O_EXCL, "uni"));
+    snprintf(real, sizeof real, "%s/in it", path);
+    CHECK(has(real, "uni") && unlink("in it") == 0 && chdir(here) == 0 && rmdir(path) == 0);
+  }
+  /* an accent alone after its letter is the same name */
+  CHECK(put("u/r" E_ACUTE "sum" E_ACUTE " with a name of more than 31 characters", O_EXCL, "uni") &&
+        has("u/re\xCC\x81sum\x8E with a name of more than 31 characters", "uni") &&
+        unlink("u/r\x8Esume\xCC\x81 with a name of more than 31 characters") == 0);
+  /* more than 255 bytes: listed with the File Manager's alias */
+  for (i = 0; i < 90; i++)
+    strcat(many, "\xE6\x9C\xAC");
+  CHECK(put(many, O_EXCL, "many") && (d = opendir("u")) != NULL);
+  if (d && (e = readdir(d)) != NULL) {
+    snprintf(path, sizeof path, "u/%s", e->d_name);
+    CHECK(has(path, "many"));
+  }
+  closedir(d);
+  CHECK(unlink(many) == 0 && rmdir("u") == 0);
+  return 1;
+}
+
 /* A System without the calls: long names fail, short ones work. */
 static void old_system(void) {
   const char *who = "old";
@@ -170,7 +233,7 @@ int main(void) {
   static char *names[] = {"one", "two", "three"};
   pthread_t t[3];
   const char *who = "main";
-  int i, fd = -1;
+  int i, fd = -1, uni;
   if (pthread_create(&t[0], NULL, first, &fd) == 0)
     pthread_join(t[0], NULL);
   if (fd < 0) {
@@ -189,10 +252,11 @@ int main(void) {
     for (i = 0; i < 3; i++)
       pthread_join(t[i], NULL);
   }
+  uni = unicode();
   i = failures;
   if (i)
     printf("%d failures\n", i);
   else
-    printf("all ok, long names: %s\n", fd < 0 ? "no" : "yes");
+    printf("all ok, long names: %s, Unicode names: %s\n", fd < 0 ? "no" : "yes", uni ? "yes" : "no");
   return i != 0;
 }

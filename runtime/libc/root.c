@@ -87,11 +87,12 @@ static int user_folder(short *vref, long *dir, Str255 name) {
 /* Reads who uses the Mac now: that can change while a program runs. */
 static void read_user(void *unused) {
   Str255 name, path;
+  char user[sizeof root.user];
   short vref;
   long dir;
   (void)unused;
   root.user[0] = 0;
-  if (user_folder(&vref, &dir, name) < 0 || name[0] >= sizeof root.user ||
+  if (user_folder(&vref, &dir, name) < 0 || __mac_posix_name(name, user, sizeof user) >= sizeof user ||
       mac_path(vref, dir, path) < 0 || path[0] > 250)
     return;
   memcpy(path + path[0] + 1, "Unix:", 5);
@@ -99,8 +100,7 @@ static void read_user(void *unused) {
   memcpy(root.user_path, path, path[0] + 1u);
   root.user_vref = vref;
   root.user_dir = dir;
-  memcpy(root.user, name + 1, name[0]);
-  root.user[name[0]] = 0;
+  strcpy(root.user, user);
 }
 
 static int find(void) {
@@ -240,7 +240,7 @@ static void look_for_root(void *r) { *(const struct __mac_root **)r = __mac_root
 #endif
 
 const char *mac_unix_root(void) {
-  static char path[256];
+  static char path[255 * 3 + 1];
   const struct __mac_root *r;
 #if defined(__powerpc__)
   if (__mac_mp_on_task())
@@ -251,11 +251,14 @@ const char *mac_unix_root(void) {
   if (!r)
     return NULL;
   {
+    struct __mac_name o = {path, sizeof path, 0, 0x80};
     unsigned i;
-    path[0] = '/';
-    for (i = 1; i < r->path[0]; i++)    /* not the last ":" */
-      path[i] = r->path[i] == ':' ? '/' : r->path[i] == '/' ? ':' : (char)r->path[i];
-    path[i] = 0;                        /* i <= 255 */
+    __mac_name_add(&o, '/');
+    for (i = 1; i < r->path[0]; i++) {  /* not the last ":" */
+      unsigned char c = r->path[i];
+      __mac_name_add(&o, c == ':' ? '/' : c == '/' ? ':' : c < 0x80 ? c : __mac_roman_hi[c - 0x80]);
+    }
+    __mac_name_end(&o);
   }
   return path;
 }

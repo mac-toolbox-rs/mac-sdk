@@ -96,7 +96,7 @@ int chdir(const char *path) {
 
 /* Puts the absolute POSIX path of an item that exists in resolved (of
    PATH_MAX bytes), or in a new block from malloc when resolved is NULL.
-   The path has no "." or ".." parts. The Mac has no symbolic links, so
+   The path has no "." or ".." parts, and is in UTF-8, whatever path has. The Mac has no symbolic links, so
    nothing else changes, but with a Unix root (root.c) an item has one path:
    "/usr/bin/ls" for "/bin/ls". */
 char *realpath(const char *restrict path, char *restrict resolved) {
@@ -135,13 +135,12 @@ char *realpath(const char *restrict path, char *restrict resolved) {
                                           *last ? pb.hFileInfo.ioFlParID : pb.dirInfo.ioDrDirID, out, PATH_MAX)) {
       len = strlen(out);
       if (*last) {
-        if (len + 1 + strlen(last) >= PATH_MAX) {
+        if (len > 1 && len < PATH_MAX - 1)
+          out[len++] = '/';
+        if (__mac_utf8_name(last, strlen(last), out + len, PATH_MAX - len) >= PATH_MAX - len) {
           errno = ENAMETOOLONG;
           goto failed;
         }
-        if (len > 1)
-          out[len++] = '/';
-        strcpy(out + len, last);
       }
       return out;
     }
@@ -170,13 +169,13 @@ char *realpath(const char *restrict path, char *restrict resolved) {
       while (n > 0 && out[--n] != '/')
         ;
     } else {
-      if (n + 1 + len + 1 > PATH_MAX) {
+      size_t k = n + 1 < PATH_MAX ? __mac_utf8_name(p, len, out + n + 1, PATH_MAX - n - 1) : 0;
+      if (n + 1 + k + 1 > PATH_MAX) {
         errno = ENAMETOOLONG;
         goto failed;
       }
-      out[n++] = '/';
-      memcpy(out + n, p, len);
-      n += len;
+      out[n] = '/';
+      n += 1 + k;
     }
     p += len;
   }
