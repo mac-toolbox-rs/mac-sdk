@@ -29,12 +29,46 @@ library then puts these folders into `/`, beside the volumes:
 
 `tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
 
+## File names
+
+File names and paths are UTF-8 for the program: in every call that takes
+a path, and from `readdir`, `getcwd`, `realpath` and `argv[0]`.
+`posix_spawn` finds a program by such a path and gives the arguments on
+unchanged. The File Manager's names are MacRoman, and those of an HFS
+Plus volume Unicode; the library converts at its calls
+(`runtime/libc/roman.c`).
+
+- **MacRoman still works.** A byte that is no part of a UTF-8 character
+  counts as MacRoman, so `"QuickDraw\xAA 3D"` and `"QuickDraw™ 3D"` are
+  the same file. Two or more MacRoman characters that happen to be one
+  of UTF-8 (`√©` is the bytes of `é`) are read as UTF-8.
+- **Accents.** `é` is taken as one character or as `e` and an accent (as
+  an HFS Plus volume keeps it). It is given as one character when
+  MacRoman has it, else as it is on the disk.
+- **Length.** A name has at most 31 characters, not bytes, or 255 with
+  long names (below). A name that is more than 255 bytes in UTF-8 is
+  listed under the File Manager's alias for it, such as `name#1A2B`,
+  which also opens it.
+- **A character that MacRoman lacks** (`日本`, `ż`): with the long-name
+  calls of Mac OS 9 (PowerPC), and on a volume that keeps Unicode names
+  (HFS Plus), such a name works like any other. Programs that use only
+  the older calls see its alias. On an older System, on 68k and on other
+  volumes no item can have the name: finding one fails with `ENOENT`,
+  and making one, also with `rename`, with `EILSEQ`.
+- **Toolbox calls** take MacRoman. `mac_pascal_path` (`<macfile.h>`)
+  makes a Pascal string of a path for `FSMakeFSSpec(0, 0, ...)`.
+- A name in another script of the Mac, such as MacJapanese, is read as
+  if it were MacRoman. It is not shown well, but it opens.
+
+`tests/libc.c` and `tests/longname.c` check this.
+
 ## Functions that work
 
 | Functions | Behavior |
 | --- | --- |
 | `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
 | `open` | A file can be open for writing more than once, as on Unix (`fsRdWrShPerm`). The file of an application that runs now cannot be opened for writing (`ETXTBSY`, PowerPC): rename it first, which works. A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
+| `mac_pascal_path` | In `macfile.h`: the path for a Toolbox call. See [File names](#file-names). |
 | `mac_get_finder_info`, `mac_set_finder_info` | In `macfile.h`: the 16 bytes that the Finder keeps for a file (`FInfo`: the type, the creator, the flags). A copy of an application needs them and the resource fork. |
 | `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
@@ -368,8 +402,8 @@ program sees the full name, also from `readdir`, `getcwd` and
 - The program does not need these calls to start. They are weak imports,
   and the library asks Gestalt for them. Without them, and in 68k
   programs, a name of more than 31 characters fails as before.
-- Characters of a long name must be ASCII. If not, the call fails with
-  `ENAMETOOLONG`.
+- A name with a character that MacRoman lacks goes the same way, also a
+  short one. See [File names](#file-names).
 - The full Mac path, with the short names in it, can have 255 characters.
 - `rename` with a long name takes the steps above, but the item can have
   a free short name (`~rename00`, ...) between two steps.
