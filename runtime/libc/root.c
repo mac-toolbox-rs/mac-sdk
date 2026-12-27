@@ -2,16 +2,23 @@
  * and var are "/bin", "/etc", ... in POSIX paths, beside the volumes in "/".
  * path.c and dir.c use it. PowerPC only.
  *
- * The folder is the one that the alias "Unix Root" in the Preferences folder
- * leads to; an alias still finds a folder that was moved or renamed. The
+ * The folder is the one that the alias "Unix Root" in the system's Preferences
+ * folder leads to; an alias still finds a folder that was moved or renamed. The
  * environment variable UNIX_ROOT (the folder's POSIX path) goes before it,
  * and an empty UNIX_ROOT means that there is none. Without a root a program
  * sees the volumes alone, as before.
  *
+ * The owner of the Mac has the home "home:NAME" in the root. NAME is that of
+ * the first line of "/etc/passwd", which an installer writes, and "mac" without
+ * that file.
+ *
  * "/home/NAME" of a user of Multiple Users is the folder "Unix" in the user's
- * own folder, where a limited user may write. The owner's is "home:NAME" in
- * the root. NAME is that of the first line of "/etc/passwd", which an
- * installer writes, and "mac" without that file.
+ * Documents folder, since a limited user may write nowhere else that lasts.
+ * NAME is the user's name in small letters without spaces. For a limited user
+ * "/tmp" is the system's folder of temporary items.
+ *
+ * A program with the owner's name in LOGNAME runs for the owner, whoever sits at
+ * the Mac: a server that started before the login, and what it starts.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -27,8 +34,6 @@
 #if defined(__powerpc__)
 #include <Aliases.h>
 #include <Folders.h>
-
-#define DOCUMENTS 'docs'        /* kDocumentsFolderType */
 
 static struct __mac_root root;
 static signed char state;       /* 0: not looked for yet, -1: there is none */
@@ -58,41 +63,69 @@ static int mac_path(short vref, long dir, Str255 out) {
   return 0;
 }
 
-/* The folder that the user's Documents folder is in: "Users:NAME" for a user
-   of Multiple Users, whose name is put in name. Else, for the owner of the Mac
-   or without Multiple Users, gives -1. */
-static int user_folder(short *vref, long *dir, Str255 name) {
-  CInfoPBRec pb;
-  long parent;
-  int up;
-  if (FindFolder(kOnSystemDisk, DOCUMENTS, 0, vref, dir) != noErr)
-    return -1;
-  for (up = 0; up < 3; up++) {  /* Documents, NAME, Users */
-    Str255 n;
-    memset(&pb, 0, sizeof pb);
-    pb.dirInfo.ioNamePtr = up == 1 ? name : n;
-    pb.dirInfo.ioVRefNum = *vref;
-    pb.dirInfo.ioFDirIndex = -1;
-    pb.dirInfo.ioDrDirID = up == 0 ? *dir : parent;
-    if (FMPB(PBGetCatInfoSync, &pb) != noErr)
-      return -1;
-    if (up == 1)
-      *dir = parent;
-    parent = pb.dirInfo.ioDrParID;
-    if (up < 2 ? parent <= 2 : parent != 2 || memcmp(n, "\005Users", 6))
-      return -1;
-  }
-  return 0;
+/* The folder of a kind on the system's disk. */
+static int folder(OSType kind, short *vref, long *dir) {
+  return FindFolder(kOnSystemDisk, kind, kDontCreateFolder, vref, dir) == noErr;
 }
 
-/* Reads who uses the Mac now: that can change while a program runs. */
+/* The user's name as Unix programs expect one: small letters and digits, as
+   "boblee" for "Bob Lee". Scripts seldom allow for a space in $HOME. */
+static void unix_name(const unsigned char *name, char *out) {
+  /* What 0x80 to 0x9F are in Mac Roman, without their accents. */
+  static const char plain[] = "aacenouaaaaaaceeeeiiiinooooouuuu";
+  unsigned i, n = 0;
+  for (i = 1; i <= name[0] && n < sizeof root.user - 2; i++) {
+    unsigned char c = name[i];
+    if (c >= 'A' && c <= 'Z')
+      c += 'a' - 'A';
+    else if (c >= 0x80 && c < 0xA0)
+      c = (unsigned char)plain[c - 0x80];
+    if ((c >= 'a' && c <= 'z') || c == '_' || (n && ((c >= '0' && c <= '9') || c == '-' || c == '.')))
+      out[n++] = (char)c;
+  }
+  if (!n)
+    memcpy(out, "user", n = 4);
+  out[n] = 0;
+  if (strcmp(out, root.owner) == 0)     /* "/home/NAME" is the owner's */
+    strcpy(out + n, "2");
+}
+
+/* Whether the user who is logged in may write only in a few folders: an
+   account with the limited Finder or with Panels. */
+static int is_limited(void) {
+  /* Offsets of giVersion and giUserEnvironment in MultiUserGestalt, which is
+     like this from version 3 on (Mac OS 9 has 6 or 7). */
+  enum { VERSION = 0, ENVIRONMENT = 208, NORMAL_FINDER = 1 };
+  long v;
+  Handle h;
+  short version, environment;
+  if (__mac_gestalt('mfdr', &v) != noErr || !v)
+    return 0;
+  h = (Handle)v;
+  memcpy(&version, *h + VERSION, 2);
+  memcpy(&environment, *h + ENVIRONMENT, 2);
+  return version >= 3 && environment != NORMAL_FINDER;
+}
+
+/* Reads who uses the Mac now: that can change while a program runs. The Folder
+   Manager has a folder 'cusr' only when it is a user of Multiple Users, not
+   the owner. */
 static void read_user(void *unused) {
+  CInfoPBRec pb;
   Str255 name, path;
   short vref;
   long dir;
   (void)unused;
   root.user[0] = 0;
-  if (user_folder(&vref, &dir, name) < 0 || name[0] >= sizeof root.user ||
+  root.tmp_path[0] = 0;
+  if (!folder('cusr', &vref, &dir))
+    return;
+  memset(&pb, 0, sizeof pb);
+  pb.dirInfo.ioNamePtr = name;
+  pb.dirInfo.ioVRefNum = vref;
+  pb.dirInfo.ioFDirIndex = -1;
+  pb.dirInfo.ioDrDirID = dir;
+  if (FMPB(PBGetCatInfoSync, &pb) != noErr || !folder('docs', &vref, &dir) ||
       mac_path(vref, dir, path) < 0 || path[0] > 250)
     return;
   memcpy(path + path[0] + 1, "Unix:", 5);
@@ -100,8 +133,11 @@ static void read_user(void *unused) {
   memcpy(root.user_path, path, path[0] + 1u);
   root.user_vref = vref;
   root.user_dir = dir;
-  memcpy(root.user, name + 1, name[0]);
-  root.user[name[0]] = 0;
+  if (is_limited() &&
+      FindFolder(kOnSystemDisk, kTemporaryFolderType, kCreateFolder, &vref, &dir) == noErr &&
+      mac_path(vref, dir, path) == 0)
+    memcpy(root.tmp_path, path, path[0] + 1u);
+  unix_name(name, root.user);
 }
 
 /* The owner's name, from the first line of etc:passwd in the root. */
@@ -134,9 +170,8 @@ static void read_owner(void) {
 }
 
 static void read_names(void *unused) {
+  read_owner();
   read_user(unused);
-  if (!root.user[0])
-    read_owner();
 }
 
 static int find(void) {
@@ -148,12 +183,15 @@ static int find(void) {
       return -1;
   } else {
     FSSpec spec;
-    Boolean folder, alias;
+    Boolean is_folder, alias;
     long v;
+    /* The system's own Preferences folder: the other one is in "Users:NAME"
+       for a user of Multiple Users. */
     if (__mac_gestalt('alis', &v) != noErr || !(v & 1) ||
-        FindFolder(kOnSystemDisk, kPreferencesFolderType, 0, &spec.vRefNum, &spec.parID) != noErr ||
+        (!folder('sprf', &spec.vRefNum, &spec.parID) &&
+         !folder(kPreferencesFolderType, &spec.vRefNum, &spec.parID)) ||
         FSMakeFSSpec(spec.vRefNum, spec.parID, "\pUnix Root", &spec) != noErr ||
-        ResolveAliasFile(&spec, 1, &folder, &alias) != noErr || !folder)
+        ResolveAliasFile(&spec, 1, &is_folder, &alias) != noErr || !is_folder)
       return -1;
     memset(&pb, 0, sizeof pb);
     pb.dirInfo.ioNamePtr = spec.name;
@@ -167,7 +205,7 @@ static int find(void) {
   root.dir = pb.dirInfo.ioDrDirID;
   if (!(pb.dirInfo.ioFlAttrib & 0x10) || root.dir <= 2 || mac_path(root.vref, root.dir, root.path) < 0)
     return -1;
-  read_user(NULL);
+  read_names(NULL);
   return 1;
 }
 
@@ -216,19 +254,25 @@ int __mac_root_home(short vref, long parent, const unsigned char *name) {
   return state > 0 && root.user[0] && vref == root.user_vref && parent == root.user_dir &&
          memcmp(name, "\004Unix", 5) == 0;
 }
+
+const unsigned char *__mac_root_tmp(void) { return state > 0 && root.tmp_path[0] ? root.tmp_path : NULL; }
 #endif
 
 /* The Mac has one user at a time: the owner, or the user of Multiple Users
  * who logged in. */
 static void user_entry(struct passwd *pw, char *home, char *name) {
 #if defined(__powerpc__)
+  const char *s;
   if (__mac_root()) {
     if (__mac_mp_on_task())
       __mac_blue_call(read_names, NULL);
     else
       read_names(NULL);
-    if (root.user[0] || root.owner[0])
-      strcpy(name, root.user[0] ? root.user : root.owner);
+    s = getenv("LOGNAME");
+    if (root.owner[0] && (!root.user[0] || (s && strcmp(s, root.owner) == 0)))
+      strcpy(name, root.owner);
+    else if (root.user[0])
+      strcpy(name, root.user);
     strcat(strcpy(home, "/home/"), name);
   }
 #endif

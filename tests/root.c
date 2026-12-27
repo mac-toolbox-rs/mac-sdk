@@ -18,15 +18,19 @@ void __mac_root_again(void);
 #ifdef USER
 #include <Files.h>
 #include <Folders.h>
-/* In place of the system's: Ann, a user of Multiple Users, uses the Mac. */
+/* In place of the system's: Ann Lee, a user of Multiple Users, uses the Mac.
+   The folders are on the volume that the test starts on. */
+static short volume_number;
 pascal OSErr FindFolder(short vol, OSType kind, Boolean create, short *vref, long *dir) {
   CInfoPBRec pb;
   memset(&pb, 0, sizeof pb);
-  pb.dirInfo.ioNamePtr = (StringPtr) "\pSim:Users:Ann:Documents";
+  pb.dirInfo.ioNamePtr = (StringPtr)(kind == 'cusr' ? "\p:Users:Ann Lee" : "\p:Users:Ann Lee:Documents");
+  pb.dirInfo.ioVRefNum = volume_number;
+  pb.dirInfo.ioDrDirID = 2;
   (void)vol, (void)create;
-  if (kind != 'docs' || PBGetCatInfoSync(&pb) != noErr)
+  if ((kind != 'docs' && kind != 'cusr') || PBGetCatInfoSync(&pb) != noErr)
     return fnfErr;
-  *vref = pb.dirInfo.ioVRefNum;
+  *vref = volume_number;
   *dir = pb.dirInfo.ioDrDirID;
   return noErr;
 }
@@ -85,7 +89,7 @@ static int listed(const char *path, const char *name) {
 
 int main(void) {
   static const char *folders[] = {"R", "R/usr", "R/usr/bin", "R/etc", "R/home", "R/home/mac", "R/tmp", "R/var", "R/own"};
-  char root[1100], volume[64], text[1200];
+  char root[1100], volume[64], text[1200], users[128];
   struct passwd *pw = NULL;
   struct stat st;
   unsigned i;
@@ -96,7 +100,7 @@ int main(void) {
     mkdir(folders[i], 0777);
   snprintf(volume, sizeof volume, "%.*s", (int)strcspn(start + 1, "/") + 1, start);
   snprintf(root, sizeof root, "%s/R", start);
-  (void)pw, (void)fd, (void)text, (void)same, (void)real, (void)listed;
+  (void)pw, (void)fd, (void)text, (void)users, (void)same, (void)real, (void)listed;
 #ifdef NO_ROOT
   setenv("UNIX_ROOT", "", 1);
   check("no /usr without a root", stat("/usr", &st) < 0);
@@ -104,20 +108,48 @@ int main(void) {
   check("the long path stays", chdir("R/usr") == 0 && (snprintf(text, sizeof text, "%s/usr", root), cwd(text)));
   check("up", chdir("..") == 0 && cwd(root));
 #elif defined(USER)
-  mkdir("/Sim/Users", 0777), mkdir("/Sim/Users/Ann", 0777), mkdir("/Sim/Users/Ann/Documents", 0777);
+  {
+    WDPBRec wd;
+    memset(&wd, 0, sizeof wd);
+    PBHGetVolSync(&wd);
+    volume_number = wd.ioWDVRefNum;
+  }
+  snprintf(users, sizeof users, "%s/Users/Ann Lee/Documents", volume);
+  for (i = 0; i < 3; i++) {     /* Users, Ann Lee, Documents */
+    static const char *const part[] = {"/Users", "/Users/Ann Lee", "/Users/Ann Lee/Documents"};
+    snprintf(text, sizeof text, "%s%s", volume, part[i]);
+    mkdir(text, 0777);
+  }
   setenv("UNIX_ROOT", root, 1);
   __mac_root_again();
   pw = getpwuid(getuid());
-  check("the user", pw && is(pw->pw_dir, "/home/Ann") && is(pw->pw_name, "Ann"));
-  check("the home is made", stat("/home/Ann", &st) < 0 && mkdir("/home/Ann", 0777) == 0 &&
-                                stat("/Sim/Users/Ann/Unix", &st) == 0 && mkdir("/home/Ann/bin", 0777) == 0);
-  check("cd", chdir("/home/Ann/bin") == 0 && cwd("/home/Ann/bin") && chdir("..") == 0 && cwd("/home/Ann"));
-  check("realpath", real("bin", "/home/Ann/bin") && real("/Sim/Users/Ann/Unix/bin", "/home/Ann/bin"));
-  check("up to /home", same("/home/Ann/..", "R/home") && same("..", "R/home") && same("bin/../..", "R/home") &&
+  check("the user", pw && is(pw->pw_dir, "/home/annlee") && is(pw->pw_name, "annlee"));
+  snprintf(text, sizeof text, "%s/Unix", users);
+  check("the home is made", stat("/home/annlee", &st) < 0 && mkdir("/home/annlee", 0777) == 0 &&
+                                stat(text, &st) == 0 && mkdir("/home/annlee/bin", 0777) == 0);
+  check("cd", chdir("/home/annlee/bin") == 0 && cwd("/home/annlee/bin") && chdir("..") == 0 && cwd("/home/annlee"));
+  snprintf(text, sizeof text, "%s/Unix/bin", users);
+  check("realpath", real("bin", "/home/annlee/bin") && real(text, "/home/annlee/bin"));
+  check("up to /home", same("/home/annlee/..", "R/home") && same("..", "R/home") && same("bin/../..", "R/home") &&
                            same("../mac", "R/home/mac") && stat("../..", &st) == 0 && st.st_ino == 1);
   check("the owner's too", same("/home/mac", "R/home/mac") && chdir("..") == 0 && cwd("/home"));
-  check("ls /home", listed("/home", "Ann") == 1 && listed(".", "mac") == 1);
-  rmdir("/home/Ann/bin"), rmdir("/home/Ann");
+  check("ls /home", listed("/home", "annlee") == 1 && listed(".", "mac") == 1);
+  /* The owner, by the name in LOGNAME: a server's session. */
+  fd = open("/etc/passwd", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  check("write /etc/passwd", fd >= 0 && write(fd, "kim:*:0:0::/home/kim:\n", 22) == 22 && close(fd) == 0);
+  setenv("LOGNAME", "kim", 1);
+  pw = getpwuid(getuid());
+  check("the owner by LOGNAME", pw && is(pw->pw_dir, "/home/kim") && is(pw->pw_name, "kim"));
+  setenv("LOGNAME", "annlee", 1);
+  pw = getpwuid(getuid());
+  check("the user by LOGNAME", pw && is(pw->pw_name, "annlee"));
+  unsetenv("LOGNAME");
+  /* An owner of the same name keeps "/home/NAME". */
+  fd = open("/etc/passwd", O_WRONLY | O_TRUNC);
+  check("the same name", fd >= 0 && write(fd, "annlee:*:0:0:::\n", 16) == 16 && close(fd) == 0 &&
+                             (pw = getpwuid(getuid())) && is(pw->pw_name, "annlee2") && stat("/home/annlee2/bin", &st) == 0);
+  unlink("/etc/passwd");
+  rmdir("/home/annlee2/bin"), rmdir("/home/annlee2");
   chdir(start);
 #else
   setenv("UNIX_ROOT", root, 1);

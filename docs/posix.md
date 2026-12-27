@@ -16,7 +16,8 @@ library then puts these folders into `/`, beside the volumes:
 | `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
 | `/Volumes` | the volumes alone; a volume called `usr` is only there |
 | `/Disk/...` | a volume, as without a Unix root |
-| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The home of the owner of the Mac is a plain folder `home:NAME` |
+| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's Documents folder (`Users:NAME:Documents`), since a limited user may write nowhere else that lasts. The home of the owner of the Mac is a plain folder `home:NAME` |
+| `/tmp` | for a limited user of Multiple Users: the system's folder `Temporary Items` |
 
 - **Where it is:** the alias `Unix Root` in the Preferences folder leads to it, so that it can be moved or renamed; a program
   that runs then still has the old place. The environment variable `UNIX_ROOT` (the folder's path) goes before the alias, and an
@@ -26,6 +27,9 @@ library then puts these folders into `/`, beside the volumes:
 - `getcwd` and `realpath` give an item one path: `/usr/bin`, also for `/bin` and for `/Disk/Unix/usr/bin`.
 - `getpwuid` and `getpwnam` know the one user who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root
   the home is `/`. The owner's name is the first one in `/etc/passwd` (up to 31 characters before a `:`), and `mac` without that file.
+  Another user has the name of their account in small letters without spaces and accents (`boblee` for "Bob Lee"), with a 2 behind it
+  if that is the owner's name. In a program with the owner's name in `LOGNAME` they give the owner, whoever is logged in: a server that
+  started with the Mac sets it, for its sessions.
 
 `tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
 

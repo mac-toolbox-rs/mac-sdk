@@ -169,11 +169,16 @@ static int convert(const char *path, Str255 out, int how, int *root) {
     } else if (len && r && full && at == IS_ROOT && len == 7 && memcmp(c, "Volumes", 7) == 0) {
       at = IS_VOLUMES;
     } else if (len && r && full && at == IS_ROOT && __mac_root_name(c, len, &mac)) {
-      memcpy(out + 1, r->path + 1, n = r->path[0]);
-      if (n + strlen(mac) > 255)
-        goto toolong;
-      memcpy(out + n + 1, mac, strlen(mac));
-      n += strlen(mac);
+      const unsigned char *tmp = c[0] == 't' ? __mac_root_tmp() : NULL;
+      if (tmp) {
+        memcpy(out + 1, tmp + 1, n = tmp[0]);
+      } else {
+        memcpy(out + 1, r->path + 1, n = r->path[0]);
+        if (n + strlen(mac) > 255)
+          goto toolong;
+        memcpy(out + n + 1, mac, strlen(mac));
+        n += strlen(mac);
+      }
       home = len == 4;          /* only "home" has 4 letters */
       from = at;
       at = 0;

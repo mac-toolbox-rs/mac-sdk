@@ -73,11 +73,12 @@ struct __mac_root {
   short vref;
   long dir;
   Str255 path;                  /* its Mac path, with ":" at the end */
-  char user[32];                /* a user of Multiple Users, else "" */
+  char user[32];                /* a user of Multiple Users ("boblee"), else "" */
   char owner[32];               /* the owner's name in /etc/passwd, else "" */
   short user_vref;              /* "/home/USER" is the folder "Unix" in this one */
   long user_dir;
   Str255 user_path;             /* the Mac path of that folder "Unix" */
+  Str255 tmp_path;              /* "/tmp" of a limited user, else "" */
 };
 #if defined(__powerpc__)
 /* NULL when there is none. The first call is on the main thread. */
@@ -91,11 +92,14 @@ int __mac_root_name(const char *c, unsigned len, const char **mac);
 const char *__mac_root_nth(unsigned i);
 /* Whether the folder name in folder parent is "/home/USER". */
 int __mac_root_home(short vref, long parent, const unsigned char *name);
+/* The Mac path of "/tmp" when it is not the root's, or NULL. */
+const unsigned char *__mac_root_tmp(void);
 #else
 #define __mac_root() ((const struct __mac_root *)0)
 #define __mac_root_name(c, len, mac) ((void)(mac), 0)
 #define __mac_root_nth(i) ((const char *)0)
 #define __mac_root_home(vref, parent, name) 0
+#define __mac_root_tmp() ((const unsigned char *)0)
 #endif
 
 /* The same. When the path's last part is a name of more than 31 characters
