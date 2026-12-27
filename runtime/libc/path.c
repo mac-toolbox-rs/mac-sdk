@@ -56,7 +56,7 @@ static int cwd_level(int *user) {
       if (__mac_root_name(c, name[0], NULL))
         return level;
     }
-    if (r && __mac_root_home(vref, pb.dirInfo.ioDrParID, name)) {
+    if (r && __mac_home_name(vref, pb.dirInfo.ioDrParID, name)) {
       *user = 1;
       return level + 1;
     }
@@ -183,9 +183,9 @@ static int convert(const char *path, Str255 out, int how, int *root) {
       from = at;
       at = 0;
       level = 1;
-    } else if (home && level == 1 && len && r->user[0] && len == strlen(r->user) &&
-               memcmp(c, r->user, len) == 0) {
-      memcpy(out + 1, r->user_path + 1, n = r->user_path[0]);
+    } else if (home && level == 1 && len && (len != strlen(r->owner) || memcmp(c, r->owner, len) != 0) &&
+               __mac_home_path(c, len, out)) {
+      n = out[0];
       home = 0;
       user = 1;
       level = 2;
@@ -229,16 +229,46 @@ int __mac_path(const char *path, Str255 out) {
   return __mac_path_for(path, out, MAC_PATH_FIND);
 }
 
-int __mac_path_for(const char *path, Str255 out, int how) {
-  int root, made = convert(path, out, how, &root);
+/* Whether a program of a session (users.c) may make an item at path: 1, or 0
+   with errno set. Asked before convert, which makes one with a long name. */
+static int may_make(const char *path) {
+  char up[1024];
+  Str255 name;
+  size_t n = strlen(path);
+  int root;
+  while (n && path[n - 1] == '/')
+    n--;
+  while (n && path[n - 1] != '/')
+    n--;
+  if (n > sizeof up - 3)
+    return errno = ENAMETOOLONG, 0;
+  memcpy(up, path, n);          /* the folder's path, and a short name in it */
+  memcpy(up + n, "x", 2);
+  return convert(up, name, MAC_PATH_RENAME, &root) >= 0 && (root || __mac_user_item(name, 1) == 0);
+}
+
+static int path_for(const char *path, Str255 out, int how, int write) {
+  int root, made;
+  if (__mac_session[0] && (how == MAC_PATH_FILE || how == MAC_PATH_FOLDER) && !may_make(path)) {
+    if (write || errno != EACCES)
+      return -1;
+    how = MAC_PATH_FIND;
+  }
+  made = convert(path, out, how, &root);
   if (made < 0)
     return -1;
   if (root) {                   /* nothing can be done to it */
     errno = EBUSY;
     return -1;
   }
+  if (!made && __mac_user_item(out, write) < 0)
+    return -1;
   return made;
 }
+
+int __mac_path_for(const char *path, Str255 out, int how) { return path_for(path, out, how, 0); }
+
+int __mac_path_write(const char *path, Str255 out, int how) { return path_for(path, out, how, 1); }
 
 int __mac_is_root(const char *path) {
   Str255 name;

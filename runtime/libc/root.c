@@ -12,13 +12,14 @@
  * the first line of "/etc/passwd", which an installer writes, and "mac" without
  * that file.
  *
- * "/home/NAME" of a user of Multiple Users is the folder "Unix" in the user's
- * Documents folder, since a limited user may write nowhere else that lasts.
- * NAME is the user's name in small letters without spaces. For a limited user
- * "/tmp" is the system's folder of temporary items.
+ * "/home/NAME" of each user of Multiple Users is the folder "Unix" in the
+ * user's Documents folder (users.c), since a limited user may write nowhere else
+ * that lasts. NAME is the user's name in small letters without spaces. While a
+ * limited user is at the Mac, "/tmp" is the system's folder of temporary items.
  *
  * A program with the owner's name in LOGNAME runs for the owner, whoever sits at
- * the Mac: a server that started before the login, and what it starts.
+ * the Mac: a server that started before the login, and what it starts. One that a
+ * server started for another user (mac_spawn_user) runs for that one.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -39,7 +40,7 @@ static struct __mac_root root;
 static signed char state;       /* 0: not looked for yet, -1: there is none */
 
 /* The Mac path of folder dir of volume vref, with a ":" at its end. */
-static int mac_path(short vref, long dir, Str255 out) {
+int __mac_folder_name(short vref, long dir, Str255 out) {
   CInfoPBRec pb;
   Str255 name;
   unsigned at = 256;
@@ -70,7 +71,7 @@ static int folder(OSType kind, short *vref, long *dir) {
 
 /* The user's name as Unix programs expect one: small letters and digits, as
    "boblee" for "Bob Lee". Scripts seldom allow for a space in $HOME. */
-static void unix_name(const unsigned char *name, char *out) {
+void __mac_unix_name(const unsigned char *name, char *out) {
   /* What 0x80 to 0x9F are in Mac Roman, without their accents. */
   static const char plain[] = "aacenouaaaaaaceeeeiiiinooooouuuu";
   unsigned i, n = 0;
@@ -92,13 +93,14 @@ static void unix_name(const unsigned char *name, char *out) {
 
 /* Whether the user who is logged in may write only in a few folders: an
    account with the limited Finder or with Panels. */
-int __mac_user_limited(void) {
-  /* Offsets of giVersion and giUserEnvironment in MultiUserGestalt, which is
-     like this from version 3 on (Mac OS 9 has 6 or 7). */
-  enum { VERSION = 0, ENVIRONMENT = 208, NORMAL_FINDER = 1 };
+/* Offsets in MultiUserGestalt, which is like this from version 3 on (Mac OS 9
+   has 6 or 7): giVersion, giIsOn and giUserEnvironment. */
+enum { VERSION = 0, IS_ON = 188, ENVIRONMENT = 208, NORMAL_FINDER = 1 };
+
+static int multi_user(int what) {
   static Handle record; /* the system's own, there from its start */
   static int asked;
-  short version, environment;
+  short version, value;
   if (!asked) { /* before the first task (__mac_mp_begin): it is a Toolbox call */
     long v;
     record = __mac_gestalt('mfdr', &v) == noErr ? (Handle)v : NULL;
@@ -107,16 +109,24 @@ int __mac_user_limited(void) {
   if (!record || !*record)
     return 0;
   memcpy(&version, *record + VERSION, 2);
-  memcpy(&environment, *record + ENVIRONMENT, 2);
-  return version >= 3 && environment != NORMAL_FINDER;
+  if (version < 3)
+    return 0;
+  memcpy(&value, *record + what, 2);
+  return what == IS_ON ? value != 0 : value != NORMAL_FINDER;
 }
+
+int __mac_user_limited(void) { return multi_user(ENVIRONMENT); }
+
+/* Whether this Mac asks who logs in. */
+int __mac_users_on(void) { return multi_user(IS_ON); }
 
 /* Reads who uses the Mac now: that can change while a program runs. The Folder
    Manager has a folder 'cusr' only when it is a user of Multiple Users, not
    the owner. */
 static void read_user(void *unused) {
   CInfoPBRec pb;
-  Str255 name, path;
+  Str255 name;
+  const char *known;
   short vref;
   long dir;
   (void)unused;
@@ -129,19 +139,16 @@ static void read_user(void *unused) {
   pb.dirInfo.ioVRefNum = vref;
   pb.dirInfo.ioFDirIndex = -1;
   pb.dirInfo.ioDrDirID = dir;
-  if (FMPB(PBGetCatInfoSync, &pb) != noErr || !folder('docs', &vref, &dir) ||
-      mac_path(vref, dir, path) < 0 || path[0] > 250)
+  if (FMPB(PBGetCatInfoSync, &pb) != noErr)
     return;
-  memcpy(path + path[0] + 1, "Unix:", 5);
-  path[0] += 5;
-  memcpy(root.user_path, path, path[0] + 1u);
-  root.user_vref = vref;
-  root.user_dir = dir;
+  if ((known = __mac_home_account(pb.dirInfo.ioDrDirID)) != NULL)
+    strcpy(root.user, known);
+  else
+    __mac_unix_name(name, root.user);
   if (__mac_user_limited() &&
       FindFolder(kOnSystemDisk, kTemporaryFolderType, kCreateFolder, &vref, &dir) == noErr &&
-      mac_path(vref, dir, path) == 0)
-    memcpy(root.tmp_path, path, path[0] + 1u);
-  unix_name(name, root.user);
+      __mac_folder_name(vref, dir, name) == 0)
+    memcpy(root.tmp_path, name, name[0] + 1u);
 }
 
 /* The owner's name, from the first line of etc:passwd in the root. */
@@ -175,6 +182,7 @@ static void read_owner(void) {
 
 static void read_names(void *unused) {
   read_owner();
+  __mac_users_begin();
   read_user(unused);
 }
 
@@ -207,7 +215,7 @@ static int find(void) {
   }
   root.vref = pb.dirInfo.ioVRefNum;
   root.dir = pb.dirInfo.ioDrDirID;
-  if (!(pb.dirInfo.ioFlAttrib & 0x10) || root.dir <= 2 || mac_path(root.vref, root.dir, root.path) < 0)
+  if (!(pb.dirInfo.ioFlAttrib & 0x10) || root.dir <= 2 || __mac_folder_name(root.vref, root.dir, root.path) < 0)
     return -1;
   read_names(NULL);
   return 1;
@@ -254,16 +262,11 @@ const char *__mac_root_nth(unsigned i) {
   return i < sizeof list / sizeof *list ? list[i] : NULL;
 }
 
-int __mac_root_home(short vref, long parent, const unsigned char *name) {
-  return state > 0 && root.user[0] && vref == root.user_vref && parent == root.user_dir &&
-         memcmp(name, "\004Unix", 5) == 0;
-}
-
 const unsigned char *__mac_root_tmp(void) { return state > 0 && root.tmp_path[0] ? root.tmp_path : NULL; }
 #endif
 
-/* The Mac has one user at a time: the owner, or the user of Multiple Users
- * who logged in. */
+/* Who this program runs for: a server's session's user, or who is at the Mac,
+ * the owner or a user of Multiple Users. */
 static void user_entry(struct passwd *pw, char *home, char *name) {
 #if defined(__powerpc__)
   const char *s;
@@ -273,7 +276,9 @@ static void user_entry(struct passwd *pw, char *home, char *name) {
     else
       read_names(NULL);
     s = getenv("LOGNAME");
-    if (root.owner[0] && (!root.user[0] || (s && strcmp(s, root.owner) == 0)))
+    if (__mac_session[0])
+      strcpy(name, __mac_session);
+    else if (root.owner[0] && (!root.user[0] || (s && strcmp(s, root.owner) == 0)))
       strcpy(name, root.owner);
     else if (root.user[0])
       strcpy(name, root.user);
@@ -307,8 +312,18 @@ int getpwuid_r(uid_t uid, struct passwd *pw, char *buf, size_t size, struct pass
 
 int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, struct passwd **result) {
   int e = getpwuid_r(getuid(), pw, buf, size, result);
-  if (*result && strcmp(pw->pw_name, name) != 0)
+  if (*result && strcmp(pw->pw_name, name) != 0) {
+#if defined(__powerpc__)
+    /* the others who have a home here */
+    const struct __mac_root *r = __mac_root();
+    if (r && strlen(name) < NAME_SIZE && (strcmp(name, r->owner) == 0 || mac_user_account(name))) {
+      strcpy(pw->pw_name, name);
+      strcat(strcpy(pw->pw_dir, "/home/"), name);
+      return 0;
+    }
+#endif
     *result = NULL;
+  }
   return e;
 }
 

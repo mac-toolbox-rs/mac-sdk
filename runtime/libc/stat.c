@@ -47,7 +47,7 @@ static unsigned long date_now(void) {
 /* Gives the reference number of the volume that the full Mac path name
    starts with, or 0 when name is not a full path or the volume is not
    found. */
-static short volume_of(const Str255 name) {
+short __mac_volume_of(const Str255 name) {
   HParamBlockRec vp;
   Str255 vol;
   unsigned n = 0;
@@ -100,7 +100,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
     pb->dirInfo.ioFDirIndex = -1;
   } else {
     if (__mac_path(path, name) < 0)
-      return errno == ENOENT ? fnfErr : bdNamErr;
+      return errno == ENOENT ? fnfErr : errno == EACCES ? permErr : bdNamErr;
     pb->hFileInfo.ioNamePtr = name;
   }
   if (!__mac_has_hfs()) {
@@ -125,7 +125,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
     }
   }
   if (err == noErr) {
-    short vol = volume_of(name);
+    short vol = __mac_volume_of(name);
     if (vol)
       pb->hFileInfo.ioVRefNum = vol;
   }
@@ -292,7 +292,7 @@ int mkdir(const char *path, mode_t mode) {
     errno = EEXIST;
     return -1;
   }
-  made = __mac_path_for(path, name, MAC_PATH_FOLDER);
+  made = __mac_path_write(path, name, MAC_PATH_FOLDER);
   if (made)
     return made < 0 ? -1 : 0;
   memset(&pb, 0, sizeof pb);
@@ -319,7 +319,7 @@ int rmdir(const char *path) {
     errno = ENOTDIR;
     return -1;
   }
-  if (__mac_path(path, name) < 0)
+  if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
     return -1;
   err = __mac_delete(name);
   if (err == fBsyErr) {
@@ -344,6 +344,8 @@ int utime(const char *path, const struct utimbuf *times) {
     errno = EPERM;
     return -1;
   }
+  if (name[0] && __mac_user_item(name, 1) < 0)
+    return -1;
   if (times) {
     date = __mac_time_to_date(times->modtime);
   } else {
@@ -385,6 +387,8 @@ int access(const char *path, int mode) {
     errno = EACCES;
     return -1;
   }
+  if ((mode & W_OK) && name[0] && !__mac_is_root(path) && __mac_user_item(name, 1) < 0)
+    return -1;
   return 0;
 }
 
@@ -402,7 +406,7 @@ int chmod(const char *path, mode_t mode) {
     return 0;
   {
     HParamBlockRec hp;
-    if (__mac_path(path, name) < 0)
+    if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
       return -1;
     memset(&hp, 0, sizeof hp);
     hp.fileParam.ioNamePtr = name;

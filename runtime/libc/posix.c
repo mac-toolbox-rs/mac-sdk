@@ -83,6 +83,8 @@ int chdir(const char *path) {
     errno = ENOTDIR;
     return -1;
   }
+  if (__mac_user_folder(pb.dirInfo.ioVRefNum, pb.dirInfo.ioDrDirID) < 0)
+    return -1;
   memset(&wd, 0, sizeof wd);
   wd.ioVRefNum = pb.dirInfo.ioVRefNum;
   wd.ioWDDirID = pb.dirInfo.ioDrDirID;

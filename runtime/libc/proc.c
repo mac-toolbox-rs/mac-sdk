@@ -101,6 +101,7 @@ struct sh_table *__mac_sh_table(int make) {
   return table;
 }
 
+extern OSType _fcreator; /* fd.c */
 static struct sh_ptys *ptys;
 const struct __mac_fd_ops *__mac_pty_ops;
 void (*__mac_pty_resized)(struct sh_pty *p);
@@ -309,6 +310,10 @@ int __mac_proc_attach(int *argc, char ***argv) {
   for (i = 0; i < me->envc; i++, s += strlen(s) + 1)
     *v++ = s;
   *v = NULL;
+  /* The application that opens the text files made here (docs/posix.md), when
+     the program has not chosen one itself. */
+  if ((s = getenv("MAC_CREATOR")) != NULL && strlen(s) == 4 && _fcreator == 'ttxt')
+    memcpy(&_fcreator, s, 4);
   if (getenv("UNIX_ROOT")) {    /* it may have been looked for without that */
     __mac_root_again();
     (void)__mac_root();
@@ -317,6 +322,7 @@ int __mac_proc_attach(int *argc, char ***argv) {
     __mac_at_root = ID_ROOT(me->dir);
   else if (HSetVol(NULL, me->vref, me->dir) == noErr)
     __mac_cwd_set(me->vref, me->dir);
+  __mac_user_take((int)(me - t->procs));
   __mac_sh_ptys(0);
   for (k = 0; k < me->nobjs; k++) {
     int fds[SH_FDS], n = 0;

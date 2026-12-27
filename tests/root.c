@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <macspawn.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,11 +25,13 @@ static short volume_number;
 pascal OSErr FindFolder(short vol, OSType kind, Boolean create, short *vref, long *dir) {
   CInfoPBRec pb;
   memset(&pb, 0, sizeof pb);
-  pb.dirInfo.ioNamePtr = (StringPtr)(kind == 'cusr' ? "\p:Users:Ann Lee" : "\p:Users:Ann Lee:Documents");
+  pb.dirInfo.ioNamePtr = (StringPtr)(kind == 'cusr'   ? "\p:Users:Ann Lee"
+                                     : kind == 'usrs' ? "\p:Users"
+                                                      : "\p:Users:Ann Lee:Documents");
   pb.dirInfo.ioVRefNum = volume_number;
   pb.dirInfo.ioDrDirID = 2;
   (void)vol, (void)create;
-  if ((kind != 'docs' && kind != 'cusr') || PBGetCatInfoSync(&pb) != noErr)
+  if ((kind != 'docs' && kind != 'cusr' && kind != 'usrs') || PBGetCatInfoSync(&pb) != noErr)
     return fnfErr;
   *vref = volume_number;
   *dir = pb.dirInfo.ioDrDirID;
@@ -115,8 +118,9 @@ int main(void) {
     volume_number = wd.ioWDVRefNum;
   }
   snprintf(users, sizeof users, "%s/Users/Ann Lee/Documents", volume);
-  for (i = 0; i < 3; i++) {     /* Users, Ann Lee, Documents */
-    static const char *const part[] = {"/Users", "/Users/Ann Lee", "/Users/Ann Lee/Documents"};
+  for (i = 0; i < 6; i++) {
+    static const char *const part[] = {"/Users", "/Users/Ann Lee", "/Users/Ann Lee/Documents",
+                                       "/Users/AnnLee", "/Users/AnnLee/Documents", "/Users/New"};
     snprintf(text, sizeof text, "%s%s", volume, part[i]);
     mkdir(text, 0777);
   }
@@ -134,6 +138,14 @@ int main(void) {
                            same("../mac", "R/home/mac") && stat("../..", &st) == 0 && st.st_ino == 1);
   check("the owner's too", same("/home/mac", "R/home/mac") && chdir("..") == 0 && cwd("/home"));
   check("ls /home", listed("/home", "annlee") == 1 && listed(".", "mac") == 1);
+  /* Another user, whose name would be the same; and one who never logged in. */
+  snprintf(text, sizeof text, "%s/Users/AnnLee/Documents/Unix", volume);
+  check("another user's home", stat("/home/annlee2", &st) < 0 && mkdir("/home/annlee2", 0777) == 0 && stat(text, &st) == 0 &&
+                                   chdir("/home/annlee2") == 0 && cwd("/home/annlee2") && listed("/home", "annlee2") == 1 &&
+                                   listed("/home", "annlee") == 1 && stat("/home/new", &st) < 0 && listed("/home", "new") == 0);
+  check("getpwnam", (pw = getpwnam("annlee2")) && is(pw->pw_dir, "/home/annlee2") && is(mac_user_account("annlee2"), "AnnLee") && !getpwnam("new") &&
+                        (pw = getpwnam("annlee")) && is(pw->pw_dir, "/home/annlee"));
+  check("cd back", chdir("..") == 0 && rmdir("/home/annlee2") == 0);
   /* The owner, by the name in LOGNAME: a server's session. */
   fd = open("/etc/passwd", O_WRONLY | O_CREAT | O_TRUNC, 0666);
   check("write /etc/passwd", fd >= 0 && write(fd, "kim:*:0:0::/home/kim:\n", 22) == 22 && close(fd) == 0);

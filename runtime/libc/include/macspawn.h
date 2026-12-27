@@ -63,6 +63,24 @@ long mac_idle_ticks(void);
    NULL when there is none. Its files, unlike its folders, are not in "/". */
 const char *mac_unix_root(void);
 
+/* What this program starts from now on runs for a user of Multiple Users, by
+   the name in "/home/NAME", and not for who uses the Mac: a server's session.
+   Its getpwuid gives that user, and the library keeps it out of the files and
+   the programs of others (docs/posix.md, "Users"). NULL or the owner's name
+   ends that. -1 with ENOENT when there is no such user, and with EPERM in a
+   program that runs for one itself. */
+int mac_spawn_user(const char *name);
+
+/* The user that program pid was started for in that way, or "". */
+const char *mac_process_user(pid_t pid);
+
+/* The account of the user with the home "/home/NAME" ("Bob Lee" for boblee, in
+   the Mac's letters), or NULL when no user of Multiple Users has that name. */
+const char *mac_user_account(const char *name);
+
+/* 1 when Multiple Users is on: this Mac asks who logs in. */
+int mac_multiple_users(void);
+
 /* Looks for that folder again: an installer has made one, or the program has
    set UNIX_ROOT itself. */
 void mac_unix_root_again(void);
