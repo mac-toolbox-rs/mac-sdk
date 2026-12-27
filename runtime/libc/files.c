@@ -361,6 +361,10 @@ static int place_of(const char *path, struct place *p) {
     errno = EINVAL;
     return -1;
   }
+  if (__mac_user_is_home(p->name)) { /* "/home" is not the user's */
+    errno = EACCES;
+    return -1;
+  }
   __mac_cwd(&p->vref, &p->dir);
   return 0;
 }

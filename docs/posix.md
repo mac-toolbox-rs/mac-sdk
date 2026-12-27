@@ -48,13 +48,17 @@ the library keeps it apart:
 
 What is refused fails with `EACCES`, and signals, `mac_open` and `mac_spawn_user` with `EPERM`. Who a program runs for is in the system
 heap, not in its environment. This is a rule of the library and not of the Mac, whose memory and File Manager are open to every program:
-it stops mistakes, but not a program that calls the Toolbox itself to get around it. Each path costs one or two calls more in such a
-program, and nothing in others.
+it stops mistakes, but not a program that calls the Toolbox itself to get around it. Paths outside the user's
+own folder, `/tmp`, `/usr` and `/etc` cost one or two calls more in such a program, and nothing in others.
 
 While a **limited** user is logged in, Mac OS itself lets no program write outside that user's folders, whoever it runs for.
 
 While Multiple Users is on, the main thread makes the file calls of a preemptive `main` and of threads (`mp.c`). Mac OS 9 patches the
 File Manager then, and a call that the system makes for a task can hang the whole Mac.
+
+That patch also makes each call of the File Manager slow, for every program on the Mac: `PBGetCatInfoSync` took 0.1 ms without Multiple Users,
+0.5 to 0.9 ms with the owner at the Mac and 1.5 to 2.3 ms with a normal user there (QEMU, Mac OS 9.2.1). So `users.c` decides about most paths of a
+session without a call.
 
 `tests/root.c` tests this. The code is `runtime/libc/root.c` and `users.c`, and `convert` in `path.c`.
 

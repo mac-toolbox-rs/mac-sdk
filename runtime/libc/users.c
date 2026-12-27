@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "macos.h"
 #include "macspawn.h"
 #include "mp.h"
@@ -182,6 +183,27 @@ const char *__mac_home_name(short vref, long parent, const unsigned char *name) 
   return NULL;
 }
 
+int __mac_in_home(void) {
+  static long home;             /* the folder's ID; -1: there is none */
+  const struct __mac_root *r;
+  short vref;
+  long dir;
+  int e = errno;
+  if (!users_vref || !(r = __mac_root()))
+    return 0;
+  __mac_folder_now(&vref, &dir);
+  if (vref != r->vref)
+    return 0;
+  if (!home) {
+    CInfoPBRec pb;
+    Str255 name;
+    memcpy(name, "\004home", 5);
+    home = item(r->vref, r->dir, name, 0, &pb) == noErr ? pb.dirInfo.ioDrDirID : -1;
+    errno = e;
+  }
+  return dir == home;
+}
+
 const char *__mac_home_nth(int i) {
   const struct homes *h = accounts(i == 0);
   return h && i < h->n ? h->of[i].name : NULL;
@@ -242,6 +264,7 @@ int __mac_user_give(int i) {
 /* The folders that the check below knows. */
 static long own_dir, prefs_dir, temp_dir, home_dir, tmp_dir;
 static short prefs_vref, temp_vref;
+static Str255 own_path;                 /* the first one's Mac path, with ":" at the end */
 
 /* For the program at index i, on the main thread, when it starts. */
 void __mac_user_take(int i) {
@@ -257,6 +280,12 @@ void __mac_user_take(int i) {
   r = __mac_root();
   a = home_of(__mac_session, strlen(__mac_session), 0);
   own_dir = a ? a->dir : 0;
+  if (a && users_path[0] + a->account[0] < 255) {
+    memcpy(own_path, users_path, users_path[0] + 1u);
+    memcpy(own_path + own_path[0] + 1, a->account + 1, a->account[0]);
+    own_path[0] += a->account[0] + 1;
+    own_path[own_path[0]] = ':';
+  }
   if (!folder('sprf', &prefs_vref, &prefs_dir))
     folder(kPreferencesFolderType, &prefs_vref, &prefs_dir);
   folder(kTemporaryFolderType, &temp_vref, &temp_dir);
@@ -352,6 +381,48 @@ int __mac_user_runs(short vref, long dir) {
   return !__mac_session[0] || zone(vref, dir) >= UNIX;
 }
 
+int __mac_user_is_home(const unsigned char *path) {
+  CInfoPBRec pb;
+  Str255 name;
+  short vref, vol;
+  long dir;
+  unsigned n = path[0];
+  if (!__mac_session[0] || n < 4 || (n > 4 && path[n - 4] != ':') || strncasecmp((const char *)path + n - 3, "Unix", 4) != 0)
+    return 0;
+  __mac_folder_now(&vref, &dir);
+  memcpy(name, path, n + 1);
+  vol = __mac_volume_of(path);
+  if (item(vref, dir, name, 0, &pb) != noErr || !(pb.dirInfo.ioFlAttrib & 0x10))
+    return 0;
+  return __mac_home_name(vol ? vol : vref, pb.dirInfo.ioDrParID, (const unsigned char *)"\004Unix") != NULL;
+}
+
+/* Whether path is of an item somewhere in the folder whose path is folder and name. */
+static int is_in(const unsigned char *path, const unsigned char *folder, const char *name) {
+  unsigned n = folder[0], m = (unsigned)strlen(name);
+  return n && path[0] > n + m && path[n + m + 1] != ':' && memcmp(path + 1, folder + 1, n) == 0 && memcmp(path + 1 + n, name, m) == 0;
+}
+
+/* Whether the path alone says that the item is open to the user. Multiple Users
+   makes each call of the File Manager take one to three milliseconds, and most
+   paths are of these places. 0: it takes a look. */
+static int plainly_open(const unsigned char *path, int write, short vref, long dir) {
+  const struct __mac_root *r;
+  const unsigned char *colon = memchr(path + 1, ':', path[0]);
+  unsigned i;
+  for (i = 1; i < path[0]; i++)
+    if (path[i] == ':' && path[i + 1] == ':') /* up */
+      return 0;
+  if (!path[0] || (path[0] == 1 && colon))
+    return 0;
+  if (!colon || colon == path + 1)
+    return !ID_ROOT(dir) && zone(vref, dir) == OPEN;
+  if (is_in(path, own_path, ""))
+    return 1;
+  r = __mac_root();
+  return r && ((tmp_dir && is_in(path, r->path, "tmp:")) || (!write && (is_in(path, r->path, "usr:") || is_in(path, r->path, "etc:"))));
+}
+
 int __mac_user_item(const unsigned char *path, int write) {
   CInfoPBRec pb;
   Str255 name;
@@ -362,6 +433,8 @@ int __mac_user_item(const unsigned char *path, int write) {
   if (!__mac_session[0])
     return 0;
   __mac_folder_now(&vref, &dir);
+  if (plainly_open(path, write, vref, dir))
+    return 0;
   memcpy(name, path, path[0] + 1u);
   vol = __mac_volume_of(path);
   if (item(vref, dir, name, 0, &pb) == noErr) {

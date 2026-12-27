@@ -137,6 +137,7 @@ int main(void) {
   check("up to /home", same("/home/annlee/..", "R/home") && same("..", "R/home") && same("bin/../..", "R/home") &&
                            same("../mac", "R/home/mac") && stat("../..", &st) == 0 && st.st_ino == 1);
   check("the owner's too", same("/home/mac", "R/home/mac") && chdir("..") == 0 && cwd("/home"));
+  check("from /home", chdir("/home") == 0 && stat("annlee/bin", &st) == 0 && same("mac", "R/home/mac"));
   check("ls /home", listed("/home", "annlee") == 1 && listed(".", "mac") == 1);
   /* Another user, whose name would be the same; and one who never logged in. */
   snprintf(text, sizeof text, "%s/Users/AnnLee/Documents/Unix", volume);

@@ -85,6 +85,12 @@ static int convert(const char *path, Str255 out, int how, int *root) {
     if (*p == ':')
       colon = 1;
   }
+  if (path[0] && path[0] != '/' && !colon && !__mac_at_root && p - path < 1000 && __mac_in_home()) {
+    /* In "/home" the homes of other users are elsewhere on the disk. */
+    char whole[1024] = "/home/";
+    strcat(whole, path);
+    return convert(whole, out, how, root);
+  }
   if (path[0] == '.' && path[1] == '.' && path[2] == 0)
     slash = 1;
   /* A long name alone is not a Mac path: no Mac path has such a part. */

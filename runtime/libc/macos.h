@@ -99,6 +99,7 @@ void __mac_users_begin(void);
 int __mac_home_path(const char *name, unsigned len, Str255 out);
 /* The user whose "/home/USER" the folder name in folder parent is, or NULL. */
 const char *__mac_home_name(short vref, long parent, const unsigned char *name);
+int __mac_in_home(void);        /* is the current folder "/home", with homes that are not in it? */
 const char *__mac_home_nth(int i);      /* 0 reads the accounts again */
 const char *__mac_home_account(long dir); /* the user with that folder in "Users" */
 /* The user that this program runs for when it is not who uses the Mac: a
@@ -111,6 +112,7 @@ int __mac_user_may_signal(long pid);
    its Mac path from the current folder; the second for what is in a folder. */
 int __mac_user_item(const unsigned char *path, int write);
 int __mac_user_folder(short vref, long dir);
+int __mac_user_is_home(const unsigned char *path); /* is it a "/home/NAME" itself? 0 in other programs */
 int __mac_user_runs(short vref, long dir);      /* 1: programs in this folder */
 /* The Mac path of "/tmp" when it is not the root's, or NULL. */
 const unsigned char *__mac_root_tmp(void);
@@ -122,9 +124,11 @@ int __mac_user_limited(void);
 #define __mac_home_path(name, len, out) 0
 #define __mac_home_name(vref, parent, name) ((const char *)0)
 #define __mac_home_nth(i) ((const char *)0)
+#define __mac_in_home() 0
 #define __mac_session ""
 #define __mac_user_item(path, write) 0
 #define __mac_user_folder(vref, dir) 0
+#define __mac_user_is_home(path) 0
 #define __mac_root_tmp() ((const unsigned char *)0)
 #define __mac_user_limited() 0
 #define __mac_users_on() 0
