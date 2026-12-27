@@ -35,6 +35,9 @@ static __inline__ OSErr __mac_gestalt(OSType selector, long *response) {
    unimpErr, which the headers do not declare). */
 enum { __mac_unimpErr = -4 };
 
+/* errFSNameTooLong: ENAMETOOLONG. */
+enum { __mac_too_long_err = -1410 };
+
 /* Tells if the File Manager has the HFS calls (PBGetCatInfo, PBGetFCBInfo,
    PBDirCreate, ...), which come with the 128K ROM. The 64K ROM of the Mac
    128K and 512K has MFS only, with no folders, and a call to an HFS trap

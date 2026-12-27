@@ -162,7 +162,7 @@ static int unicode(void) {
       "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87" /* z and c with marks that MacRoman lacks */};
   enum { NAMES = sizeof names / sizeof *names };
   const char *who = "unicode";
-  char here[512], path[700], want[700], real[1024], many[2 + 90 * 3 + 1] = "u/";
+  char here[512], path[700], want[700], real[1024], many[2 + 90 * 3 + 1] = "u/", none[2 + 28 * 3 + 1] = "u/";
   struct dirent *e;
   struct stat st;
   DIR *d;
@@ -202,14 +202,27 @@ static int unicode(void) {
         unlink("u/r\x8Esume\xCC\x81 with a name of more than 31 characters") == 0);
   /* more than 255 bytes: listed with the File Manager's alias */
   for (i = 0; i < 90; i++)
-    strcat(many, "\xE6\x9C\xAC");
+    strcat(many, "\xE2\x84\xA2");
   CHECK(put(many, O_EXCL, "many") && (d = opendir("u")) != NULL);
   if (d && (e = readdir(d)) != NULL) {
     snprintf(path, sizeof path, "u/%s", e->d_name);
     CHECK(has(path, "many"));
   }
   closedir(d);
-  CHECK(unlink(many) == 0 && rmdir("u") == 0);
+  CHECK(unlink(many) == 0);
+  /* The File Manager has no alias that works for this one: it is not made,
+     and nothing stays behind. */
+  for (i = 0; i < 28; i++)
+    strcat(none, "\xE6\x9C\xAC");
+  CHECK(open(none, O_CREAT | O_RDWR, 0644) < 0 && errno == ENAMETOOLONG);
+  CHECK(mkdir(none, 0755) < 0 && errno == ENAMETOOLONG);
+  CHECK(lists("u", "none", &all) == 0 && all == 0);
+  CHECK(put("u/short", O_EXCL, "uni"));
+  CHECK(rename("u/short", none) < 0 && errno == ENAMETOOLONG && has("u/short", "uni"));
+  CHECK(lists("u", "short", &all) == 1 && all == 1 && unlink("u/short") == 0);
+  none[2 + 27 * 3] = 0;
+  CHECK(put(none, O_EXCL, "uni") && has(none, "uni") && lists("u", none + 2, &all) == 1 && unlink(none) == 0);
+  CHECK(rmdir("u") == 0);
   return 1;
 }
 

@@ -100,7 +100,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
     pb->dirInfo.ioFDirIndex = -1;
   } else {
     if (__mac_path(path, name) < 0)
-      return errno == ENOENT ? fnfErr : bdNamErr;
+      return errno == ENOENT ? fnfErr : errno == ENAMETOOLONG ? __mac_too_long_err : bdNamErr;
     pb->hFileInfo.ioNamePtr = name;
   }
   if (!__mac_has_hfs()) {

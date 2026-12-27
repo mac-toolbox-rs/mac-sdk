@@ -55,6 +55,10 @@ Plus volume Unicode; the library converts at its calls
   the older calls see its alias. On an older System, on 68k and on other
   volumes no item can have the name: finding one fails with `ENOENT`,
   and making one, also with `rename`, with `EILSEQ`.
+- **Such a character among the first 28 of a name with more than 27** (not
+  counting an extension): Mac OS 9.2 makes an alias for it that no call
+  finds. The library lists an item with such a name, but opening,
+  removing, renaming or making it fails with `ENAMETOOLONG`.
 - **Toolbox calls** take MacRoman. `mac_pascal_path` (`<macfile.h>`)
   makes a Pascal string of a path for `FSMakeFSSpec(0, 0, ...)`.
 - A name in another script of the Mac, such as MacJapanese, is read as

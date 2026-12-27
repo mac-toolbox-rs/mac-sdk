@@ -547,9 +547,18 @@ static int rename_long(struct place src, const char *from, const char *to) {
       put_at(&now, from);
   } else {
     /* The undoing in rename_places gives an item with a long name its alias
-       as its name, and after the last step the item is in the new folder. */
+       as its name, and after the last step the item is in the new folder.
+       A long name that no item has gives no place; for a short one, look. */
     e = errno;
-    if (place_of(from, &now) < 0)
+    err = noErr;
+    if (place_of(from, &now) < 0) {
+      err = fnfErr;
+    } else if (!long_leaf(from)) {
+      err = find_folder(&now);
+      if (err == noErr)
+        err = look(&now, &si);
+    }
+    if (err == fnfErr)
       put_at(&src, from);
   }
   if (there)
