@@ -74,6 +74,7 @@ struct __mac_root {
   long dir;
   Str255 path;                  /* its Mac path, with ":" at the end */
   char user[32];                /* a user of Multiple Users, else "" */
+  char owner[32];               /* the owner's name in /etc/passwd, else "" */
   short user_vref;              /* "/home/USER" is the folder "Unix" in this one */
   long user_dir;
   Str255 user_path;             /* the Mac path of that folder "Unix" */

@@ -9,8 +9,9 @@
  * sees the volumes alone, as before.
  *
  * "/home/NAME" of a user of Multiple Users is the folder "Unix" in the user's
- * own folder, where a limited user may write. The owner's is "home:mac" in
- * the root.
+ * own folder, where a limited user may write. The owner's is "home:NAME" in
+ * the root. NAME is that of the first line of "/etc/passwd", which an
+ * installer writes, and "mac" without that file.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -103,6 +104,41 @@ static void read_user(void *unused) {
   root.user[name[0]] = 0;
 }
 
+/* The owner's name, from the first line of etc:passwd in the root. */
+static void read_owner(void) {
+  HParamBlockRec pb;
+  char line[sizeof root.owner];
+  unsigned n;
+  root.owner[0] = 0;
+  memset(&pb, 0, sizeof pb);
+  pb.ioParam.ioNamePtr = (StringPtr) "\p:etc:passwd";
+  pb.ioParam.ioVRefNum = root.vref;
+  pb.ioParam.ioPermssn = fsRdPerm;
+  pb.fileParam.ioDirID = root.dir;
+  if (FMPB(PBHOpenSync, &pb) != noErr)
+    return;
+  pb.ioParam.ioBuffer = line;
+  pb.ioParam.ioReqCount = sizeof line;
+  pb.ioParam.ioPosMode = fsFromStart;
+  pb.ioParam.ioPosOffset = 0;
+  pb.ioParam.ioActCount = 0;
+  FMPB(PBReadSync, &pb);        /* eofErr for a short file */
+  for (n = 0; n < (unsigned long)pb.ioParam.ioActCount && line[n] != ':'; n++)
+    if ((unsigned char)line[n] <= ' ' || line[n] == '/')
+      break;
+  if (n && n < (unsigned long)pb.ioParam.ioActCount && line[n] == ':') {
+    memcpy(root.owner, line, n);
+    root.owner[n] = 0;
+  }
+  FMPB(PBCloseSync, &pb);
+}
+
+static void read_names(void *unused) {
+  read_user(unused);
+  if (!root.user[0])
+    read_owner();
+}
+
 static int find(void) {
   const char *s = getenv("UNIX_ROOT");
   CInfoPBRec pb;
@@ -182,17 +218,17 @@ int __mac_root_home(short vref, long parent, const unsigned char *name) {
 }
 #endif
 
-/* The Mac has one user at a time: the owner, called "mac" here, or the user
- * of Multiple Users who logged in. */
+/* The Mac has one user at a time: the owner, or the user of Multiple Users
+ * who logged in. */
 static void user_entry(struct passwd *pw, char *home, char *name) {
 #if defined(__powerpc__)
   if (__mac_root()) {
     if (__mac_mp_on_task())
-      __mac_blue_call(read_user, NULL);
+      __mac_blue_call(read_names, NULL);
     else
-      read_user(NULL);
-    if (root.user[0])
-      strcpy(name, root.user);
+      read_names(NULL);
+    if (root.user[0] || root.owner[0])
+      strcpy(name, root.user[0] ? root.user : root.owner);
     strcat(strcpy(home, "/home/"), name);
   }
 #endif

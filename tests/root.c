@@ -160,6 +160,22 @@ int main(void) {
   pw = getpwuid(getuid());
   check("the user", pw && is(pw->pw_dir, "/home/mac") && is(pw->pw_name, "mac") && getpwnam("mac") == pw &&
                         !getpwnam("other") && !getpwuid(getuid() + 1));
+  {
+    static const struct { const char *text, *name; } files[] = {
+        {"kirk:*:0:0:Kirk:/home/kirk:/usr/bin/bash\nann:*:1:1::/home/ann:\n", "kirk"}, {"a:", "a"},
+        {"a23456789012345678901234567890b:x", "a23456789012345678901234567890b"},
+        {"a23456789012345678901234567890bc:x", "mac"}, {"kirk", "mac"}, {"", "mac"}, {":x", "mac"}, {"a/b:x", "mac"}, {"a b:x", "mac"}};
+    int ok = 1;
+    for (i = 0; i < sizeof files / sizeof *files; i++) {
+      fd = open("/etc/passwd", O_CREAT | O_WRONLY | O_TRUNC, 0666);
+      ok &= fd >= 0 && write(fd, files[i].text, strlen(files[i].text)) >= 0 && close(fd) == 0;
+      pw = getpwuid(getuid());
+      snprintf(text, sizeof text, "/home/%s", files[i].name);
+      ok &= pw && is(pw->pw_name, files[i].name) && is(pw->pw_dir, text);
+    }
+    check("the owner's name in /etc/passwd", ok);
+    unlink("/etc/passwd");
+  }
   unlink("/tmp/tool2");
   chdir(start);
 #endif

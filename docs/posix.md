@@ -16,7 +16,7 @@ library then puts these folders into `/`, beside the volumes:
 | `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
 | `/Volumes` | the volumes alone; a volume called `usr` is only there |
 | `/Disk/...` | a volume, as without a Unix root |
-| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The owner of the Mac is `mac`, whose home is a plain folder `home:mac` |
+| `/home/NAME` | for a user of Multiple Users: the folder `Unix` in the user's own folder (`Users:NAME`), where a limited user may write. The home of the owner of the Mac is a plain folder `home:NAME` |
 
 - **Where it is:** the alias `Unix Root` in the Preferences folder leads to it, so that it can be moved or renamed; a program
   that runs then still has the old place. The environment variable `UNIX_ROOT` (the folder's path) goes before the alias, and an
@@ -25,7 +25,7 @@ library then puts these folders into `/`, beside the volumes:
 - **Without one** nothing changes: `/` has the volumes.
 - `getcwd` and `realpath` give an item one path: `/usr/bin`, also for `/bin` and for `/Disk/Unix/usr/bin`.
 - `getpwuid` and `getpwnam` know the one user who uses the Mac now, with the home and `/usr/bin/bash` as the shell. Without a root
-  the home is `/`.
+  the home is `/`. The owner's name is the first one in `/etc/passwd` (up to 31 characters before a `:`), and `mac` without that file.
 
 `tests/root.c` tests this. The code is `runtime/libc/root.c`, and `convert` in `path.c`.
 
