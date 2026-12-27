@@ -399,6 +399,8 @@ static int find_app(const char *path, FSSpec *spec, unsigned short *flags) {
     return __mac_errno(err);
   if (folder || info.fdType == 'fifo') /* a named pipe: who reads it waits for a writer */
     return EACCES;
+  if (!__mac_user_runs(spec->vRefNum, spec->parID))
+    return EACCES;
   if (info.fdType != 'APPL' && info.fdType != 'appe')
     return ENOEXEC;
   *flags = (unsigned short)info.fdFlags;
@@ -790,6 +792,10 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   }
   if (!(p = new_proc(t)))
     return EAGAIN;
+  if (__mac_user_give((int)(p - t->procs)) < 0) {
+    p->state = 0;
+    return ENOMEM;
+  }
   __mac_folder_now(&vref, &dir);
   at_root = __mac_at_root;
   if ((e = strings_in(p, argv, envp, path)) != 0)
@@ -1065,6 +1071,10 @@ int kill(pid_t pid, int sig) {
     errno = ESRCH;
     return -1;
   }
+  if (!__mac_user_may_signal(pid)) {
+    errno = EPERM;
+    return -1;
+  }
   if (!sig)
     return 0;
   if ((p = child(pid)) && p->state != SH_LAUNCHED) {
@@ -1206,6 +1216,8 @@ int mac_open(const char *app, char *const docs[]) {
   unsigned short flags;
   ProcessSerialNumber psn;
   int e;
+  if (__mac_session[0])
+    return EPERM;               /* they run for who is at the Mac (users.c) */
   __mac_need_quickdraw();
   if (!docs)
     docs = none;

@@ -47,6 +47,8 @@ DIR *opendir(const char *path) {
     errno = ENOTDIR;
     return NULL;
   }
+  if (__mac_user_folder(pb.dirInfo.ioVRefNum, pb.dirInfo.ioDrDirID) < 0)
+    return NULL;
   m = malloc(sizeof *m);
   if (!m) {
     errno = ENOMEM;
@@ -175,17 +177,21 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     pb.dirInfo.ioDrDirID = (long)d->count;
     err = FMPB(PBGetCatInfoSync, &pb);
     if (err == fnfErr) {
-      /* "/home" has the home of a user of Multiple Users too. */
-      char full[40] = "/home/";
-      if (more >= 0 || !r || !r->user[0] || __mac_cat_info("/home", &pb, name) != noErr ||
-          pb.dirInfo.ioVRefNum != (short)d->fd || pb.dirInfo.ioDrDirID != dir)
+      /* "/home" has the homes of the users of Multiple Users too, of those
+         who have used one. */
+      const char *user;
+      if (more < 0 && (!r || __mac_cat_info("/home", &pb, name) != noErr ||
+                       pb.dirInfo.ioVRefNum != (short)d->fd || pb.dirInfo.ioDrDirID != dir))
         break;
-      strcat(full, r->user);
-      if (__mac_cat_info(full, &pb, name) != noErr)
+      while ((user = __mac_home_nth(++more)) != NULL) {
+        char full[40] = "/home/";
+        if (__mac_cat_info(strcat(full, user), &pb, name) == noErr)
+          break;
+      }
+      if (!user)
         break;
-      name[0] = (unsigned char)strlen(r->user);
-      memcpy(name + 1, r->user, name[0]);
-      more = 0;
+      name[0] = (unsigned char)strlen(user);
+      memcpy(name + 1, user, name[0]);
       err = noErr;
     }
   read:
@@ -362,14 +368,15 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
         break;
       if ((fixed || memcmp(name, "\007Volumes", 8) == 0) && pb.dirInfo.ioDrDirID == 2 && at >= 8)
         memcpy(path + (at -= 8), "/Volumes", 8);
-      if (__mac_root_home(vol, pb.dirInfo.ioDrParID, name)) {
-        size_t n = strlen(r->user);
+      const char *user = __mac_home_name(vol, pb.dirInfo.ioDrParID, name);
+      if (user) {
+        size_t n = strlen(user);
         at += 5;                /* "/Unix" */
         if (at < n + 6) {
           errno = ERANGE;
           return NULL;
         }
-        memcpy(path + (at -= n), r->user, n);
+        memcpy(path + (at -= n), user, n);
         memcpy(path + (at -= 6), "/home/", 6);
         break;
       }

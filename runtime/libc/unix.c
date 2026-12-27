@@ -601,7 +601,7 @@ int mkfifo(const char *path, mode_t mode) {
   OSErr err;
   int made;
   (void)mode;
-  made = __mac_path_for(path, name, MAC_PATH_FILE);
+  made = __mac_path_write(path, name, MAC_PATH_FILE);
   if (made < 0)
     return -1;
   if (made) {
