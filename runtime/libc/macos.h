@@ -35,6 +35,9 @@ static __inline__ OSErr __mac_gestalt(OSType selector, long *response) {
    unimpErr, which the headers do not declare). */
 enum { __mac_unimpErr = -4 };
 
+/* errFSNameTooLong: ENAMETOOLONG. */
+enum { __mac_too_long_err = -1410 };
+
 /* Tells if the File Manager has the HFS calls (PBGetCatInfo, PBGetFCBInfo,
    PBDirCreate, ...), which come with the 128K ROM. The 64K ROM of the Mac
    128K and 512K has MFS only, with no folders, and a call to an HFS trap
@@ -49,6 +52,46 @@ static __inline__ int __mac_has_hfs(void) {
 
 /* errno for a File Manager or Memory Manager result. */
 int __mac_errno(OSErr err);
+
+/* File names are UTF-8 on the program's side (roman.c). The Unicode
+ * characters of MacRoman's 0x80 to 0xFF: */
+extern const unsigned short __mac_roman_hi[128];
+/* The MacRoman character for a Unicode one, or -1. */
+int __mac_roman_char(unsigned long c);
+/* Makes *c, a character of MacRoman with an accent, the letter alone and
+ * gives the accent (a combining character), or 0. */
+unsigned __mac_split_mark(unsigned long *c);
+/* The character at s, of n > 0 bytes, and its length in bytes. A byte that
+ * is no part of a UTF-8 character is one of MacRoman. */
+unsigned __mac_utf8_get(const char *s, size_t n, unsigned long *c);
+/* Puts c in out as 1 to 4 bytes of UTF-8, and gives how many. */
+unsigned __mac_utf8_put(unsigned long c, char *out);
+/* A UTF-8 name in MacRoman: gives its length, of which at most size
+ * characters are in out, or -1 when MacRoman lacks a character of it. */
+int __mac_to_roman(const char *s, size_t len, unsigned char *out, unsigned size);
+/* Whether a name needs the File Manager's calls for long names (longname.c):
+ * MacRoman lacks a character of it, or it has more than 31. */
+static __inline__ int __mac_is_long(const char *s, size_t len) {
+  int n = __mac_to_roman(s, len, NULL, 0);
+  return n < 0 || n > 31;
+}
+/* A name in UTF-8 that grows by one character at a time. {out, size, 0, 0x80}
+ * is an empty one; n is its length, also when that is not below size, and out
+ * is then not to be used. */
+struct __mac_name {
+  char *out;
+  size_t size, n;
+  unsigned long last;
+};
+void __mac_name_add(struct __mac_name *o, unsigned long c);
+/* Ends the name with a 0 and gives n. */
+size_t __mac_name_end(struct __mac_name *o);
+/* A Mac name as a POSIX name, in UTF-8 and with ":" for "/". Gives its
+ * length: below size, or out is not to be used. */
+size_t __mac_posix_name(const unsigned char *name, char *out, size_t size);
+/* The same of a name or path from the program, where some of it may be
+ * MacRoman. */
+size_t __mac_utf8_name(const char *s, size_t len, char *out, size_t size);
 
 /* A POSIX or Mac path as a Pascal string: "a/b" is ":a:b", "/Disk/a" is
  * "Disk:a", and a name without "/" is used as it is (a Mac path). Returns
@@ -145,24 +188,25 @@ int __mac_path_write(const char *path, Str255 out, int how);
 /* The volume that a full Mac path begins with, or 0. */
 short __mac_volume_of(const Str255 name);
 
-/* Names of more than 31 characters (longname.c; Mac OS 9). */
+/* Names of more than 31 characters, or with characters that MacRoman lacks
+ * (longname.c; Mac OS 9). */
 #if defined(__powerpc__)
 /* 1 when the File Manager has the calls for them. */
 int __mac_long_names(void);
-/* The alias of the item with the long name c (len characters) in the folder
+/* The alias of the item with the long name c (len bytes) in the folder
  * of a Mac path; how is as for __mac_path_for, and *made is 1 when it made
  * the item. */
 OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, int *made,
                        Str255 alias);
-/* Puts the whole name in name, when it is the alias of an item in folder
- * dir of volume vref. */
-void __mac_long_name(short vref, long dir, Str255 name);
+/* When name is the alias of an item in folder dir of volume vref, puts the
+ * item's long name, a POSIX name, in out and gives its length; else 0. */
+unsigned __mac_long_name(short vref, long dir, Str255 name, char out[256]);
 /* Gives the item of a Mac path the long name c. */
 OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len);
 #else
 #define __mac_long_names() 0
 #define __mac_long_alias(folder, c, len, how, made, alias) ((void)(how), bdNamErr)
-#define __mac_long_name(vref, dir, name) ((void)0)
+#define __mac_long_name(vref, dir, name, out) ((void)(vref), (void)(dir), 0u)
 #define __mac_long_rename(name, c, len) ((void)(len), bdNamErr)
 #endif
 

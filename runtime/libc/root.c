@@ -339,7 +339,7 @@ static void look_for_root(void *r) { *(const struct __mac_root **)r = __mac_root
 #endif
 
 const char *mac_unix_root(void) {
-  static char path[256];
+  static char path[255 * 3 + 1];
   const struct __mac_root *r;
 #if defined(__powerpc__)
   if (__mac_mp_on_task())
@@ -350,11 +350,14 @@ const char *mac_unix_root(void) {
   if (!r)
     return NULL;
   {
+    struct __mac_name o = {path, sizeof path, 0, 0x80};
     unsigned i;
-    path[0] = '/';
-    for (i = 1; i < r->path[0]; i++)    /* not the last ":" */
-      path[i] = r->path[i] == ':' ? '/' : r->path[i] == '/' ? ':' : (char)r->path[i];
-    path[i] = 0;                        /* i <= 255 */
+    __mac_name_add(&o, '/');
+    for (i = 1; i < r->path[0]; i++) {  /* not the last ":" */
+      unsigned char c = r->path[i];
+      __mac_name_add(&o, c == ':' ? '/' : c == '/' ? ':' : c < 0x80 ? c : __mac_roman_hi[c - 0x80]);
+    }
+    __mac_name_end(&o);
   }
   return path;
 }

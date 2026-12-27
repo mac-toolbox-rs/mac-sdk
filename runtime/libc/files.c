@@ -414,13 +414,17 @@ static unsigned leaf_of(const char *path, const char **leaf) {
 /* Tells if a path's last part is a name for longname.c. */
 static int long_leaf(const char *path) {
   const char *leaf;
-  return leaf_of(path, &leaf) > 31 && (strchr(path, '/') || !strchr(path, ':')) && __mac_long_names();
+  unsigned len = leaf_of(path, &leaf);
+  return __mac_is_long(leaf, len) && (strchr(path, '/') || !strchr(path, ':')) && __mac_long_names();
 }
 
 static int rename_locked(const char *from, const char *to) {
   struct place src, dst;
-  if (place_of(from, &src) < 0)
+  if (place_of(from, &src) < 0) {
+    if (errno == EILSEQ)        /* a name that no item can have */
+      errno = ENOENT;
     return -1;
+  }
   if (long_leaf(from) || long_leaf(to))
     return rename_long(src, from, to);
   return place_of(to, &dst) < 0 ? -1 : rename_places(src, dst);
@@ -547,9 +551,18 @@ static int rename_long(struct place src, const char *from, const char *to) {
       put_at(&now, from);
   } else {
     /* The undoing in rename_places gives an item with a long name its alias
-       as its name, and after the last step the item is in the new folder. */
+       as its name, and after the last step the item is in the new folder.
+       A long name that no item has gives no place; for a short one, look. */
     e = errno;
-    if (place_of(from, &now) < 0)
+    err = noErr;
+    if (place_of(from, &now) < 0) {
+      err = fnfErr;
+    } else if (!long_leaf(from)) {
+      err = find_folder(&now);
+      if (err == noErr)
+        err = look(&now, &si);
+    }
+    if (err == fnfErr)
       put_at(&src, from);
   }
   if (there)

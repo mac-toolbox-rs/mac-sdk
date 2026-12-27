@@ -3,6 +3,7 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <macfile.h>
 #include <stdint.h>
 #include <string.h>
 #include "macos.h"
@@ -77,6 +78,7 @@ static int convert(const char *path, Str255 out, int how, int *root) {
   int at = path[0] == '/' || !__mac_at_root ? IS_ROOT : __mac_at_root, from = at;
   int home = 0, user = 0;       /* out is "/home"; out is "/home/USER" */
   const struct __mac_root *r;
+  int m;                        /* the characters of a name in MacRoman */
 
   *root = 0;
   for (; *p; p++) {
@@ -93,17 +95,20 @@ static int convert(const char *path, Str255 out, int how, int *root) {
   }
   if (path[0] == '.' && path[1] == '.' && path[2] == 0)
     slash = 1;
-  /* A long name alone is not a Mac path: no Mac path has such a part. */
-  if (!slash && (!__mac_at_root || colon) &&
-      !(p - path > 31 && !colon && how >= 0 && __mac_long_names())) {
-    /* A Mac path (or a plain name in the current folder). */
-    for (p = path; *p; p++) {
-      if (n == 255)
+  if (!slash && (!__mac_at_root || colon)) {
+    /* A Mac path (or a plain name in the current folder). A long name alone is
+       not one: no Mac path has such a part. */
+    m = __mac_to_roman(path, (size_t)(p - path), out + 1, 255);
+    if (colon || how < 0 || (m >= 0 && m <= 31) || !__mac_long_names()) {
+      if (m > 255)
         goto toolong;
-      out[++n] = (unsigned char)*p;
+      if (m < 0 && how >= 0) {
+        p = "";
+        goto noname;
+      }
+      out[0] = (unsigned char)(m < 0 ? 0 : m);
+      return 0;
     }
-    out[0] = (unsigned char)n;
-    return 0;
   }
   p = path;
   while (*p == '/')
@@ -116,6 +121,9 @@ static int convert(const char *path, Str255 out, int how, int *root) {
     unsigned len = 0;
     while (c[len] && c[len] != '/')
       len++;
+    m = __mac_to_roman(c, len, out + n + 1, 255 - n); /* used below, or written over */
+    if (m < 0 && how < 0)
+      m = 0;                    /* the name does not matter then */
     if (len == 1 && c[0] == '.') {
       /* "." adds nothing */
     } else if (len == 2 && c[0] == '.' && c[1] == '.') {
@@ -149,7 +157,7 @@ static int convert(const char *path, Str255 out, int how, int *root) {
           base--;
         home = 0;
       }
-    } else if (len > 31 && n && how >= 0 && __mac_long_names()) {
+    } else if ((m < 0 || m > 31) && n && how >= 0 && __mac_long_names()) {
       /* The File Manager's alias for a long name (longname.c). */
       Str255 alias;
       const char *e = c + len;
@@ -159,6 +167,10 @@ static int convert(const char *path, Str255 out, int how, int *root) {
       out[0] = (unsigned char)n;
       err = __mac_long_alias(out, c, len, *e && how != MAC_PATH_RENAME ? MAC_PATH_FIND : how, &made,
                              alias);
+      if (err == bdNamErr && m < 0) { /* on a volume that has no Unicode names */
+        p = e;
+        goto noname;
+      }
       if (err == bdNamErr)
         goto toolong;
       if (err != noErr) {
@@ -196,11 +208,16 @@ static int convert(const char *path, Str255 out, int how, int *root) {
       user = 1;
       level = 2;
     } else if (len) {
-      unsigned i;
-      if (n + len + 1 > 255)
+      if (m < 0) {
+        for (p = c + len; *p == '/'; p++)
+          ;
+        goto noname;
+      }
+      if (n + (unsigned)m + 1 > 255)
         goto toolong;
-      for (i = 0; i < len; i++)
-        out[++n] = (unsigned char)(c[i] == ':' ? '/' : c[i]);
+      for (; m; m--)
+        if (out[++n] == ':')
+          out[n] = '/';
       out[++n] = ':';
       if (full && at) {
         from = at;
@@ -228,6 +245,10 @@ static int convert(const char *path, Str255 out, int how, int *root) {
   return made;
 toolong:
   errno = ENAMETOOLONG;
+  return -1;
+noname:
+  /* No item here can have a name with such a character. p is what follows it. */
+  errno = *p || how == MAC_PATH_FIND ? ENOENT : EILSEQ;
   return -1;
 }
 
@@ -275,6 +296,9 @@ static int path_for(const char *path, Str255 out, int how, int write) {
 int __mac_path_for(const char *path, Str255 out, int how) { return path_for(path, out, how, 0); }
 
 int __mac_path_write(const char *path, Str255 out, int how) { return path_for(path, out, how, 1); }
+
+/* macfile.h */
+int mac_pascal_path(const char *path, unsigned char name[256]) { return __mac_path(path, name); }
 
 int __mac_is_root(const char *path) {
   Str255 name;

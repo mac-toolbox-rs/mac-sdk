@@ -1,5 +1,5 @@
-/* What a Mac file has beside its data: the Finder's information. The
- * resource fork of a file is the path "file/..namedfork/rsrc" (open).
+/* What a Mac file has beside its data: the Finder's information, and its name
+ * for the Toolbox. The resource fork of a file is the path "file/..namedfork/rsrc" (open).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -14,6 +14,12 @@ extern "C" {
    -1 with errno set. */
 int mac_get_finder_info(const char *path, void *info /* 16 bytes */);
 int mac_set_finder_info(const char *path, const void *info /* 16 bytes */);
+
+/* The Mac path of a POSIX path as a Pascal string in MacRoman, for a Toolbox
+   call: FSMakeFSSpec(0, 0, name, &spec) finds the item. The paths of the C
+   library are UTF-8, which the Toolbox does not know. Gives 0, or -1 with
+   errno set. */
+int mac_pascal_path(const char *path, unsigned char name[256] /* a Str255 */);
 
 #ifdef __cplusplus
 }

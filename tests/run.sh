@@ -155,7 +155,7 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
   CLANG="$CLANG" PICOLIBC_SRC="$PICOLIBC_SRC" runtime/build-libc.sh "$APPS/lib"
   for cpu in 68k ppc; do
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
-      -o "$APPS/libc-$cpu.bin" -- -Wall -Werror tests/libc.c >/dev/null
+      --name "libc-$cpu™" -o "$APPS/libc-$cpu.bin" -- -Wall -Werror tests/libc.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
@@ -212,7 +212,7 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     -o "$APPS/gl-ppc.bin" -- -Wall -Werror tests/gl.c >/dev/null
   if python3 -c "import unicorn" 2>/dev/null; then
     for c in 68000 68020; do
-      python3 tools/sim68k.py --cpu $c --os --files --exit-anywhere --input "typed\nline\n" \
+      python3 tools/sim68k.py --cpu $c --os --files --exit-anywhere --steps 20000000 --input "typed\nline\n" \
         "$APPS/libc-68k.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
       if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
         echo "libc on a $c:"; cat "$APPS/sim.txt"; exit 1

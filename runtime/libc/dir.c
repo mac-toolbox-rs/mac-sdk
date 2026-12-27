@@ -1,6 +1,6 @@
 /* opendir, readdir, rewinddir and closedir over the File Manager's
- * indexed GetCatInfo, and getcwd. A "/" in a Mac name is ":" in the POSIX
- * name, as runtime/libc/path.c reads it back.
+ * indexed GetCatInfo, and getcwd. The names are in UTF-8 (roman.c). A "/" in
+ * a Mac name is ":" in the POSIX name, as runtime/libc/path.c reads it back.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -68,7 +68,7 @@ DIR *opendir(const char *path) {
    readdir went item by item would shift the others and one could be skipped
    or given twice, which other threads (MP tasks) do while a thread lists. A
    snapshot is used once two readings in a row agree. Records: name length, type,
-   4 bytes of ID, the name. */
+   4 bytes of ID, the POSIX name. */
 struct snap {
   size_t used, size, at;
   unsigned char data[1];
@@ -81,7 +81,20 @@ struct cat_call {
     HParamBlockRec vol;
   };
   Str255 name;
+  char posix[256];
 };
+
+/* The POSIX name of the item with this name in folder dir of volume vref:
+   gives its length. */
+static unsigned posix_name(short vref, long dir, Str255 name, char out[256]) {
+  unsigned n = __mac_long_name(vref, dir, name, out);
+  if (!n) {
+    n = (unsigned)__mac_posix_name(name, out, 256);
+    if (n > 255)                /* no such name on a Mac's own disks */
+      n = 255;
+  }
+  return n;
+}
 
 static struct snap *read_folder_with(DIR *d, struct cat_call *c);
 
@@ -114,6 +127,7 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     unsigned char *name = c->name;
     OSErr err;
     unsigned long id;
+    unsigned len;
 #define pb (*pbp)
     if (r && dir == ALL_VOLUMES && extra >= 0) {
       /* "/" has "Volumes" and the folders of the Unix root. */
@@ -186,8 +200,8 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
       errno = __mac_errno(err);
       return NULL;
     }
-    __mac_long_name((short)d->fd, (long)d->count, name);
-    if (sn->used + 6 + name[0] > sn->size) {
+    len = posix_name((short)d->fd, (long)d->count, name, c->posix);
+    if (sn->used + 6 + len > sn->size) {
       struct snap *bigger = realloc(sn, sizeof *sn + sn->size * 2);
       if (!bigger) {
         free(sn);
@@ -199,11 +213,11 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     }
     id = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? (unsigned long)pb.dirInfo.ioDrDirID
                                             : (unsigned long)pb.hFileInfo.ioDirID;
-    sn->data[sn->used] = name[0];
+    sn->data[sn->used] = (unsigned char)len;
     sn->data[sn->used + 1] = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? DT_DIR : DT_REG;
     memcpy(&sn->data[sn->used + 2], &id, 4);
-    memcpy(&sn->data[sn->used + 6], name + 1, name[0]);
-    sn->used += 6 + name[0];
+    memcpy(&sn->data[sn->used + 6], c->posix, len);
+    sn->used += 6 + len;
 #undef pb
   }
   return sn;
@@ -256,7 +270,7 @@ static struct snap *take_snap_locked(DIR *d) {
 /* Gives the next item of a folder, or NULL at the end. */
 struct dirent *readdir(DIR *d) {
   struct snap *sn = (struct snap *)d->base;
-  unsigned i, len;
+  unsigned len;
   unsigned long id;
   if (!sn) {
     sn = take_snap(d);
@@ -267,10 +281,7 @@ struct dirent *readdir(DIR *d) {
   if (sn->at >= sn->used)
     return NULL;                /* the end: errno is not changed */
   len = sn->data[sn->at];
-  for (i = 0; i < len; i++) {
-    char c = (char)sn->data[sn->at + 6 + i];
-    d->dirent.d_name[i] = c == '/' ? ':' : c;
-  }
+  memcpy(d->dirent.d_name, &sn->data[sn->at + 6], len);
   d->dirent.d_name[len] = 0;
   d->dirent.d_type = sn->data[sn->at + 1];
   memcpy(&id, &sn->data[sn->at + 2], 4);
@@ -305,12 +316,11 @@ int closedir(DIR *d) {
    from malloc when buf is NULL. vol 0 and dir 0 are the current folder.
    Gives buf, or NULL with errno set. */
 char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
-  char path[1024];
+  char path[1024], posix[256];
   size_t len = 0, at = sizeof path;
   CInfoPBRec pb;
   Str255 name;
   OSErr err;
-  unsigned i;
   const struct __mac_root *r = __mac_root();
   if (!__mac_has_hfs()) {       /* the 64K ROM has no folders to name */
     errno = __mac_errno(__mac_unimpErr);
@@ -341,18 +351,19 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
       return NULL;
     }
     if (pb.dirInfo.ioDrDirID != 2)
-      __mac_long_name(pb.dirInfo.ioVRefNum, pb.dirInfo.ioDrParID, name);
-    if (at < (size_t)name[0] + 1) {
+      len = posix_name(pb.dirInfo.ioVRefNum, pb.dirInfo.ioDrParID, name, posix);
+    else                        /* a volume */
+      len = __mac_posix_name(name, posix, sizeof posix);
+    if (at < len + 1) {
       errno = ERANGE;
       return NULL;
     }
-    for (i = name[0]; i > 0; i--)
-      path[--at] = name[i] == '/' ? ':' : (char)name[i];
+    memcpy(path + (at -= len), posix, len);
     path[--at] = '/';
     vol = pb.dirInfo.ioVRefNum;
     if (r) {
       /* The short names of the Unix root's folders, and "/home/USER". */
-      int fixed = __mac_root_name(path + at + 1, name[0], NULL);
+      int fixed = __mac_root_name(path + at + 1, (unsigned)len, NULL);
       if (fixed && vol == r->vref && pb.dirInfo.ioDrParID == r->dir)
         break;
       if ((fixed || memcmp(name, "\007Volumes", 8) == 0) && pb.dirInfo.ioDrDirID == 2 && at >= 8)

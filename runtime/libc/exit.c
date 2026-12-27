@@ -39,12 +39,10 @@ unsigned long __mac_pool_flags(void);
 extern int __mac_pool_failed;
 
 void __crt_main(void) {
-  static char name[32];
+  static char name[31 * 3 + 1]; /* in UTF-8 (roman.c) */
   static char *own_argv[2] = { name, NULL };
   char **argv = own_argv;
   int argc = 1;
-  const unsigned char *app;
-  unsigned i, n;
   __mac_stack_init();           /* stack size, heap, master pointers (stack.c) */
   __mac_host_attach();          /* the host agent, when there is one (hostcon.c) */
   __mac_mem_plan();             /* the pool's size, or the alert (pool.c) */
@@ -53,11 +51,7 @@ void __crt_main(void) {
   __mac_mp_init();              /* the thread mode, before the first malloc (mp.c) */
 #endif
   __mac_workers_init();         /* the plan's threads, above the pool (thread.c, mp.c) */
-  app = LMGetCurApName();
-  n = app[0] > 31 ? 31 : app[0];
-  for (i = 0; i < n; i++)
-    name[i] = (char)app[1 + i];
-  name[n] = 0;
+  __mac_posix_name(LMGetCurApName(), name, sizeof name); /* a Str31 */
 #if defined(__powerpc__)
   __mac_proc_attach(&argc, &argv); /* the arguments and descriptors of a parent (proc.c) */
 #endif
