@@ -12,8 +12,8 @@
  *
  * These calls run on the main thread, or in a proxy when an MP task makes
  * them (routes.txt). A start that has to copy the program first takes many
- * turns of the main thread: it gives SPAWN_MORE until then, and route.c asks
- * again.
+ * turns of the main thread: it gives SPAWN_MORE until then, and route.c (on
+ * 68k posix_spawn below) asks again.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -1041,12 +1041,22 @@ out:
   return e;
 }
 
+/* Asks again as long as the program is being copied. On PowerPC route.c does
+   that, which knows the tasks; on 68k there is no route.c. */
+#if defined(__m68k__)
+#define UNTIL_COPIED(e, call)                                                  \
+  while (((e) = (call)) == SPAWN_MORE)                                         \
+  __mac_wait()
+#else
+#define UNTIL_COPIED(e, call) (e) = (call)
+#endif
+
 int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *a,
                 const posix_spawnattr_t *restrict attr, char *const argv[restrict],
                 char *const envp[restrict]) {
   int was = errno, e;
   (void)attr;
-  e = spawn(pid, path, a ? *a : NULL, argv, envp, 0);
+  UNTIL_COPIED(e, spawn(pid, path, a ? *a : NULL, argv, envp, 0));
   errno = was;
   return e;
 }
@@ -1086,7 +1096,7 @@ int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spa
                  char *const envp[restrict]) {
   int was = errno, e;
   (void)attr;
-  e = spawn_in_path(pid, file, a ? *a : NULL, argv, envp, 0);
+  UNTIL_COPIED(e, spawn_in_path(pid, file, a ? *a : NULL, argv, envp, 0));
   errno = was;
   return e;
 }
