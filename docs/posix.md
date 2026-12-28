@@ -60,6 +60,9 @@ That patch also makes each call of the File Manager slow, for every program on t
 0.5 to 0.9 ms with the owner at the Mac and 1.5 to 2.3 ms with a normal user there (QEMU, Mac OS 9.2.1). So `users.c` decides about most paths of a
 session without a call.
 
+The same is done while **virtual memory** is on. A call that the system makes for a task of a big program can hang the
+whole Mac then as well: `cargo` did it at its first `open` after the Mac started (Mac OS 9.2.1 in QEMU). `mp.c` has the details.
+
 `tests/root.c` tests this. The code is `runtime/libc/root.c` and `users.c`, and `convert` in `path.c`.
 
 ## File names
