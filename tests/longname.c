@@ -160,9 +160,9 @@ static int unicode(void) {
       NIHON ".txt", "\xF0\x9F\x98\x80", "caf" E_ACUTE " " NIHON,
       "r" E_ACUTE "sum" E_ACUTE " with a name of more than 31 characters",
       "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87" /* z and c with marks that MacRoman lacks */};
-  enum { NAMES = sizeof names / sizeof *names };
+  enum { NAMES = sizeof names / sizeof *names, KINDS = 7 };
   const char *who = "unicode";
-  char here[512], path[700], want[700], real[1024], many[2 + 90 * 3 + 1] = "u/", none[2 + 28 * 3 + 1] = "u/";
+  char here[512], path[700], want[700], real[1024], many[2 + 90 * 3 + 1] = "u/";
   struct dirent *e;
   struct stat st;
   DIR *d;
@@ -210,18 +210,56 @@ static int unicode(void) {
   }
   closedir(d);
   CHECK(unlink(many) == 0);
-  /* The File Manager has no alias that works for this one: it is not made,
-     and nothing stays behind. */
-  for (i = 0; i < 28; i++)
-    strcat(none, "\xE6\x9C\xAC");
-  CHECK(open(none, O_CREAT | O_RDWR, 0644) < 0 && errno == ENAMETOOLONG);
-  CHECK(mkdir(none, 0755) < 0 && errno == ENAMETOOLONG);
-  CHECK(lists("u", "none", &all) == 0 && all == 0);
-  CHECK(put("u/short", O_EXCL, "uni"));
-  CHECK(rename("u/short", none) < 0 && errno == ENAMETOOLONG && has("u/short", "uni"));
-  CHECK(lists("u", "short", &all) == 1 && all == 1 && unlink("u/short") == 0);
-  none[2 + 27 * 3] = 0;
-  CHECK(put(none, O_EXCL, "uni") && has(none, "uni") && lists("u", none + 2, &all) == 1 && unlink(none) == 0);
+  /* The File Manager has no alias that works for some of these, which depends
+     on the number that the item gets: a name works in all ways, or it is not
+     made and nothing stays behind. */
+  for (i = 0; i < KINDS; i++) {
+    static const struct {
+      const char *before, *part, *after;
+      int always, never; /* how often part can be there on any disk, and on none */
+    } kinds[] = {{"", "\xE6\x9C\xAC", "", 22, 28}, /* one place in the alias */
+                 {"", "\xE3\x81\xB0", "", 11, 14}, /* two */
+                 {"", "\xEA\xB0\x81", "", 7, 10}, /* three */
+                 {"", "\xC3\x9E", "", 3, 4},      /* seven */
+                 {"\xE6\x9C\xAC", "a", "", 21, 27},
+                 {"", "\xE6\x9C\xAC", ".txt", 60, 99}, /* an extension: no limit */
+                 {"", "\xE6\x9C\xAC", ".sqlite", 15, 21}};
+    int n, made, err;
+    for (n = 1; n <= 40; n++) {
+      char *end = many + 2;
+      int k;
+      end += sprintf(end, "%s", kinds[i].before);
+      for (k = 0; k < n; k++)
+        end += sprintf(end, "%s", kinds[i].part);
+      sprintf(end, "%s", kinds[i].after);
+      errno = 0;
+      made = put(many, O_EXCL, "uni");
+      if (made ? n >= kinds[i].never : n <= kinds[i].always || errno != ENAMETOOLONG) {
+        printf("FAILED %s, kind %d, %d times: %s (errno %d)\n", who, i, n, made ? "made" : "not made", errno);
+        failures++;
+      }
+      if (made) { /* the listed name, which may have its marks apart, is good too */
+        d = opendir("u");
+        e = d ? readdir(d) : NULL;
+        snprintf(path, sizeof path, "u/%s", e ? e->d_name : "none");
+        CHECK(e && !readdir(d) && has(path, "uni") && has(many, "uni"));
+        if (d)
+          closedir(d);
+        CHECK(unlink(n & 1 ? path : many) == 0);
+      }
+      errno = 0;
+      CHECK(made ? mkdir(many, 0755) == 0 && rmdir(many) == 0 : mkdir(many, 0755) < 0 && errno == ENAMETOOLONG);
+      CHECK(lists("u", "none", &all) == 0 && all == 0 && put("u/short", O_EXCL, "uni"));
+      errno = 0;
+      err = rename("u/short", many) == 0 ? 0 : errno; /* CHECK sets errno to 0 */
+      if (err == 0) {
+        CHECK(n < kinds[i].never && has(many, "uni") && unlink(many) == 0);
+      } else {
+        CHECK(n > kinds[i].always && err == ENAMETOOLONG && has("u/short", "uni") && unlink("u/short") == 0);
+      }
+      CHECK(lists("u", "none", &all) == 0 && all == 0);
+    }
+  }
   CHECK(rmdir("u") == 0);
   return 1;
 }

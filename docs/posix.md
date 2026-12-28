@@ -88,10 +88,16 @@ Plus volume Unicode; the library converts at its calls
   the older calls see its alias. On an older System, on 68k and on other
   volumes no item can have the name: finding one fails with `ENOENT`,
   and making one, also with `rename`, with `EILSEQ`.
-- **Such a character among the first 28 of a name with more than 27** (not
-  counting an extension): Mac OS 9.2 makes an alias for it that no call
-  finds. The library lists an item with such a name, but opening,
-  removing, renaming or making it fails with `ENAMETOOLONG`.
+- **Long names with such a character** are refused with `ENAMETOOLONG`
+  when Mac OS 9 has no alias for them that works. The alias has 31
+  characters with the item's number in hexadecimal, and what MacRoman
+  lacks may not be in a part that has to be cut. So a name of `日本` has
+  room for 22 to 27 characters, the less the more items were ever made
+  on the disk, 25 or 26 on most; Hangul, voiced kana and letters with
+  marks count for two or three. With an extension of one to five ASCII
+  characters (`.txt`) there is no such limit. An item with a refused
+  name from another system, such as Mac OS X, is listed, but opening,
+  removing or renaming it fails.
 - **Toolbox calls** take MacRoman. `mac_pascal_path` (`<macfile.h>`)
   makes a Pascal string of a path for `FSMakeFSSpec(0, 0, ...)`.
 - A name in another script of the Mac, such as MacJapanese, is read as
