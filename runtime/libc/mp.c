@@ -868,7 +868,18 @@ void __mac_mp_pace_done(void) {
    limited user, of a normal one or of the owner; later the catalog is in the cache). So the
    main thread makes the tasks' calls then, as a cooperative program does
    (__mac_users_on, asked at each call: that can change while a program runs).
-   MAC_FM_MAIN does it always. */
+   MAC_FM_MAIN does it always.
+
+   Virtual memory: while it is on, the same is done, for the same kind of
+   hang. A big program (cargo, 50 MB, whose code Mac OS maps from its file)
+   froze the whole Mac at its first open of a file after a start of the Mac:
+   the task waited in PBHOpenSync, the main task waited inside the system for
+   ever, and no disk was read any more (Mac OS 9.2.1 under QEMU, 512 MB and
+   virtual memory of 990 MB; every run on one disk, with three builds of cargo,
+   and none with virtual memory off). The likely reason is a page that has to
+   come from the disk while the system makes the call at interrupt level. A
+   small program, all of it in memory, does not show it. With the calls on the
+   main thread, which may page, the same cargo works on the same disk. */
 static volatile uint32_t fm_ticket, fm_turn;
 static WDPBRec fm_barrier;
 
@@ -1887,6 +1898,12 @@ void __mac_mp_init(void) {
   (void)__mac_long_names();
   (void)__mac_root();           /* the Toolbox calls that find it (root.c) */
   (void)__mac_users_on();
+  {
+    /* whether virtual memory is on does not change until the Mac restarts */
+    long vm;
+    if (__mac_gestalt(gestaltVMAttr, &vm) == noErr && (vm & 1L << gestaltVMPresent))
+      __mac_fm_flags |= MAC_FM_MAIN;
+  }
   __mac_mp = 1;
   __mac_entropy_init_mp();
   io_init();
