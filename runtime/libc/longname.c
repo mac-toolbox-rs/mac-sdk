@@ -74,6 +74,104 @@ static OSErr to_unicode(const char *s, unsigned len, UniChar *u, unsigned *n) {
   return noErr;
 }
 
+/* ---- names that the File Manager makes no alias for ----
+
+   An alias has at most 31 characters: the name in MacRoman, with "?" or
+   something like it for what MacRoman lacks, "#", the item's number in
+   hexadecimal and the extension. When the name has to be cut for that and a
+   character that MacRoman lacks is in the part before the cut, Mac OS 9 leaves
+   out the "#" and the number. It makes the item all the same, and gives noErr
+   or, with Multiple Users on, fnfErr. No call finds the item then, by any
+   name: it can't be opened or deleted. A name with an extension of one to five
+   ASCII characters is spared. Measured on Mac OS 9.2.1, with numbers of 3, 5
+   and 7 digits. */
+
+/* How many characters of an alias these take, when it is more than one: from,
+   to, how many. Some of a range take less. Mac OS 9.2.1 again. */
+static const struct {
+  unsigned short from, to, n;
+} places[] = {
+  {0x00D0, 0x00D0, 5}, {0x00DD, 0x00DD, 2}, {0x00DE, 0x00DE, 7}, {0x00F0, 0x00F0, 5}, {0x00FD, 0x00FD, 2},
+  {0x00FE, 0x00FE, 7}, {0x0100, 0x017E, 2}, {0x01A0, 0x01A1, 2}, {0x01AF, 0x01B0, 2}, {0x01CD, 0x0217, 3},
+  {0x0310, 0x0310, 2}, {0x0344, 0x0344, 2}, {0x0385, 0x0386, 2}, {0x0388, 0x038F, 2}, {0x0390, 0x0390, 3},
+  {0x03AA, 0x03AF, 2}, {0x03B0, 0x03B0, 3}, {0x03CA, 0x03CE, 2}, {0x03D3, 0x03D4, 2}, {0x0401, 0x0401, 2},
+  {0x0403, 0x0403, 2}, {0x0407, 0x0407, 2}, {0x040C, 0x040E, 2}, {0x0419, 0x0419, 2}, {0x0439, 0x0439, 2},
+  {0x0451, 0x0451, 2}, {0x0453, 0x0453, 2}, {0x0457, 0x0457, 2}, {0x045C, 0x045E, 2}, {0x0476, 0x0477, 2},
+  {0x04C1, 0x04C2, 2}, {0x04D0, 0x04D3, 2}, {0x04D6, 0x04D7, 2}, {0x04DA, 0x04DF, 2}, {0x04E2, 0x04E7, 2},
+  {0x04EA, 0x04F9, 2}, {0x0929, 0x0934, 2}, {0x0958, 0x095F, 2}, {0x09B0, 0x09B0, 2}, {0x09CB, 0x09CC, 2},
+  {0x09DC, 0x09DF, 2}, {0x0A59, 0x0A5E, 2}, {0x0B48, 0x0B4C, 2}, {0x0B5C, 0x0B5F, 2}, {0x0B94, 0x0B94, 2},
+  {0x0BCA, 0x0BCC, 2}, {0x0C48, 0x0C48, 2}, {0x0CC0, 0x0CCB, 3}, {0x0D4A, 0x0D4C, 2}, {0x0E33, 0x0E33, 2},
+  {0x0EB3, 0x0EB3, 2}, {0x0F43, 0x0F43, 2}, {0x0F4D, 0x0F5C, 2}, {0x0F69, 0x0F69, 2}, {0x0F73, 0x0F81, 3},
+  {0x0F93, 0x0F93, 2}, {0x0F9D, 0x0FAC, 2}, {0x0FB9, 0x0FB9, 2}, {0x1E00, 0x1F01, 3}, {0x1F02, 0x1FAF, 4},
+  {0x1FB0, 0x1FFC, 3}, {0xFB1F, 0xFB1F, 2}, {0xFB2A, 0xFB4E, 3},
+};
+
+static unsigned width(unsigned long c) {
+  unsigned i, k;
+  if (c > 0xFFFF)
+    return 2;
+  if (c >= 0xAC00 && c < 0xD7A4) /* Hangul: two or three letters */
+    return (c - 0xAC00) % 28 ? 3 : 2;
+  if (c >= 0x3040 && c < 0x3100) { /* kana: the voiced ones have a mark */
+    k = (unsigned)(c - (c < 0x30A0 ? 0x3040 : 0x30A0));
+    return (k >= 0x0C && k <= 0x22 && k % 2 == 0) || k == 0x25 || k == 0x27 || k == 0x29 ||
+                   (k >= 0x30 && k <= 0x3D && k % 3 != 2) || k == 0x54 || k == 0x5E ||
+                   (c >= 0x30F7 && c <= 0x30FA)
+               ? 2
+               : 1;
+  }
+  for (i = 0; i < sizeof places / sizeof *places; i++)
+    if (c >= places[i].from && c <= places[i].to)
+      return places[i].n;
+  return 1;
+}
+
+/* Whether an item with this number and this name (in UTF-8) would have no
+   alias. When in doubt, it says so. */
+static int no_alias(const char *s, unsigned len, unsigned long id) {
+  unsigned room = 30, least = 0, most = 0, i;
+  int risk = 0;
+  for (i = len; i && s[i - 1] != '.' && !(s[i - 1] & 0x80); i--)
+    ;
+  if (i && s[i - 1] == '.' && len - i >= 1 && len - i <= 5)
+    return 0;
+  do
+    room--;
+  while (id >>= 4);
+  while (len) {
+    unsigned long c;
+    unsigned used = __mac_utf8_get(s, len, &c), more;
+    if (__mac_roman_char(c) >= 0) {
+      if (used < len) { /* a letter and its accent, when MacRoman has both in one */
+        unsigned long mark;
+        more = __mac_utf8_get(s + used, len - used, &mark);
+        if (mark >= 0x300 && __mac_to_roman(s, used + more, NULL, 0) == 1)
+          used += more;
+      }
+      least++;
+      most++;
+    } else {
+      risk |= least <= room;
+      least++;
+      most += width(c);
+    }
+    s += used;
+    len -= used;
+  }
+  return risk && most > room;
+}
+
+/* The number that the next new item of a volume gets, or a little more: another
+   program may make some before. */
+static unsigned long next_id(short vref) {
+  HParamBlockRec pb;
+  memset(&pb, 0, sizeof pb);
+  pb.volumeParam.ioVRefNum = vref;
+  if (FMPB(PBHGetVInfoSync, &pb) != noErr || !pb.volumeParam.ioVNxtCNID)
+    return 0xFFFFFFFF;
+  return (unsigned long)pb.volumeParam.ioVNxtCNID + 64;
+}
+
 /* The item that a Mac path names, from folder dir of volume vref. */
 static OSErr ref_of(short vref, long dir, StringPtr name, FSRef *ref) {
   FSRefParam pb;
@@ -99,10 +197,8 @@ static OSErr rename_ref(const FSRef *ref, const UniChar *u, unsigned len, FSRef 
   return FMPB(PBRenameUnicodeSync, &pb);
 }
 
-/* The alias of an item with a long name. Mac OS 9.2 leaves out the "#" and
-   the item's number when the name has more than 27 characters (without its
-   extension) and one that MacRoman lacks is among the first 28. Such an
-   alias is those 28 characters, and no call finds the item by it. */
+/* The alias of an item with a long name. One without "#" and the item's number
+   (no_alias) is of an item that another system made, such as Mac OS X. */
 static OSErr alias_of(const FSRef *ref, FSSpec *spec) {
   FSRefParam pb;
   FSCatalogInfo info;
@@ -114,13 +210,13 @@ static OSErr alias_of(const FSRef *ref, FSSpec *spec) {
   pb.whichInfo = kFSCatInfoNodeID;
   pb.catInfo = &info;
   err = FMPB(PBGetCatalogInfoSync, &pb);
-  if (err != noErr || spec->name[0] != 28)
+  if (err != noErr)
     return err;
-  for (i = 1; i <= 28; i++) {
+  for (i = 1; i <= spec->name[0]; i++) {
     unsigned long id = 0;
     if (spec->name[i] != '#')
       continue;
-    for (k = i + 1; k <= 28; k++) {
+    for (k = i + 1; k <= spec->name[0]; k++) {
       unsigned d = spec->name[k];
       if (d >= '0' && d <= '9')
         id = id << 4 | (d - '0');
@@ -135,28 +231,6 @@ static OSErr alias_of(const FSRef *ref, FSSpec *spec) {
   return __mac_too_long_err;
 }
 
-/* Deletes a new item that has no alias, by way of a free short name. */
-static void unmake(const FSRef *ref) {
-  UniChar u[6] = {'~', 'n', 'e', 'w'};
-  HParamBlockRec pb;
-  FSRef now;
-  FSSpec spec;
-  OSErr err = dupFNErr;
-  int i;
-  for (i = 0; i < 100 && err == dupFNErr; i++) {
-    u[4] = (UniChar)('0' + i / 10);
-    u[5] = (UniChar)('0' + i % 10);
-    err = rename_ref(ref, u, 6, &now);
-  }
-  if (err != noErr || alias_of(&now, &spec) != noErr)
-    return;
-  memset(&pb, 0, sizeof pb);
-  pb.fileParam.ioNamePtr = spec.name;
-  pb.fileParam.ioVRefNum = spec.vRefNum;
-  pb.fileParam.ioDirID = spec.parID;
-  FMPB(PBHDeleteSync, &pb);
-}
-
 OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, int *made,
                        Str255 alias) {
   UniChar u[255];
@@ -166,6 +240,7 @@ OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, i
   short vref;
   long dir;
   unsigned long g;
+  unsigned bytes = len;
   OSErr err = to_unicode(c, len, u, &len);
   if (err != noErr)
     return err;
@@ -183,6 +258,8 @@ OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, i
     __mac_replace_lock(0);
   }
   if (err == fnfErr && (how == MAC_PATH_FILE || how == MAC_PATH_FOLDER)) {
+    if (no_alias(c, bytes, next_id(__mac_volume_of(folder) ? __mac_volume_of(folder) : vref)))
+      return __mac_too_long_err;
     named(&pb, &parent, u, len, &ref);
     __mac_create_begin(); /* not inside a listing or a rename (mp.h) */
     err = how == MAC_PATH_FOLDER ? FMPB(PBCreateDirectoryUnicodeSync, &pb)
@@ -198,13 +275,21 @@ OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, i
   if (err != noErr)
     return err;
   err = alias_of(&ref, &spec);
-  if (err == noErr) {
+  if (err == noErr)
     memcpy(alias, spec.name, (size_t)spec.name[0] + 1);
-  } else if (err == __mac_too_long_err && *made) {
-    unmake(&ref);
-    *made = 0;
-  }
   return err;
+}
+
+/* Whether a name from a listing may be an alias without a number (no_alias): the
+   File Manager still knows the item then, right after the listing. The first
+   character that MacRoman lacks is a "?" in it, or not ASCII. */
+static int cut(const unsigned char *name) {
+  unsigned i;
+  if (name[0] >= 22 && name[0] <= 30)
+    for (i = 1; i <= name[0]; i++)
+      if (name[i] == '?' || name[i] >= 0x80)
+        return 1;
+  return 0;
 }
 
 unsigned __mac_long_name(short vref, long dir, Str255 name, char out[256]) {
@@ -213,9 +298,7 @@ unsigned __mac_long_name(short vref, long dir, Str255 name, char out[256]) {
   FSRef ref;
   HFSUniStr255 u;
   unsigned i;
-  /* 28: an alias without its number (alias_of). The File Manager still knows
-     the item from the listing. */
-  if ((name[0] != 28 && !memchr(name + 1, '#', name[0])) || !__mac_long_names() ||
+  if (!__mac_long_names() || !(memchr(name + 1, '#', name[0]) || cut(name)) ||
       ref_of(vref, dir, name, &ref) != noErr)
     return 0;
   memset(&pb, 0, sizeof pb);
@@ -238,7 +321,8 @@ unsigned __mac_long_name(short vref, long dir, Str255 name, char out[256]) {
 
 OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len) {
   UniChar u[255];
-  HFSUniStr255 old;
+  FSCatalogInfo info;
+  unsigned bytes = len;
   FSRefParam pb;
   FSRef ref, now;
   FSSpec spec;
@@ -253,15 +337,14 @@ OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len) {
     return err;
   memset(&pb, 0, sizeof pb);
   pb.ref = &ref;
-  pb.outName = &old;
+  pb.whichInfo = kFSCatInfoNodeID;
+  pb.catInfo = &info;
   err = FMPB(PBGetCatalogInfoSync, &pb);
-  if (err == noErr)
-    err = rename_ref(&ref, u, len, &now);
   if (err != noErr)
     return err;
-  err = alias_of(&now, &spec);
-  if (err == __mac_too_long_err)
-    rename_ref(&now, old.unicode, old.length, &ref);
-  return err;
+  if (no_alias(c, bytes, info.nodeID))
+    return __mac_too_long_err;
+  err = rename_ref(&ref, u, len, &now);
+  return err == noErr ? alias_of(&now, &spec) : err;
 }
 #endif
