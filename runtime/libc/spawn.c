@@ -17,7 +17,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -40,6 +39,9 @@
 #include "proc.h"
 
 extern char **environ;
+#if defined(__m68k__)
+extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
+#endif
 
 /* LaunchApplication's flags that the headers do not have */
 enum { kLaunchDontSwitch = 0x0200, kLaunchNoFileFlags = 0x0800 };
@@ -423,7 +425,34 @@ static int launch(FSSpec *spec, unsigned short flags, LaunchFlags more, void *pa
   pb.launchControlFlags = (LaunchFlags)(launchContinue | more);
   pb.launchAppSpec = spec;
   pb.launchAppParameters = params;
+#if defined(__m68k__)
+  {
+    /* With little memory, code that programs keep though they do not run it
+       makes room (segment68.c): this one's at once, the others' at their next
+       wait. */
+    struct sh_table *t = __mac_sh_table(0);
+    EventRecord ev;
+    int turns;
+    if (TempFreeMem() < 3L << 20) {
+      if (t)
+        t->wanted++;
+      if (__mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+    }
+    err = LaunchApplication(&pb);
+    for (turns = 0; (err == memFullErr || err == -605 /* memFragErr */) && turns < 6; turns++) {
+      if (!turns && t)
+        t->wanted++;
+      if (!turns && __mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+      else if (__mac_on_main())
+        WaitNextEvent(0, &ev, 1, NULL);
+      err = LaunchApplication(&pb);
+    }
+  }
+#else
   err = LaunchApplication(&pb);
+#endif
   *psn = pb.launchProcessSN;
   switch (err) {
   case noErr: return 0;
@@ -523,6 +552,29 @@ static OSErr copy_open(void) {
     return err;
   err = copying.fork ? HOpenRF(b->vRefNum, b->parID, b->name, fsRdWrPerm, &copying.to)
                      : HOpenDF(b->vRefNum, b->parID, b->name, fsRdWrPerm, &copying.to);
+#if defined(__m68k__)
+  /* Not the segments of a 68k program (segment68.c), which are most of it: the
+     copy's data fork only says where they are. Not for a copy beside the
+     program, which stays when the program goes. */
+  if (err == noErr && !copying.fork && !copying.place) {
+    struct __attribute__((packed)) {
+      long magic;
+      FSSpec original;
+    } at;
+    long n = 4;
+    if (FSRead(copying.from, &n, &at) == noErr && at.magic == 'SEG8') {
+      at.magic = 'SEGF';
+      at.original = *a;
+      n = sizeof at;
+      err = FSWrite(copying.to, &n, &at);
+      SetFPos(copying.from, fsFromLEOF, 0);
+    } else {
+      SetFPos(copying.from, fsFromStart, 0);
+    }
+    if (err != noErr)
+      FSClose(copying.to);
+  }
+#endif
   if (err != noErr)
     FSClose(copying.from);
   return err;
@@ -856,7 +908,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   short vref;
   long dir;
   if (!t)
-    return ENOSYS;
+    return __mac_has_processes() ? ENOMEM : ENOSYS;
   e = find_app(path, &spec, &fflags);
   if (e == ENOEXEC)
     return spawn_script(pid, path, a, argv, envp, depth);
@@ -1363,4 +1415,3 @@ int mac_open(const char *app, char *const docs[]) {
   }
   return launch(&spec, flags, kLaunchNoFileFlags, NULL, &psn);
 }
-#endif

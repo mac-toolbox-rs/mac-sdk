@@ -21,7 +21,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -46,11 +45,58 @@
 
 extern const unsigned long __mac_main_task_stack;
 extern char **environ;
+extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
 
+#if defined(__m68k__)
+/* NewGestaltValue is new in System 7.5. NewGestalt is as old as Gestalt, but
+   wants a function that stays when this program has ended: this one, in the
+   system heap. BlockMove (not BlockMoveData) empties the instruction cache. */
+static OSErr new_gestalt_value(OSType selector, long value) {
+  unsigned short code[] = {0x206F, 4,           /* movea.l 4(sp),a0: where the response goes */
+                           0x20BC, 0, 0,        /* move.l #value,(a0) */
+                           0x205F,              /* movea.l (sp)+,a0: the caller */
+                           0x504F,              /* addq.w #8,sp */
+                           0x4257,              /* clr.w (sp): noErr */
+                           0x4ED0};             /* jmp (a0) */
+  Ptr p;
+  OSErr err;
+  if (!TrapAvailable(_Gestalt))
+    return __mac_unimpErr;
+  if (!(p = NewPtrSys(sizeof code)))
+    return memFullErr;
+  code[3] = (unsigned short)((unsigned long)value >> 16);
+  code[4] = (unsigned short)value;
+  BlockMove(code, p, sizeof code);
+  err = NewGestalt(selector, (SelectorFunctionUPP)p);
+  if (err != noErr)
+    DisposePtr(p);
+  return err;
+}
+#else
 /* From InterfaceLib of System 7.5: weak, so that programs still start on
    the PowerPC Systems before it. */
 extern pascal OSErr new_gestalt_value(OSType selector, long value)
     __asm__("__imp_NewGestaltValue") __attribute__((__weak__));
+#endif
+
+/* System 7's Process Manager. Every PowerPC Mac has it. */
+int __mac_has_processes(void) {
+#if defined(__m68k__)
+  static signed char known;
+  long attr;
+  if (!known)
+    known = __mac_gestalt(gestaltOSAttr, &attr) == noErr && (attr & 8 /* the Process Manager */) ? 1 : -1;
+  return known > 0;
+#else
+  return 1;
+#endif
+}
+
+#if defined(__m68k__)
+#define CAN_ADD_GESTALT 1
+#else
+#define CAN_ADD_GESTALT new_gestalt_value /* a weak import */
+#endif
 
 struct sh_proc *__mac_me;
 unsigned long __mac_pid = 1;
@@ -83,12 +129,14 @@ struct sh_table *__mac_sh_table(int make) {
   long v;
   if (table)
     return table;
+  if (!__mac_has_processes())
+    return NULL;
   if (__mac_gestalt(SH_SELECTOR, &v) == noErr && v) {
     if (((struct sh_table *)v)->magic == SH_MAGIC)
       table = (struct sh_table *)v;
     return table;
   }
-  if (!make || !new_gestalt_value)
+  if (!make || !CAN_ADD_GESTALT)
     return NULL;
   table = (struct sh_table *)NewPtrSysClear(sizeof *table);
   if (!table)
@@ -107,7 +155,7 @@ const struct __mac_fd_ops *__mac_pty_ops;
 void (*__mac_pty_resized)(struct sh_pty *p);
 
 OSErr __mac_gestalt_new(OSType selector, long value) {
-  return new_gestalt_value ? new_gestalt_value(selector, value) : __mac_unimpErr;
+  return CAN_ADD_GESTALT ? new_gestalt_value(selector, value) : __mac_unimpErr;
 }
 
 struct sh_ptys *__mac_sh_ptys(int make) {
@@ -120,7 +168,7 @@ struct sh_ptys *__mac_sh_ptys(int make) {
       ptys = (struct sh_ptys *)v;
     return ptys;
   }
-  if (!make || !new_gestalt_value || !(t = (struct sh_ptys *)NewPtrSysClear(sizeof *t)))
+  if (!make || !CAN_ADD_GESTALT || !(t = (struct sh_ptys *)NewPtrSysClear(sizeof *t)))
     return NULL;
   t->magic = SH_PTY_MAGIC;
   if (new_gestalt_value(SH_PTY_SELECTOR, (long)t) != noErr) {
@@ -280,7 +328,7 @@ int __mac_proc_attach(int *argc, char ***argv) {
   struct sh_proc *me;
   char *s, **v;
   int i, k;
-  if (GetCurrentProcess(&psn) != noErr)
+  if (!__mac_has_processes() || GetCurrentProcess(&psn) != noErr)
     return 0;
   __mac_pid = psn.lowLongOfPSN;
   if (!(t = __mac_sh_table(0)))
@@ -497,6 +545,8 @@ static int own_windows(void) {
    started. */
 short __mac_wait_events(void) {
   static int tool = -1;
+  if (!__mac_has_processes())
+    return 0;
   if (tool < 0) {
     ProcessSerialNumber psn = {0, kCurrentProcess};
     ProcessInfoRec info;
@@ -566,14 +616,14 @@ static unsigned long seen, quiet, hurry;
 
 static struct sh_doze *doze_table(void) {
   long v;
-  if (dozes)
+  if (dozes || !__mac_has_processes())
     return dozes;
   if (__mac_gestalt(SH_DOZE_SELECTOR, &v) == noErr && v) {
     if (((struct sh_doze *)v)->magic == SH_DOZE_MAGIC)
       dozes = (struct sh_doze *)v;
     return dozes;
   }
-  if (!new_gestalt_value || !(dozes = (struct sh_doze *)NewPtrSysClear(sizeof *dozes)))
+  if (!CAN_ADD_GESTALT || !(dozes = (struct sh_doze *)NewPtrSysClear(sizeof *dozes)))
     return NULL;
   dozes->magic = SH_DOZE_MAGIC;
   if (new_gestalt_value(SH_DOZE_SELECTOR, (long)dozes) != noErr) {
@@ -704,6 +754,17 @@ int __mac_idle(void) {
     return 0;
   }
   inside = 1;
+#if defined(__m68k__)
+  {
+    static unsigned long gave;
+    struct sh_table *t = __mac_sh_table(0);
+    if (t && t->wanted != gave) {
+      gave = t->wanted;
+      if (__mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+    }
+  }
+#endif
   __mac_proc_signals();
   if (__mac_children)
     __mac_children();
@@ -839,4 +900,3 @@ void __mac_proc_run_main(int argc, char **argv) {
     }
   }
 }
-#endif

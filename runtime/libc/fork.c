@@ -26,7 +26,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <alloca.h>
 #include <errno.h>
 #include <setjmp.h>
@@ -54,6 +53,17 @@ pid_t waitpid(pid_t pid, int *status, int options);
 int close(int fd);
 
 extern char **environ;
+
+/* An address in this function's frame, or below it. */
+#if defined(__m68k__)            /* the M68k backend has no __builtin_frame_address */
+static __inline__ __attribute__((always_inline)) char *HERE(void) {
+  char *sp;
+  __asm__ volatile("move.l %%sp,%0" : "=r"(sp));
+  return sp;
+}
+#else
+#define HERE() ((char *)__builtin_frame_address(0))
+#endif
 
 #define SIGNALS 32
 #define FIRST_PID 0x40000000L   /* no process of Mac OS has such a number */
@@ -131,9 +141,13 @@ static char *stack_end(char *sp) {
     return hi;
   if (s && s->lo && sp >= s->lo && sp < s->hi)
     return s->hi;
+#if defined(__m68k__)
+  return *(char **)0x908;       /* CurStackBase; pthreads are not here, fork refuses them */
+#else
   while (*(char **)sp > sp && *(char **)sp - sp < 0x400000)
     sp = *(char **)sp;
   return sp;
+#endif
 }
 
 static __attribute__((noinline, noreturn)) void put_stack(struct child *c) {
@@ -143,7 +157,7 @@ static __attribute__((noinline, noreturn)) void put_stack(struct child *c) {
 
 /* Goes back to fork, from below what put_stack overwrites. */
 static __attribute__((noinline, noreturn)) void back(struct child *c) {
-  char *here = __builtin_frame_address(0);
+  char *here = HERE();
   if (here > c->sp - 1024) {
     volatile char *room = alloca((size_t)(here - c->sp) + 1024);
     room[0] = 0;
@@ -201,7 +215,7 @@ static __attribute__((noreturn)) void leave(pid_t pid) {
 
 /* _exit and exit, in a child: they come back when the caller is not it. */
 static void child_exit(int status, int flush) {
-  char *sp = __builtin_frame_address(0);
+  char *sp = HERE();
   size_t i = 0;
   pid_t pid = now->pid;
   if (sp < now->sp - 0x100000 || sp >= now->sp + now->len)
@@ -237,7 +251,7 @@ __attribute__((noinline)) pid_t fork(void) {
   c = calloc(1, sizeof *c);
   if (!c)
     goto no_memory;
-  c->sp = __builtin_frame_address(0);
+  c->sp = HERE();
   c->len = (size_t)(stack_end(c->sp) - c->sp);
   c->stack = malloc(c->len);
   if (!c->stack || !copy_env(c) || !(c->fds = __mac_fds_save())) {
@@ -292,4 +306,3 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
   waitpid(pid, &st, 0);
   _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 }
-#endif

@@ -200,6 +200,8 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
       errno = __mac_errno(err);
       return NULL;
     }
+    if (__mac_long_list(name))
+      continue;
     len = posix_name((short)d->fd, (long)d->count, name, c->posix);
     if (sn->used + 6 + len > sn->size) {
       struct snap *bigger = realloc(sn, sizeof *sn + sn->size * 2);

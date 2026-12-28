@@ -25,6 +25,9 @@
 
 int main(int argc, char **argv);
 void __crt_main(void);
+#if defined(__m68k__)
+void (*__mac_segments_settings)(void); /* segment68.c */
+#endif
 void __libc_init_array(void);
 void __mac_mem_plan(void);
 void __mac_pool_init(void);
@@ -52,8 +55,10 @@ void __crt_main(void) {
 #endif
   __mac_workers_init();         /* the plan's threads, above the pool (thread.c, mp.c) */
   __mac_posix_name(LMGetCurApName(), name, sizeof name); /* a Str31 */
-#if defined(__powerpc__)
   __mac_proc_attach(&argc, &argv); /* the arguments and descriptors of a parent (proc.c) */
+#if defined(__m68k__)
+  if (__mac_segments_settings)
+    __mac_segments_settings();
 #endif
   __libc_init_array();          /* static constructors */
 #if defined(__powerpc__)
@@ -316,9 +321,9 @@ static void __attribute__((__noreturn__)) park_task(void) {
 void (*__mac_exit_ports)(void);
 
 void exit(int status) {
-#if defined(__powerpc__)
   if (__mac_fork_exit)
     __mac_fork_exit(status, 1);
+#if defined(__powerpc__)
   /* main's own task runs the hooks itself: it may hold the lock of a FILE or
      of the program's, for which the main thread would wait for ever, and its
      hooks do not call the Toolbox any more than main does. */
@@ -338,14 +343,12 @@ void exit(int status) {
   exit_on_main(status);
 }
 
-#if defined(__powerpc__)
 void (*__mac_fork_exit)(int status, int flush);
-#endif
 
 void _exit(int status) {
-#if defined(__powerpc__)
   if (__mac_fork_exit)
     __mac_fork_exit(status, 0);
+#if defined(__powerpc__)
   if (__mac_mp_on_task()) {
     __mac_blue_call(_exit_thunk, &status); /* does not come back */
     park_task();
@@ -392,9 +395,7 @@ void _exit(int status) {
      as standard error). In MP mode this is the main thread (a task's _exit
      came here as a request, above); a cooperative thread's _exit makes the
      call itself, which a Thread Manager thread may. */
-#if defined(__powerpc__)
   if (!__mac_proc_exit(status)) /* a parent gets it otherwise (proc.c) */
-#endif
     __mac_host_exit(status);
   *EXIT_STATUS_AT = status;
   __mac_console_close();

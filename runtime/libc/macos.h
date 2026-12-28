@@ -120,7 +120,6 @@ struct __mac_root {
   char owner[32];               /* the owner's name in /etc/passwd, else "" */
   Str255 tmp_path;              /* "/tmp" of a limited user, else "" */
 };
-#if defined(__powerpc__)
 /* NULL when there is none. The first call is on the main thread. */
 const struct __mac_root *__mac_root(void);
 /* Makes the next path look for it again: an installer has made one. */
@@ -135,7 +134,11 @@ int __mac_folder_name(short vref, long dir, Str255 out);
 /* An account's name as "/home/NAME" has it; out has 32 bytes. */
 void __mac_unix_name(const unsigned char *name, char *out);
 int __mac_users_on(void);
+/* The Mac path of "/tmp" when it is not the root's, or NULL. */
+const unsigned char *__mac_root_tmp(void);
+int __mac_user_limited(void);
 
+#if defined(__powerpc__)
 /* The users of Multiple Users (users.c). */
 void __mac_users_begin(void);
 /* The Mac path of "/home/NAME", with ":" at its end; 0: it is no user's. */
@@ -157,13 +160,13 @@ int __mac_user_item(const unsigned char *path, int write);
 int __mac_user_folder(short vref, long dir);
 int __mac_user_is_home(const unsigned char *path); /* is it a "/home/NAME" itself? 0 in other programs */
 int __mac_user_runs(short vref, long dir);      /* 1: programs in this folder */
-/* The Mac path of "/tmp" when it is not the root's, or NULL. */
-const unsigned char *__mac_root_tmp(void);
-int __mac_user_limited(void);
-#else
-#define __mac_root() ((const struct __mac_root *)0)
-#define __mac_root_name(c, len, mac) ((void)(mac), 0)
-#define __mac_root_nth(i) ((const char *)0)
+#else /* a 68k Mac has one user: Multiple Users needs Mac OS 9 */
+#define __mac_users_begin() ((void)0)
+#define __mac_home_account(dir) ((const char *)0)
+#define __mac_user_give(proc) 0
+#define __mac_user_take(proc) ((void)0)
+#define __mac_user_may_signal(pid) 1
+#define __mac_user_runs(vref, dir) 1
 #define __mac_home_path(name, len, out) 0
 #define __mac_home_name(vref, parent, name) ((const char *)0)
 #define __mac_home_nth(i) ((const char *)0)
@@ -172,9 +175,6 @@ int __mac_user_limited(void);
 #define __mac_user_item(path, write) 0
 #define __mac_user_folder(vref, dir) 0
 #define __mac_user_is_home(path) 0
-#define __mac_root_tmp() ((const unsigned char *)0)
-#define __mac_user_limited() 0
-#define __mac_users_on() 0
 #endif
 
 /* The same. When the path's last part is a name of more than 31 characters
@@ -189,9 +189,8 @@ int __mac_path_write(const char *path, Str255 out, int how);
 short __mac_volume_of(const Str255 name);
 
 /* Names of more than 31 characters, or with characters that MacRoman lacks
- * (longname.c; Mac OS 9). */
-#if defined(__powerpc__)
-/* 1 when the File Manager has the calls for them. */
+ * (longname.c; Mac OS 9, and HFS volumes on 68k). */
+/* 1 when there can be such names. */
 int __mac_long_names(void);
 /* The alias of the item with the long name c (len bytes) in the folder
  * of a Mac path; how is as for __mac_path_for, and *made is 1 when it made
@@ -203,11 +202,14 @@ OSErr __mac_long_alias(StringPtr folder, const char *c, unsigned len, int how, i
 unsigned __mac_long_name(short vref, long dir, Str255 name, char out[256]);
 /* Gives the item of a Mac path the long name c. */
 OSErr __mac_long_rename(StringPtr name, const char *c, unsigned len);
+#if defined(__powerpc__)
+#define __mac_long_list(name) 0
+#define __mac_long_only(vref, dir, name, away) 0
 #else
-#define __mac_long_names() 0
-#define __mac_long_alias(folder, c, len, how, made, alias) ((void)(how), bdNamErr)
-#define __mac_long_name(vref, dir, name, out) ((void)(vref), (void)(dir), 0u)
-#define __mac_long_rename(name, c, len) ((void)(len), bdNamErr)
+/* Whether this is the name of the file with a folder's long names. */
+int __mac_long_list(const unsigned char *name);
+/* Whether a folder has only that file in it; with away it is deleted. */
+int __mac_long_only(short vref, long dir, StringPtr name, int away);
 #endif
 
 /* Sets the type and the creator of the file of a Mac path (fd.c). */

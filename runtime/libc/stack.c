@@ -284,6 +284,10 @@ void __mac_stack_get_info(struct __mac_stack_info *out) {
   *out = info;
 }
 
+#if defined(__m68k__)
+extern char __start[], __reloc_table[]; /* the image, and the size of what it needs (an absolute symbol) */
+#endif
+
 /* Sizes the main thread's stack, grows the heap and makes master pointers.
    __crt_main calls it first, before any block is allocated. */
 void __mac_stack_init(void) {
@@ -293,6 +297,16 @@ void __mac_stack_init(void) {
   long attr;
   ThreadID id;
   int i;
+#if defined(__m68k__)
+  /* start.S is done with the list of the image's pointers, which is the end of
+     CODE 1: a tenth of a large program. Its memory becomes the heap's. */
+  Handle code = GetResource('CODE', 1);
+  if (code) {
+    char *at = StripAddress(*code), *image = StripAddress(__start);
+    if (image >= at && image - at <= 16)
+      SetHandleSize(code, (Size)(image - at + (long)&__reloc_table));
+  }
+#endif
   thread_manager = __mac_gestalt(gestaltThreadMgrAttr, &attr) == noErr && (attr & (1L << MANAGER_BIT));
   if (thread_manager && GetCurrentThread(&id) == noErr)
     main_stack.thread = id;

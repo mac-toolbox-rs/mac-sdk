@@ -207,11 +207,9 @@ uid_t getuid(void) { return 0; }
 
 /* The program that started this one with posix_spawn, or else 1. */
 pid_t getppid(void) {
-#if defined(__powerpc__)
   struct sh_proc *me = __mac_me;
   if (me)
     return (pid_t)me->parent;
-#endif
   return 1;
 }
 
@@ -284,7 +282,6 @@ long sysconf(int name) {
 /* Gives the poll events of one descriptor that are true now. Files and
    the console are always ready: a read of the console waits for a
    line. Pipes and sockets tell for themselves. */
-#if defined(__powerpc__)
 /* The terminal (openpty) that a descriptor of either side names, or NULL:
    the console of a program that the Finder started, and that program's
    children, is not one. */
@@ -301,10 +298,6 @@ static struct sh_pty *terminal(int fd) {
   __mac_fd_put(h);
   return p;
 }
-#else
-struct sh_pty;
-#define terminal(fd) ((struct sh_pty *)NULL)
-#endif
 
 static short ready_events(int fd, short events) {
   const struct __mac_fd_ops *ops;
@@ -417,9 +410,7 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
     return task_poll(fds, n, timeout);
 #endif
   end = TickCount() + (timeout > 0 ? ((unsigned long)timeout * 60 + 999) / 1000 : 0);
-#if defined(__powerpc__)
   __mac_wait_till(timeout > 0 ? end | !end : 0);
-#endif
   for (;;) {
     nfds_t i;
     int ready = 0;
@@ -428,24 +419,18 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
       if (fds[i].revents)
         ready++;
     }
-#if defined(__powerpc__)
     if (!ready && timeout && __mac_winched()) {
       __mac_wait_till(0);
       return -1;
     }
-#endif
     if (ready || timeout == 0 || (timeout > 0 && (long)(end - TickCount()) <= 0)) {
-#if defined(__powerpc__)
       __mac_wait_till(0);
       if (ready)                /* polls that find nothing are one wait */
         __mac_wait_over();
-#endif
       return ready;
     }
     if (__mac_thread_signal()) {
-#if defined(__powerpc__)
       __mac_wait_till(0);
-#endif
       return -1;
     }
     __mac_wait();
@@ -581,13 +566,11 @@ static int no_terminal(void) {
 }
 
 int tcgetattr(int fd, struct termios *t) {
-#if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p) {
     *t = p->t;
     return 0;
   }
-#endif
   (void)fd;
   (void)t;
   return no_terminal();
@@ -595,7 +578,6 @@ int tcgetattr(int fd, struct termios *t) {
 
 /* The output needs no wait: it is there for the other side at once. */
 int tcsetattr(int fd, int when, const struct termios *t) {
-#if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p) {
     if (when == TCSAFLUSH)
@@ -603,7 +585,6 @@ int tcsetattr(int fd, int when, const struct termios *t) {
     p->t = *t;
     return 0;
   }
-#endif
   (void)fd;
   (void)when;
   (void)t;
@@ -611,13 +592,11 @@ int tcsetattr(int fd, int when, const struct termios *t) {
 }
 
 int tcgetwinsize(int fd, struct winsize *size) {
-#if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p) {
     *size = p->size;
     return 0;
   }
-#endif
   (void)fd;
   (void)size;
   return no_terminal();
@@ -626,7 +605,6 @@ int tcgetwinsize(int fd, struct winsize *size) {
 /* A new size that the program with the master sets gives the programs on the
    terminal SIGWINCH. */
 int tcsetwinsize(int fd, const struct winsize *size) {
-#if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p) {
     int same = p->size.ws_row == size->ws_row && p->size.ws_col == size->ws_col;
@@ -635,7 +613,6 @@ int tcsetwinsize(int fd, const struct winsize *size) {
       __mac_pty_resized(p);
     return 0;
   }
-#endif
   (void)fd;
   (void)size;
   return no_terminal();
@@ -643,14 +620,12 @@ int tcsetwinsize(int fd, const struct winsize *size) {
 
 /* Waits until the other side has read the output. */
 int tcdrain(int fd) {
-#if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p) {
     while (p->con && p->con->owner && p->con->out->len)
       __mac_wait();
     return 0;
   }
-#endif
   (void)fd;
   return no_terminal();
 }
@@ -666,7 +641,6 @@ int tcflow(int fd, int action) {
 /* Drops what was typed and not read (TCIFLUSH), or the output that was not
    read (TCOFLUSH). */
 int tcflush(int fd, int queue) {
-#if defined(__powerpc__)
   struct sh_pty *p = terminal(fd);
   if (p && p->con) {
     char buf[128];
@@ -679,7 +653,6 @@ int tcflush(int fd, int queue) {
       ;
     return 0;
   }
-#endif
   (void)fd;
   (void)queue;
   return no_terminal();
@@ -853,96 +826,6 @@ int pause(void) {
   for (;;)
     nanosleep(&ts, NULL);
 }
-
-#if !defined(__powerpc__)       /* PowerPC: fork.c, spawn.c */
-/* A program cannot make a copy of itself: fails with ENOSYS. */
-pid_t fork(void) {
-  errno = ENOSYS;
-  return -1;
-}
-
-/* A program cannot run another in its place: fails with ENOSYS. */
-int execve(const char *path, char *const argv[], char *const envp[]) {
-  (void)path;
-  (void)argv;
-  (void)envp;
-  errno = ENOSYS;
-  return -1;
-}
-
-/* No program has child processes: fails with ECHILD. */
-pid_t waitpid(pid_t pid, int *status, int options) {
-  (void)pid;
-  (void)status;
-  (void)options;
-  errno = ECHILD;
-  return -1;
-}
-
-/* A program cannot start another program here: gives ENOSYS. */
-int posix_spawn(pid_t *restrict pid, const char *restrict path,
-                const posix_spawn_file_actions_t *actions,
-                const posix_spawnattr_t *restrict attr,
-                char *const argv[restrict], char *const envp[restrict]) {
-  (void)pid;
-  (void)path;
-  (void)actions;
-  (void)attr;
-  (void)argv;
-  (void)envp;
-  return ENOSYS;
-}
-
-/* A program cannot start another program here: gives ENOSYS. */
-int posix_spawnp(pid_t *restrict pid, const char *restrict file,
-                 const posix_spawn_file_actions_t *actions,
-                 const posix_spawnattr_t *restrict attr,
-                 char *const argv[restrict], char *const envp[restrict]) {
-  return posix_spawn(pid, file, actions, attr, argv, envp);
-}
-
-/* Starts an empty list of file actions for posix_spawn. */
-int posix_spawn_file_actions_init(posix_spawn_file_actions_t *actions) {
-  *actions = NULL;
-  return 0;
-}
-
-/* Releases a list of file actions: it holds nothing. */
-int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *actions) {
-  (void)actions;
-  return 0;
-}
-
-/* Adds an open action. posix_spawn fails, so nothing is kept. */
-int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict actions,
-                                     int fd, const char *restrict path,
-                                     int flags, mode_t mode) {
-  (void)actions;
-  (void)fd;
-  (void)path;
-  (void)flags;
-  (void)mode;
-  return 0;
-}
-
-/* Adds a dup2 action. posix_spawn fails, so nothing is kept. */
-int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *actions,
-                                     int fd, int to) {
-  (void)actions;
-  (void)fd;
-  (void)to;
-  return 0;
-}
-
-/* Adds a close action. posix_spawn fails, so nothing is kept. */
-int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions,
-                                      int fd) {
-  (void)actions;
-  (void)fd;
-  return 0;
-}
-
-#endif
 
 /* Makes a new folder from a template that ends in "XXXXXX", which it
    changes to the name it used. Gives the template, or NULL with errno

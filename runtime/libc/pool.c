@@ -129,7 +129,7 @@
  * is shared with the other programs: the library never holds more than
  * overflow_max of it (by default half of what was free at launch) and never
  * takes it when that would leave less than keep_free (an eighth, at least
- * 1 MiB).
+ * 128 KiB).
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -217,6 +217,8 @@ static struct arena arenas[2];
 #define CHUNK_MIN (256UL * 1024)
 #define CHUNK_MAX (2UL * 1024 * 1024)
 #define HEAP_CHUNK_MIN (64UL * 1024)
+/* With less temporary memory than this at launch, chunks are small. */
+#define SMALL (4UL * 1024 * 1024)
 /* In MP mode a chunk that is wholly free and unused goes back after
    IDLE_TICKS, unless the tasks' headroom needs it. */
 #define IDLE_TICKS 60  /* 1 second */
@@ -621,6 +623,9 @@ unsigned long (*__mac_memory_reclaim)(unsigned long n);
 /* The same for code that was read ahead of its use and has not been called:
    before another program starts, which cannot ask for it (spawn.c). */
 void (*__mac_memory_unread)(void);
+#ifdef __m68k__
+extern const unsigned long __mac_segment_config[] __attribute__((weak)); /* segment68.c */
+#endif
 
 static Handle temp_take(unsigned long n) {
   OSErr err;
@@ -628,7 +633,13 @@ static Handle temp_take(unsigned long n) {
   if (!have_temp || !cap_ok(n))
     return NULL;
   if (temp_free() < n + keep_free &&
-      (!__mac_memory_reclaim || !__mac_memory_reclaim(n + keep_free) || temp_free() < n + keep_free))
+      (!__mac_memory_reclaim || !__mac_memory_reclaim(n + keep_free) || temp_free() < n + keep_free)
+#ifdef __m68k__
+      /* A small Mac: rather take from what the next program would want than
+         fail. The rest is for a segment or two (segment68.c). */
+      && temp_free() < n + 96 * 1024UL
+#endif
+  )
     return NULL;
   h = TempNewHandle((Size)n, &err);
   if ((!h || err != noErr) && __mac_memory_reclaim && __mac_memory_reclaim(n))
@@ -679,7 +690,9 @@ static int grow_chunk(size_t size) {
   if (slot == NCHUNKS)
     return 0;
   __mac_heap_grows[0]++;
-  if (pool / 4 > n)
+  if (info.temp_free_start < SMALL)
+    n = CHUNK_MIN / 4;                  /* a small Mac */
+  else if (pool / 4 > n)
     n = pool / 4;
   if (n > CHUNK_MAX)
     n = CHUNK_MAX;
@@ -1672,7 +1685,7 @@ void __mac_pool_init(void) {
   base_low_water = low_water;
   tf = temp_free();
   info.temp_free_start = tf;
-  keep_free = tf / 8 > 1024 * 1024UL ? tf / 8 : 1024 * 1024UL;
+  keep_free = tf / 8 > 128 * 1024UL ? tf / 8 : 128 * 1024UL;
   if (!overflow_max) {
     /* With temporary memory, half of what was free at launch (keep_free
        still leaves an eighth to the other programs): the earlier default,
@@ -1685,6 +1698,11 @@ void __mac_pool_init(void) {
       m = 8 * 1024 * 1024UL;
     if (have_temp)
       m = tf / 2;
+#ifdef __m68k__
+    /* With segments, half would be for the code: that gives way to the heap. */
+    if (have_temp && __mac_segment_config)
+      m = tf;
+#endif
     overflow_max = m;
   }
   info.overflow_max = overflow_max;

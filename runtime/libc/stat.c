@@ -312,6 +312,8 @@ int mkdir(const char *path, mode_t mode) {
 int rmdir(const char *path) {
   CInfoPBRec pb;
   Str255 name;
+  short vref;
+  long dir;
   OSErr err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
@@ -321,6 +323,8 @@ int rmdir(const char *path) {
   }
   if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
     return -1;
+  __mac_cwd(&vref, &dir);
+  (void)__mac_long_only(vref, dir, name, 1);
   err = __mac_delete(name);
   if (err == fBsyErr) {
     errno = ENOTEMPTY;

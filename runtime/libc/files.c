@@ -9,11 +9,9 @@
 #include <unistd.h>
 #include "macos.h"
 #include "mp.h"
-#if defined(__powerpc__)
 #include <Folders.h>
 #include <Gestalt.h>
 #include "proc.h"
-#endif
 
 /* The File Manager calls here name the library's current folder (mp.h;
    0 and 0, the default folder, outside MP mode), with the H calls, which
@@ -44,9 +42,7 @@ OSErr __mac_delete(StringPtr name) {
   return err;
 }
 
-#if defined(__powerpc__)
 static int put_away(const char *path);
-#endif
 
 int unlink(const char *path) {
   Str255 name;
@@ -54,10 +50,8 @@ int unlink(const char *path) {
   if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
     return -1;
   err = __mac_delete(name);
-#if defined(__powerpc__)
   if (err == fBsyErr && put_away(path) == 0)
     return 0;
-#endif
   if (err != noErr) {
     errno = __mac_errno(err);
     return -1;
@@ -201,6 +195,8 @@ static OSErr look(struct place *p, struct item *it) {
   it->folder = (pb.hFileInfo.ioFlAttrib & 0x10) != 0;
   it->id = it->folder ? pb.dirInfo.ioDrDirID : pb.hFileInfo.ioDirID;
   it->items = it->folder ? pb.dirInfo.ioDrNmFls : 0;
+  if (it->items == 1 && err == noErr && __mac_long_only(p->vref, p->dir, p->name, 0))
+    it->items = 0;
   return err;
 }
 
@@ -300,6 +296,7 @@ static OSErr bring(struct place *p, const struct place *to) {
 
 static OSErr delete_item(struct place *p) {
   HParamBlockRec pb;
+  (void)__mac_long_only(p->vref, p->dir, p->name, 1);
   if (!__mac_has_hfs())
     return FSDelete(p->name, 0);
   memset(&pb, 0, sizeof pb);
@@ -647,7 +644,6 @@ static int rename_places(struct place src, struct place dst) {
 
 /* ---- a file that is deleted while it is open ---- */
 
-#if defined(__powerpc__)
 /* On Unix the name of a deleted file goes at once, and the file when it is
    closed: rustc deletes its lock files so, and mkstemp's callers their files.
    Mac OS deletes no open file. So when this program alone has the file open,
@@ -736,4 +732,3 @@ void __mac_away_delete(void) {
     __atomic_store_n(&away[i].used, 0, __ATOMIC_RELEASE);
   }
 }
-#endif

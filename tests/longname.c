@@ -3,7 +3,7 @@
  * (runtime/libc/longname.c): open, mkdir, mkfifo, stat, the directory
  * calls, rename, realpath, unlink and rmdir. On Mac OS 9 it does so on the
  * main thread and then on three threads at once, each in a folder of its
- * own; the first use of a long name is on a thread. On a System without the calls for such names it checks that they
+ * own; the first use of a long name is on a thread. A 68k Mac's HFS volumes have such names too. On a System without the calls for such names it checks that they
  * fail and that short names work. It prints "all ok" and if long names work at the end. It works
  * in the current folder, on an HFS Plus volume, and leaves nothing there.
  *
@@ -160,7 +160,7 @@ static int unicode(void) {
       NIHON ".txt", "\xF0\x9F\x98\x80", "caf" E_ACUTE " " NIHON,
       "r" E_ACUTE "sum" E_ACUTE " with a name of more than 31 characters",
       "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87" /* z and c with marks that MacRoman lacks */};
-  enum { NAMES = sizeof names / sizeof *names, KINDS = 7 };
+  enum { NAMES = sizeof names / sizeof *names };
   const char *who = "unicode";
   char here[512], path[700], want[700], real[1024], many[2 + 90 * 3 + 1] = "u/";
   struct dirent *e;
@@ -194,12 +194,25 @@ static int unicode(void) {
     snprintf(path, sizeof path, "%s/%s", here, want);
     CHECK(strcmp(real, path) == 0 && put("in it", O_EXCL, "uni"));
     snprintf(real, sizeof real, "%s/in it", path);
-    CHECK(has(real, "uni") && unlink("in it") == 0 && chdir(here) == 0 && rmdir(path) == 0);
+    CHECK(has(real, "uni") && unlink("in it") == 0 && chdir(here) == 0);
+#if defined(__m68k__) /* 7.6.1 finds a folder busy by its full path when a file was deleted in it while it was the current one */
+    CHECK(rmdir(want) == 0);
+#else
+    CHECK(rmdir(path) == 0);
+#endif
   }
   /* an accent alone after its letter is the same name */
   CHECK(put("u/r" E_ACUTE "sum" E_ACUTE " with a name of more than 31 characters", O_EXCL, "uni") &&
         has("u/re\xCC\x81sum\x8E with a name of more than 31 characters", "uni") &&
         unlink("u/r\x8Esume\xCC\x81 with a name of more than 31 characters") == 0);
+#if defined(__m68k__)
+  /* The library's own list of names has 255 bytes for one. */
+  for (i = 0; i < 85; i++)
+    strcat(many, "\xE2\x84\xA2");
+  CHECK(put(many, O_EXCL, "many") && lists("u", many + 2, &all) == 1 && all == 1 && has(many, "many") && unlink(many) == 0);
+  strcat(many, "x");
+  CHECK(!put(many, O_EXCL, "many") && errno == ENAMETOOLONG && lists("u", "none", &all) == 0 && all == 0);
+#else
   /* more than 255 bytes: listed with the File Manager's alias */
   for (i = 0; i < 90; i++)
     strcat(many, "\xE2\x84\xA2");
@@ -213,7 +226,7 @@ static int unicode(void) {
   /* The File Manager has no alias that works for some of these, which depends
      on the number that the item gets: a name works in all ways, or it is not
      made and nothing stays behind. */
-  for (i = 0; i < KINDS; i++) {
+  for (i = 0; i < 7; i++) {
     static const struct {
       const char *before, *part, *after;
       int always, never; /* how often part can be there on any disk, and on none */
@@ -260,6 +273,7 @@ static int unicode(void) {
       CHECK(lists("u", "none", &all) == 0 && all == 0);
     }
   }
+#endif
   CHECK(rmdir("u") == 0);
   return 1;
 }
@@ -284,9 +298,11 @@ int main(void) {
   static char *names[] = {"one", "two", "three"};
   pthread_t t[3];
   const char *who = "main";
-  int i, fd = -1, uni;
-  if (pthread_create(&t[0], NULL, first, &fd) == 0)
+  int i, fd = -1, uni, threads = pthread_create(&t[0], NULL, first, &fd) == 0;
+  if (threads)
     pthread_join(t[0], NULL);
+  else                          /* System 7.1 without the Thread Manager */
+    first(&fd);
   if (fd < 0) {
     old_system();
   } else {
@@ -298,9 +314,9 @@ int main(void) {
     CHECK(rename(ALLOC, "short") == 0 && rename("short", CORE) == 0 && has(CORE, "alone"));
     CHECK(unlink(CORE) == 0 && open(CORE, O_RDONLY) < 0 && errno == ENOENT);
     run("main");
-    for (i = 0; i < 3; i++)
+    for (i = 0; threads && i < 3; i++)
       CHECK(pthread_create(&t[i], NULL, run, names[i]) == 0);
-    for (i = 0; i < 3; i++)
+    for (i = 0; threads && i < 3; i++)
       pthread_join(t[i], NULL);
   }
   uni = unicode();
