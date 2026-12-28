@@ -695,22 +695,6 @@ int fstatvfs(int a0, struct statvfs * a1) {
   return __mac_blue_fstatvfs(a0, a1);
 }
 
-int __mac_blue_posix_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const *, char *const *);
-struct posix_spawn_x { pid_t * a0; const char * a1; const posix_spawn_file_actions_t * a2; const posix_spawnattr_t * a3; char *const * a4; char *const * a5; int r; };
-static void posix_spawn_t(void *p) { struct posix_spawn_x *x = p; x->r = __mac_blue_posix_spawn(x->a0, x->a1, x->a2, x->a3, x->a4, x->a5); }
-int posix_spawn(pid_t * a0, const char * a1, const posix_spawn_file_actions_t * a2, const posix_spawnattr_t * a3, char *const * a4, char *const * a5) {
-  if (__mac_mp_on_task()) { struct posix_spawn_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; x.a4 = a4; x.a5 = a5; __mac_blue_call(posix_spawn_t, &x); return x.r; }
-  return __mac_blue_posix_spawn(a0, a1, a2, a3, a4, a5);
-}
-
-int __mac_blue_posix_spawnp(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const *, char *const *);
-struct posix_spawnp_x { pid_t * a0; const char * a1; const posix_spawn_file_actions_t * a2; const posix_spawnattr_t * a3; char *const * a4; char *const * a5; int r; };
-static void posix_spawnp_t(void *p) { struct posix_spawnp_x *x = p; x->r = __mac_blue_posix_spawnp(x->a0, x->a1, x->a2, x->a3, x->a4, x->a5); }
-int posix_spawnp(pid_t * a0, const char * a1, const posix_spawn_file_actions_t * a2, const posix_spawnattr_t * a3, char *const * a4, char *const * a5) {
-  if (__mac_mp_on_task()) { struct posix_spawnp_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; x.a4 = a4; x.a5 = a5; __mac_blue_call(posix_spawnp_t, &x); return x.r; }
-  return __mac_blue_posix_spawnp(a0, a1, a2, a3, a4, a5);
-}
-
 pid_t __mac_blue_waitpid(pid_t, int *, int);
 struct waitpid_x { pid_t a0; int * a1; int a2; pid_t r; };
 static void waitpid_t(void *p) { struct waitpid_x *x = p; x->r = __mac_blue_waitpid(x->a0, x->a1, x->a2); }

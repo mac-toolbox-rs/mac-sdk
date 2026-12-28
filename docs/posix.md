@@ -325,7 +325,8 @@ not enough of it for the program's partition (`--size`).
   ways to copy a file lose. Other text files give `ENOEXEC`.
 - **The same program twice.** Mac OS runs an application file only once.
   A tool that runs already is started from a copy of its file, in the
-  Temporary Items folder. An application with windows gives `EBUSY`,
+  Temporary Items folder. Other programs run while it is copied. An
+  application with windows gives `EBUSY`,
   unless this program said with `mac_spawn_copies` that what it starts
   are tools.
 - **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`

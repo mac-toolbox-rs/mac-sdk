@@ -618,6 +618,9 @@ static int cap_ok(unsigned long n) {
 /* segment.c sets it once a segment is in: frees code that is not in use
    until a block of n bytes fits in temporary memory; 0 when it freed none. */
 unsigned long (*__mac_memory_reclaim)(unsigned long n);
+/* The same for code that was read ahead of its use and has not been called:
+   before another program starts, which cannot ask for it (spawn.c). */
+void (*__mac_memory_unread)(void);
 
 static Handle temp_take(unsigned long n) {
   OSErr err;
