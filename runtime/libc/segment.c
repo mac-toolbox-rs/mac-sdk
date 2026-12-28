@@ -111,6 +111,7 @@ extern int __mac_mp_stop_world(void);   /* mp.c, the next two too */
 extern void __mac_mp_start_world(void);
 extern int __mac_mp_stopped_stack(int i, char **lo, char **hi);
 extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
+extern void (*__mac_memory_unread)(void);                       /* the same */
 extern const struct __mac_stack *__mac_main_stack(void);
 
 /* The routine in assembly and what it calls are in one section: the assembler
@@ -347,6 +348,18 @@ static void report(void) {
   close(fd);
 }
 
+/* Gives back what was read ahead. On the main thread, as loading is, so no
+   segment is on its way from a block to its slots. */
+static void drop_all(void *arg) {
+  (void)arg;
+  drop_waiting(0);
+}
+
+static void unread(void) {
+  if (info.waiting_bytes)
+    __mac_blue_call(drop_all, NULL);
+}
+
 /* Loads a segment; on the main thread. */
 static void load(void *arg) {
   unsigned long n = *(unsigned long *)arg;
@@ -390,6 +403,7 @@ static void load(void *arg) {
   s->base = code;
   s->live = 1;
   __mac_memory_reclaim = reclaim;
+  __mac_memory_unread = unread;
   __mac_segments_report = report;
   if ((since_aging += s->size) >= AGE_BYTES)
     age();

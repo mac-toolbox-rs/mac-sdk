@@ -228,6 +228,10 @@ extern void (*__mac_children)(void);
 extern void (*__mac_children_stop)(void);
 /* This program ends (spawn.c). */
 extern void (*__mac_children_end)(void);
+/* What the unrouted posix_spawn and posix_spawnp give when they have done a
+   part of the work and are to be called again (route.c does). No errno. */
+enum { SPAWN_MORE = -1 };
+
 /* The console window's part of __mac_idle, when there is a window: waits at
    most a tick for an event and handles it. want: a child waits for a line,
    so what is typed is shown and edited (it is kept for later otherwise).

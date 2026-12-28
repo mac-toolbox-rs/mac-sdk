@@ -42,6 +42,7 @@
 #include "macos.h"
 #include "macspawn.h"
 #include "mp.h"
+#include "proc.h"
 
 #include "route-gen.inc"
 
@@ -251,6 +252,60 @@ int socket(int domain, int type, int protocol) {
     return x.r;
   }
   return __mac_blue_socket(domain, type, protocol);
+}
+
+/* posix_spawn and posix_spawnp: a start that copies the program first
+   (spawn.c) gives SPAWN_MORE after a tick's work. Each piece is a request of
+   its own, so that between two of them the main thread waits as ever and
+   the other programs get their turn. The main thread itself waits as waitpid
+   does; a program with windows finds its events afterwards. */
+typedef int spawn_fn(pid_t *, const char *, const posix_spawn_file_actions_t *,
+                     const posix_spawnattr_t *, char *const *, char *const *);
+spawn_fn __mac_blue_posix_spawn, __mac_blue_posix_spawnp;
+struct spawn_x {
+  spawn_fn *fn;
+  pid_t *pid;
+  const char *path;
+  const posix_spawn_file_actions_t *actions;
+  const posix_spawnattr_t *attr;
+  char *const *argv, *const *envp;
+  int r;
+};
+static void spawn_t(void *p) {
+  struct spawn_x *x = p;
+  x->r = x->fn(x->pid, x->path, x->actions, x->attr, x->argv, x->envp);
+}
+static int spawn_all(struct spawn_x x) {
+  for (;;) {
+    if (__mac_mp_on_task())
+      __mac_blue_call(spawn_t, &x);
+    else
+      spawn_t(&x);
+    if (x.r != SPAWN_MORE)
+      return x.r;
+    if (__mac_mp_on_task()) {
+      /* The next piece must not be asked for at once: the main thread runs
+         requests until there are none (mp.c's service), and a task goes
+         before it, so it would never come to its WaitNextEvent. */
+      struct timespec nap = {0, 3000000};
+      nanosleep(&nap, NULL);
+    } else if (__mac_on_main())
+      __mac_idle();
+    else
+      __mac_wait();
+  }
+}
+int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *a,
+                const posix_spawnattr_t *restrict attr, char *const argv[restrict],
+                char *const envp[restrict]) {
+  struct spawn_x x = {__mac_blue_posix_spawn, pid, path, a, attr, argv, envp, 0};
+  return spawn_all(x);
+}
+int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *a,
+                 const posix_spawnattr_t *restrict attr, char *const argv[restrict],
+                 char *const envp[restrict]) {
+  struct spawn_x x = {__mac_blue_posix_spawnp, pid, file, a, attr, argv, envp, 0};
+  return spawn_all(x);
 }
 #endif
 

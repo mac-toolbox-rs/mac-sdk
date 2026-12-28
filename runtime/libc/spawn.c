@@ -11,7 +11,9 @@
  * start, or died at its start: waitpid gives SIGKILL, as for one that dies later.
  *
  * These calls run on the main thread, or in a proxy when an MP task makes
- * them (routes.txt).
+ * them (routes.txt). A start that has to copy the program first takes many
+ * turns of the main thread: it gives SPAWN_MORE until then, and route.c asks
+ * again.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -409,8 +411,11 @@ static int find_app(const char *path, FSSpec *spec, unsigned short *flags) {
 
 static int launch(FSSpec *spec, unsigned short flags, LaunchFlags more, void *params,
                   ProcessSerialNumber *psn) {
+  extern void (*__mac_memory_unread)(void); /* pool.c */
   LaunchParamBlockRec pb;
   OSErr err;
+  if (__mac_memory_unread) /* the new program may need it, and this one often only waits for it */
+    __mac_memory_unread();
   memset(&pb, 0, sizeof pb);
   pb.launchBlockID = extendedBlock;
   pb.launchEPBLength = extendedBlockLen;
@@ -494,49 +499,100 @@ static unsigned size_flags(const FSSpec *spec) {
   return r;
 }
 
-/* Copies one fork: 0 or an OSErr. */
-static OSErr copy_fork(short from, short to, char *buf, long size) {
-  OSErr err = noErr, w;
-  while (err == noErr) {
-    long n = size;
-    err = FSRead(from, &n, buf);
-    if (n == 0)
-      break;
-    if ((w = FSWrite(to, &n, buf)) != noErr)
-      return w;
-  }
-  return err == eofErr ? noErr : err;
+/* ---- copies of a running program ---- */
+
+/* The copy that is being made. It takes many turns of the main thread, about
+   a tick each, so that the other programs run in between: a program of 16 MB takes
+   seconds on an old disk. Whoever asks for a program meanwhile goes on with it. */
+static struct {
+  char *buf;                    /* NULL: none is being made */
+  short from, to;               /* the open files, of this fork: */
+  int fork, place;
+  FSSpec source, copy;
+  FInfo info;
+} copying;
+/* The places (free_copy) that failed for this start, a bit each, and why. */
+static int bad_places;
+static OSErr bad_why;
+
+static OSErr copy_open(void) {
+  const FSSpec *a = &copying.source, *b = &copying.copy;
+  OSErr err = copying.fork ? HOpenRF(a->vRefNum, a->parID, a->name, fsRdPerm, &copying.from)
+                           : HOpenDF(a->vRefNum, a->parID, a->name, fsRdPerm, &copying.from);
+  if (err != noErr)
+    return err;
+  err = copying.fork ? HOpenRF(b->vRefNum, b->parID, b->name, fsRdWrPerm, &copying.to)
+                     : HOpenDF(b->vRefNum, b->parID, b->name, fsRdWrPerm, &copying.to);
+  if (err != noErr)
+    FSClose(copying.from);
+  return err;
 }
 
-static OSErr copy_file(const FSSpec *from, const FSSpec *to, const FInfo *info) {
-  enum { SIZE = 65536 };
-  char *buf = malloc(SIZE);
-  int fork;
-  OSErr err = buf ? noErr : memFullErr;
-  if (err == noErr)
-    err = HCreate(to->vRefNum, to->parID, to->name, info->fdCreator, 'temp');
-  for (fork = 0; err == noErr && fork < 2; fork++) {
-    short a, b;
-    err = fork ? HOpenRF(from->vRefNum, from->parID, from->name, fsRdPerm, &a)
-               : HOpenDF(from->vRefNum, from->parID, from->name, fsRdPerm, &a);
-    if (err != noErr)
-      break;
-    err = fork ? HOpenRF(to->vRefNum, to->parID, to->name, fsRdWrPerm, &b)
-               : HOpenDF(to->vRefNum, to->parID, to->name, fsRdWrPerm, &b);
-    if (err == noErr) {
-      err = copy_fork(a, b, buf, SIZE);
-      FSClose(b);
+enum { COPY_SIZE = 65536, COPY_TURN = 15000 /* microseconds */ };
+
+/* Its type is 'temp' until it is whole. */
+static OSErr copy_start(const FSSpec *from, const FSSpec *to, const FInfo *info, int place) {
+  char *buf = malloc(COPY_SIZE);
+  OSErr err = buf ? HCreate(to->vRefNum, to->parID, to->name, info->fdCreator, 'temp') : memFullErr;
+  if (err == noErr) {
+    copying.source = *from;
+    copying.copy = *to;
+    copying.info = *info;
+    copying.fork = 0;
+    copying.place = place;
+    if ((err = copy_open()) != noErr)
+      HDelete(to->vRefNum, to->parID, to->name);
+  }
+  if (err != noErr)
+    free(buf);
+  else
+    copying.buf = buf;
+  return err;
+}
+
+/* Goes on with the copy for about a tick. Gives 1 when there is more to do,
+   0 when it is whole, or the OSErr that ended it. */
+static int copy_more(void) {
+  const FSSpec *to = &copying.copy;
+  /* Not TickCount: it stands still while the disk keeps interrupts out. */
+  unsigned long long start = __mac_microseconds();
+  int is_open = 1;
+  OSErr err;
+  do {
+    long n = COPY_SIZE;
+    OSErr w = noErr;
+    err = FSRead(copying.from, &n, copying.buf);
+    if (n > 0 && (err == noErr || err == eofErr))
+      w = FSWrite(copying.to, &n, copying.buf);
+    if (w != noErr)
+      err = w;
+    else if (err == eofErr) {
+      is_open = 0;
+      FSClose(copying.from);
+      err = FSClose(copying.to);
+      if (err == noErr && copying.fork++ == 0) {
+        err = copy_open();
+        is_open = err == noErr;
+      } else if (err == noErr) { /* a whole copy: only now a program */
+        copying.info.fdFlags = 0;
+        err = HSetFInfo(to->vRefNum, to->parID, to->name, &copying.info);
+        if (err == noErr) {
+          free(copying.buf);
+          copying.buf = NULL;
+          return 0;
+        }
+      }
     }
-    FSClose(a);
+  } while (err == noErr && __mac_microseconds() - start < COPY_TURN);
+  if (err == noErr)
+    return 1;
+  if (is_open) {
+    FSClose(copying.from);
+    FSClose(copying.to);
   }
-  free(buf);
-  if (err == noErr) {           /* a whole copy: only now a program */
-    FInfo f = *info;
-    f.fdFlags = 0;
-    err = HSetFInfo(to->vRefNum, to->parID, to->name, &f);
-  } else if (err != dupFNErr) {
-    HDelete(to->vRefNum, to->parID, to->name);
-  }
+  HDelete(to->vRefNum, to->parID, to->name);
+  free(copying.buf);
+  copying.buf = NULL;
   return err;
 }
 
@@ -544,7 +600,8 @@ static OSErr copy_file(const FSSpec *from, const FSSpec *to, const FInfo *info) 
    gives that process. So a tool that runs already is launched from a copy,
    in the Temporary Items folder (which the Mac empties when it starts), or
    beside the tool when that volume is locked. A copy that is there and not
-   running is used again. Changes *spec to the copy. */
+   running is used again. Changes *spec to the copy, or gives SPAWN_MORE when
+   the copy takes longer: the start is to be asked for again (route.c). */
 static int free_copy(FSSpec *spec) {
   ProcessSerialNumber psn;
   CInfoPBRec pb;
@@ -552,8 +609,16 @@ static int free_copy(FSSpec *spec) {
   FSSpec to;
   Str255 name;
   unsigned long tag;
-  int place, n;
+  int place, n, more;
   OSErr err;
+  if (copying.buf) {
+    if ((more = copy_more()) > 0)
+      return SPAWN_MORE;
+    if (more < 0) {
+      bad_places |= 1 << copying.place;
+      bad_why = (OSErr)more;
+    }
+  }
   memcpy(name, spec->name, sizeof spec->name);
   memset(&pb, 0, sizeof pb);
   pb.hFileInfo.ioNamePtr = name;
@@ -570,6 +635,8 @@ static int free_copy(FSSpec *spec) {
         (unsigned long)pb.hFileInfo.ioDirID * 31;
   for (place = 0; place < 2; place++) {
     static const char hex[] = "0123456789abcdef";
+    if (bad_places >> place & 1)
+      continue;
     if (place) {
       to.vRefNum = spec->vRefNum;
       to.parID = spec->parID;
@@ -587,17 +654,31 @@ static int free_copy(FSSpec *spec) {
       to.name[0] = (unsigned char)k;
       if (running(&to, &psn))
         continue;
-      if (HGetFInfo(to.vRefNum, to.parID, to.name, &info) == noErr && info.fdType == 'temp')
-        HDelete(to.vRefNum, to.parID, to.name); /* not finished */
-      HGetFInfo(spec->vRefNum, spec->parID, spec->name, &info);
-      err = copy_file(spec, &to, &info);
-      if (err == noErr || err == dupFNErr) {
+      err = HGetFInfo(to.vRefNum, to.parID, to.name, &info);
+      if (err == noErr && info.fdType != 'temp') {
         *spec = to;
+        bad_places = 0;
+        bad_why = noErr;
         return 0;
       }
+      if (err == noErr && HDelete(to.vRefNum, to.parID, to.name) != noErr)
+        continue;               /* another program is making this one */
+      err = HGetFInfo(spec->vRefNum, spec->parID, spec->name, &info);
+      if (err == noErr)
+        err = copy_start(spec, &to, &info, place);
+      if (err == dupFNErr)
+        continue;
+      if (err == noErr)
+        return SPAWN_MORE;
+      bad_why = err;
       break;                    /* this volume is locked or full */
     }
   }
+  err = bad_why;
+  bad_places = 0;
+  bad_why = noErr;
+  if (err == dskFulErr)
+    return ENOSPC;
   return EAGAIN;
 }
 
