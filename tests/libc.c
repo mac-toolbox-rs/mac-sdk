@@ -253,7 +253,20 @@ static void check_at(void) {
     check("stamp: open leaves it", f >= 3 && close(f) == 0 && stat("atdir/stamp", &st) == 0 && st.st_mtime == 1000000000);
     f = open("atdir/stamp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     check("stamp: emptied again", f >= 3 && close(f) == 0 && stat("atdir/stamp", &st) == 0 && st.st_mtime != 1000000000 &&
-                                      st.st_size == 0 && unlink("atdir/stamp") == 0);
+                                      st.st_size == 0);
+    {
+      /* the library's date is never older than one that the Mac gave before */
+      struct stat mac;
+      int i, older = 0;
+      for (i = 0; i < 30; i++) {
+        f = open("atdir/mac", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        older += write(f, "x", 1) != 1 || close(f) != 0 || stat("atdir/mac", &mac) != 0;
+        close(open("atdir/stamp", O_WRONLY | O_TRUNC));
+        older += stat("atdir/stamp", &st) != 0 || st.st_mtime < mac.st_mtime;
+        usleep(37000);
+      }
+      check("stamp: not older than the Mac's dates", older == 0 && unlink("atdir/mac") == 0 && unlink("atdir/stamp") == 0);
+    }
   }
   check("open folder for writing", open("atdir", O_WRONLY) < 0 && errno == EISDIR);
   fd = openat(dfd, "f.txt", O_WRONLY | O_CREAT, 0644);

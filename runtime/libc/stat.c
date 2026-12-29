@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
+#include <OSUtils.h>
 #include "macos.h"
 #include "mp.h"
 
@@ -38,10 +39,19 @@ unsigned long __mac_time_to_date(long long t) {
   return (unsigned long)(t + (long long)MAC_EPOCH + __mac_gmt_delta());
 }
 
-/* The current time as a Mac date. time() reads no Toolbox clock in MP
-   mode (time.c), so a task may call it. */
+/* The current time as a Mac date, from the counter that the File Manager
+   takes its dates from. time() counts from the second in which the program
+   started and can be nearly one behind: a file dated with it would be older
+   than one that was written before. A task may not call GetDateTime, but it
+   can read the counter (the low-memory global Time). */
 static unsigned long date_now(void) {
-  return __mac_time_to_date((long long)time(NULL));
+  unsigned long date;
+#if defined(__powerpc__)
+  if (__mac_mp_on_task())
+    return *(volatile unsigned long *)0x020C;
+#endif
+  GetDateTime(&date);
+  return date;
 }
 
 /* Gives the reference number of the volume that the full Mac path name
