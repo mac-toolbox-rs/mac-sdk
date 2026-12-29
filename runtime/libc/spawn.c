@@ -12,12 +12,11 @@
  *
  * These calls run on the main thread, or in a proxy when an MP task makes
  * them (routes.txt). A start that has to copy the program first takes many
- * turns of the main thread: it gives SPAWN_MORE until then, and route.c asks
- * again.
+ * turns of the main thread: it gives SPAWN_MORE until then, and route.c (on
+ * 68k posix_spawn below) asks again.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -40,6 +39,9 @@
 #include "proc.h"
 
 extern char **environ;
+#if defined(__m68k__)
+extern unsigned long (*__mac_memory_reclaim)(unsigned long n); /* pool.c */
+#endif
 
 /* LaunchApplication's flags that the headers do not have */
 enum { kLaunchDontSwitch = 0x0200, kLaunchNoFileFlags = 0x0800 };
@@ -469,7 +471,34 @@ static int launch(FSSpec *spec, unsigned short flags, LaunchFlags more, void *pa
   pb.launchControlFlags = (LaunchFlags)(launchContinue | more);
   pb.launchAppSpec = spec;
   pb.launchAppParameters = params;
+#if defined(__m68k__)
+  {
+    /* With little memory, code that programs keep though they do not run it
+       makes room (segment68.c): this one's at once, the others' at their next
+       wait. */
+    struct sh_table *t = __mac_sh_table(0);
+    EventRecord ev;
+    int turns;
+    if (TempFreeMem() < 3L << 20) {
+      if (t)
+        t->wanted++;
+      if (__mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+    }
+    err = LaunchApplication(&pb);
+    for (turns = 0; (err == memFullErr || err == -605 /* memFragErr */) && turns < 6; turns++) {
+      if (!turns && t)
+        t->wanted++;
+      if (!turns && __mac_memory_reclaim)
+        __mac_memory_reclaim(0x7FFFFFFF);
+      else if (__mac_on_main())
+        WaitNextEvent(0, &ev, 1, NULL);
+      err = LaunchApplication(&pb);
+    }
+  }
+#else
   err = LaunchApplication(&pb);
+#endif
   *psn = pb.launchProcessSN;
   switch (err) {
   case noErr: return 0;
@@ -570,6 +599,29 @@ static OSErr copy_open(void) {
     return err;
   err = copying.fork ? HOpenRF(b->vRefNum, b->parID, b->name, fsRdWrPerm, &copying.to)
                      : HOpenDF(b->vRefNum, b->parID, b->name, fsRdWrPerm, &copying.to);
+#if defined(__m68k__)
+  /* Not the segments of a 68k program (segment68.c), which are most of it: the
+     copy's data fork only says where they are. Not for a copy beside the
+     program, which stays when the program goes. */
+  if (err == noErr && !copying.fork && !copying.place) {
+    struct __attribute__((packed)) {
+      long magic;
+      FSSpec original;
+    } at;
+    long n = 4;
+    if (FSRead(copying.from, &n, &at) == noErr && at.magic == 'SEG8') {
+      at.magic = 'SEGF';
+      at.original = *a;
+      n = sizeof at;
+      err = FSWrite(copying.to, &n, &at);
+      SetFPos(copying.from, fsFromLEOF, 0);
+    } else {
+      SetFPos(copying.from, fsFromStart, 0);
+    }
+    if (err != noErr)
+      FSClose(copying.to);
+  }
+#endif
   if (err != noErr)
     FSClose(copying.from);
   return err;
@@ -932,7 +984,7 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
   short vref;
   long dir;
   if (!t)
-    return ENOSYS;
+    return __mac_has_processes() ? ENOMEM : ENOSYS;
   e = find_app(path, &spec, &fflags);
   if (e == ENOEXEC)
     return spawn_script(pid, path, a, argv, envp, depth);
@@ -1065,12 +1117,22 @@ out:
   return e;
 }
 
+/* Asks again as long as the program is being copied. On PowerPC route.c does
+   that, which knows the tasks; on 68k there is no route.c. */
+#if defined(__m68k__)
+#define UNTIL_COPIED(e, call)                                                  \
+  while (((e) = (call)) == SPAWN_MORE)                                         \
+  __mac_wait()
+#else
+#define UNTIL_COPIED(e, call) (e) = (call)
+#endif
+
 int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *a,
                 const posix_spawnattr_t *restrict attr, char *const argv[restrict],
                 char *const envp[restrict]) {
   int was = errno, e;
   (void)attr;
-  e = spawn(pid, path, a ? *a : NULL, argv, envp, 0);
+  UNTIL_COPIED(e, spawn(pid, path, a ? *a : NULL, argv, envp, 0));
   errno = was;
   return e;
 }
@@ -1110,7 +1172,7 @@ int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spa
                  char *const envp[restrict]) {
   int was = errno, e;
   (void)attr;
-  e = spawn_in_path(pid, file, a ? *a : NULL, argv, envp, 0);
+  UNTIL_COPIED(e, spawn_in_path(pid, file, a ? *a : NULL, argv, envp, 0));
   errno = was;
   return e;
 }
@@ -1449,4 +1511,3 @@ int mac_open(const char *app, char *const docs[]) {
   }
   return launch(&spec, flags, kLaunchNoFileFlags, NULL, &psn);
 }
-#endif

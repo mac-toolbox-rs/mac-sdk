@@ -129,10 +129,9 @@ library opens a PPC Toolbox session with the name of the file:
 other threads run. When all write ends close, a read gives 0. When all
 read ends close, a write fails with `EPIPE`. `fstat` gives `S_IFIFO`.
 
-On PowerPC a program that `posix_spawn` starts can have an end of a pipe
-(see [Starting programs](posix.md#starting-programs)). Programs that were
-not started so, and programs on 68k, use a named pipe or an `AF_UNIX`
-socket.
+A program that `posix_spawn` starts can have an end of a pipe (see
+[Starting programs](posix.md#starting-programs)). Programs that were not
+started so use a named pipe or an `AF_UNIX` socket.
 
 ## Tests
 

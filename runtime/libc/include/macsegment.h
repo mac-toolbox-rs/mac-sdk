@@ -1,4 +1,4 @@
-/* Segments: the code of a PowerPC program that is in memory only when it is
+/* Segments: the code of a program that is in memory only when it is
  * used. `pef-ld --segment-size KB` makes them; docs/segments.md describes
  * them. A program without segments has no use for this header.
  *

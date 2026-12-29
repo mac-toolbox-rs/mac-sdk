@@ -201,9 +201,6 @@ static void check_posix(void) {
                            sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_IGN);
     check("pipe", pipe(fds) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
     check("no groups", getgroups(0, NULL) == 0);
-#ifndef __powerpc__             /* tests/fork.c */
-    check("fork fails", fork() < 0 && errno == ENOSYS);
-#endif
     check("getppid, getpgrp, getpgid", getppid() == 1 && getpgrp() == getpid() && getpgid(0) == getpid());
     check("lchown", lchown("no such file", 0, 0) < 0 && errno == ENOENT);
     check("waitpid fails", waitpid(1, NULL, 0) < 0 && errno == ECHILD);
@@ -324,6 +321,7 @@ __attribute__((noinline)) static void check_names(void) { /* main has its 32 KB 
 #define E_ACUTE "\xC3\xA9"
   char was[1024], buf[1024], want[1100], name[32 * 2 + 3];
   unsigned char mac[256];
+  int made;
   struct stat st;
   int i, bad = 0;
   mkdir("n", 0755);
@@ -374,12 +372,21 @@ __attribute__((noinline)) static void check_names(void) { /* main has its 32 KB 
   check("no such name", open("n/" NIHON, O_RDONLY) < 0 && errno == ENOENT &&
                             stat(NIHON, &st) < 0 && errno == ENOENT &&
                             open("n/" NIHON "/a", O_WRONLY | O_CREAT, 0644) < 0 && errno == ENOENT);
-  check("no such name can be made", open("n/" NIHON, O_WRONLY | O_CREAT, 0644) < 0 && errno == EILSEQ &&
-                                        open(NIHON, O_WRONLY | O_CREAT, 0644) < 0 && errno == EILSEQ &&
-                                        mkdir("n/" NIHON, 0755) < 0 && errno == EILSEQ);
-  check("nor given", make("n/a") && rename("n/a", "n/" NIHON) < 0 && errno == EILSEQ &&
-                         rename("n/" NIHON, "n/b") < 0 && errno == ENOENT && only("n", "a") &&
-                         unlink("n/a") == 0);
+  made = open("n/" NIHON, O_WRONLY | O_CREAT, 0644);
+  if (made < 0)
+    made = 0;
+  if (made) { /* 68k: the library keeps the names itself (longname.c) */
+    check("a name that MacRoman lacks", close(made) == 0 && only("n", NIHON) && mkdir("n/" NIHON, 0755) < 0 && errno == EEXIST);
+    check("rename to it and from it", rename("n/" NIHON, "n/b") == 0 && only("n", "b") && rename("n/b", "n/" NIHON) == 0 &&
+                                          only("n", NIHON) && unlink("n/" NIHON) == 0);
+  } else {
+    check("no such name can be made", open("n/" NIHON, O_WRONLY | O_CREAT, 0644) < 0 && errno == EILSEQ &&
+                                          open(NIHON, O_WRONLY | O_CREAT, 0644) < 0 && errno == EILSEQ &&
+                                          mkdir("n/" NIHON, 0755) < 0 && errno == EILSEQ);
+    check("nor given", make("n/a") && rename("n/a", "n/" NIHON) < 0 && errno == EILSEQ &&
+                           rename("n/" NIHON, "n/b") < 0 && errno == ENOENT && only("n", "a") &&
+                           unlink("n/a") == 0);
+  }
   check("the end of the names", rmdir("n") == 0);
 }
 

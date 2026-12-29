@@ -1,6 +1,6 @@
 /* The Unix root: a folder of the Mac whose folders bin, etc, home, tmp, usr
  * and var are "/bin", "/etc", ... in POSIX paths, beside the volumes in "/".
- * path.c and dir.c use it. PowerPC only.
+ * path.c and dir.c use it.
  *
  * The folder is the one that the alias "Unix Root" in the system's Preferences
  * folder leads to; an alias still finds a folder that was moved or renamed. The
@@ -32,7 +32,6 @@
 #include "macspawn.h"
 #include "mp.h"
 
-#if defined(__powerpc__)
 #include <Aliases.h>
 #include <Folders.h>
 
@@ -169,7 +168,7 @@ static void read_owner(void) {
   pb.ioParam.ioPosMode = fsFromStart;
   pb.ioParam.ioPosOffset = 0;
   pb.ioParam.ioActCount = 0;
-  FMPB(PBReadSync, &pb);        /* eofErr for a short file */
+  FMPB(PBReadSync, (ParmBlkPtr)&pb);        /* eofErr for a short file */
   for (n = 0; n < (unsigned long)pb.ioParam.ioActCount && line[n] != ':'; n++)
     if ((unsigned char)line[n] <= ' ' || line[n] == '/')
       break;
@@ -177,7 +176,7 @@ static void read_owner(void) {
     memcpy(root.owner, line, n);
     root.owner[n] = 0;
   }
-  FMPB(PBCloseSync, &pb);
+  FMPB(PBCloseSync, (ParmBlkPtr)&pb);
 }
 
 static void read_names(void *unused) {
@@ -263,12 +262,10 @@ const char *__mac_root_nth(unsigned i) {
 }
 
 const unsigned char *__mac_root_tmp(void) { return state > 0 && root.tmp_path[0] ? root.tmp_path : NULL; }
-#endif
 
 /* Who this program runs for: a server's session's user, or who is at the Mac,
  * the owner or a user of Multiple Users. */
 static void user_entry(struct passwd *pw, char *home, char *name) {
-#if defined(__powerpc__)
   const char *s;
   if (__mac_root()) {
     if (__mac_mp_on_task())
@@ -284,7 +281,6 @@ static void user_entry(struct passwd *pw, char *home, char *name) {
       strcpy(name, root.user);
     strcat(strcpy(home, "/home/"), name);
   }
-#endif
   memset(pw, 0, sizeof *pw);
   pw->pw_name = name;
   pw->pw_uid = getuid();
@@ -313,7 +309,6 @@ int getpwuid_r(uid_t uid, struct passwd *pw, char *buf, size_t size, struct pass
 int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, struct passwd **result) {
   int e = getpwuid_r(getuid(), pw, buf, size, result);
   if (*result && strcmp(pw->pw_name, name) != 0) {
-#if defined(__powerpc__)
     /* the others who have a home here */
     const struct __mac_root *r = __mac_root();
     if (r && strlen(name) < NAME_SIZE && (strcmp(name, r->owner) == 0 || mac_user_account(name))) {
@@ -321,7 +316,6 @@ int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, stru
       strcat(strcpy(pw->pw_dir, "/home/"), name);
       return 0;
     }
-#endif
     *result = NULL;
   }
   return e;
@@ -329,23 +323,17 @@ int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, stru
 
 /* macspawn.h */
 void mac_unix_root_again(void) {
-#if defined(__powerpc__)
   __mac_root_again();
-#endif
 }
 
-#if defined(__powerpc__)
 static void look_for_root(void *r) { *(const struct __mac_root **)r = __mac_root(); }
-#endif
 
 const char *mac_unix_root(void) {
   static char path[255 * 3 + 1];
   const struct __mac_root *r;
-#if defined(__powerpc__)
   if (__mac_mp_on_task())
     __mac_blue_call(look_for_root, &r);
   else
-#endif
     r = __mac_root();
   if (!r)
     return NULL;

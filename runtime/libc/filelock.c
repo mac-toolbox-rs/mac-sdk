@@ -17,7 +17,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <string.h>
 #include <MacMemory.h>
@@ -26,10 +25,13 @@
 #include "mp.h"
 #include "proc.h"
 
-#define SH_LOCK_SELECTOR 'cRpl'
+#define SH_LOCK_SELECTOR SH_SEL('cRpl', 'cR6l')
 #define SH_LOCK_MAGIC 0x63526C31UL /* 'cRl1' */
 enum { SH_LOCKS = 256 };
 
+#if defined(__m68k__)
+#pragma pack(push, 2)          /* as in proc.h */
+#endif
 struct sh_lock {
   unsigned long pid;            /* the program that asked; 0: free */
   unsigned long pid_high;
@@ -44,6 +46,10 @@ struct sh_locks {
   volatile long lk;
   struct sh_lock l[SH_LOCKS];
 };
+
+#if defined(__m68k__)
+#pragma pack(pop)
+#endif
 
 int __mac_locks_used;
 
@@ -282,6 +288,3 @@ void __mac_lock_moved(void *from, struct sh_file *to) {
     }
   UNLOCK();
 }
-#else
-typedef int not_empty;
-#endif
