@@ -210,6 +210,14 @@ int stat(const char *restrict path, struct stat *restrict st) {
   err = __mac_cat_info(path, &pb, name);
   if (err != noErr)
     return fail(err);
+  if (pb.hFileInfo.ioVRefNum == 0 && __mac_has_hfs()) {
+    /* A name in the default folder: the File Manager leaves the 0 that asked
+       for it. Give the volume's own number, as fstat does. */
+    HParamBlockRec vol;
+    memset(&vol, 0, sizeof vol);
+    if (FMPB(PBHGetVInfoSync, &vol) == noErr)
+      pb.hFileInfo.ioVRefNum = vol.volumeParam.ioVRefNum;
+  }
   fill_stat(&pb, st);
   return 0;
 }
