@@ -469,7 +469,7 @@ int open(const char *path, int flags, ...) {
   Str255 name;
   HParamBlockRec pb;
   OSErr err;
-  int fd, acc = flags & O_ACCMODE, rsrc, made, exec = 0;
+  int fd, acc = flags & O_ACCMODE, rsrc, made, exec = 0, touch = 0;
   char file[PATH_MAX];
   size_t len = fork_suffix(path, &rsrc);
   short vref;
@@ -545,8 +545,10 @@ int open(const char *path, int flags, ...) {
         return fail(err);
     } else if (err != noErr) {
       return fail(err);
-    } else if (exec) {
-      __mac_set_exec(name, 1);
+    } else {
+      made = 1;
+      if (exec)
+        __mac_set_exec(name, 1);
     }
   }
   memset(&pb, 0, sizeof pb);
@@ -583,6 +585,9 @@ int open(const char *path, int flags, ...) {
     ParamBlockRec eb;
     memset(&eb, 0, sizeof eb);
     eb.ioParam.ioRefNum = pb.ioParam.ioRefNum;
+    /* An empty file does not change, so the Mac leaves its date. For POSIX
+       it is written now: programs mark a time so ("> stamp" in makefiles). */
+    touch = !made && FMPB(PBGetEOFSync, &eb) == noErr && !eb.ioParam.ioMisc;
     eb.ioParam.ioMisc = 0;
     err = FMPB(PBSetEOFSync, &eb);
     if (err != noErr) {
@@ -593,6 +598,11 @@ int open(const char *path, int flags, ...) {
     }
   }
   fd = install(pb.ioParam.ioRefNum, NULL, NULL, flags);
+  if (fd >= 0 && touch) {
+    int was = errno;
+    futimens(fd, NULL);
+    errno = was;
+  }
   if (fd < 0) {
     ParamBlockRec cb;
     memset(&cb, 0, sizeof cb);

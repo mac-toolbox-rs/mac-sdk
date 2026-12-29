@@ -241,6 +241,17 @@ static void check_at(void) {
                                pread(f, &c, 1, 1000) == 1 && c == 'z');
     check("seek: done", close(f) == 0 && unlink("atdir/seek") == 0);
   }
+  {
+    /* "> stamp" on an empty file writes its date; without O_TRUNC it stays */
+    int f = open("atdir/stamp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    check("stamp: an old date", f >= 3 && close(f) == 0 && utimes("atdir/stamp", tv) == 0 &&
+                                    stat("atdir/stamp", &st) == 0 && st.st_mtime == 1000000000);
+    f = open("atdir/stamp", O_WRONLY);
+    check("stamp: open leaves it", f >= 3 && close(f) == 0 && stat("atdir/stamp", &st) == 0 && st.st_mtime == 1000000000);
+    f = open("atdir/stamp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    check("stamp: emptied again", f >= 3 && close(f) == 0 && stat("atdir/stamp", &st) == 0 && st.st_mtime != 1000000000 &&
+                                      st.st_size == 0 && unlink("atdir/stamp") == 0);
+  }
   check("open folder for writing", open("atdir", O_WRONLY) < 0 && errno == EISDIR);
   fd = openat(dfd, "f.txt", O_WRONLY | O_CREAT, 0644);
   check("openat", fd >= 3 && write(fd, "abcdef", 6) == 6 && close(fd) == 0 &&
