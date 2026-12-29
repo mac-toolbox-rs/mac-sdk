@@ -501,11 +501,12 @@ void __mac_sigpipe(void) {
 
 /* ---- the main thread's waits ---- */
 
-/* The Event Manager needs an initialised QuickDraw. */
+/* The Event Manager needs an initialised QuickDraw. A 68k program starts with
+   -1 where InitGraf puts the address of thePort. */
 void __mac_need_quickdraw(void) {
   static QDGlobals qd_globals;
   long *a5 = *(long **)0x904;
-  if (a5 && !*a5)
+  if (a5 && (!*a5 || *a5 == -1))
     InitGraf(&qd_globals.thePort);
 }
 

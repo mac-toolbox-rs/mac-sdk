@@ -426,8 +426,13 @@ static unsigned char *read_list(short vref, long dir, long *size) {
     long n = pb.hFileInfo.ioFlLgLen;
     free(known.data);
     known.data = malloc((size_t)n + 1);
-    if (!known.data || HOpen(vref, dir, list_name, fsRdPerm, &ref) != noErr)
+    if (!known.data)
       return NULL;
+    if (HOpen(vref, dir, list_name, fsRdPerm, &ref) != noErr) {
+      free(known.data); /* or it would count as the list of the folder before */
+      known.data = NULL;
+      return NULL;
+    }
     if (FSRead(ref, &n, known.data) != noErr) {
       free(known.data);
       known.data = NULL;

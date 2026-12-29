@@ -136,7 +136,7 @@ Plus volume Unicode; the library converts at its calls
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
 | `pipe`, `pipe2` | A pipe, also between programs (see [Starting programs](#starting-programs)), with a buffer of 64 KB on PowerPC and of 4096 bytes on 68k. See [Networking and pipes](network.md). |
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | See [Starting programs](#starting-programs). On 68k from System 7. |
-| `fork`, `vfork` | PowerPC only, and limited. See [fork](#fork). |
+| `fork`, `vfork` | Limited. See [fork](#fork). |
 | `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors (256 on PowerPC, 64 on 68k), and no other limit. No limit can be changed (`EPERM`). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
