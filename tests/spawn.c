@@ -1,5 +1,6 @@
-/* Checks posix_spawn, waitpid, kill and pipes between programs. PowerPC,
- * Mac OS 8.6 or later: run it on a Mac or in an emulator that runs Mac OS
+/* Checks posix_spawn, waitpid, kill and pipes between programs. PowerPC with
+ * Mac OS 8.6 or later, or 68k with System 7 or later: run it on a Mac or in
+ * an emulator that runs Mac OS
  * (tools/simppc.py starts no programs; tests/run.sh links this only). The
  * lines are in "spawn Output", next to the program; "all ok" is the last.
  *
@@ -388,11 +389,16 @@ static void interrupts(void) {
 }
 
 /* A stack whose size is not a multiple of 16 is aligned all the same. */
+#if defined(__m68k__)
+#define STACK_ALIGN 2
+#else
+#define STACK_ALIGN 16
+#endif
 static void *aligned(void *result) {
-  _Alignas(16) volatile char a[16];
+  _Alignas(STACK_ALIGN) volatile char a[16];
   size_t left = __mac_stack_free();
   a[0] = 0;
-  *(int *)result = ((unsigned long)__builtin_frame_address(0) & 15) == 0 && left > 50000 && left < 70001;
+  *(int *)result = ((unsigned long)__builtin_frame_address(0) & (STACK_ALIGN - 1)) == 0 && left > 50000 && left < 70001;
   return NULL;
 }
 
@@ -524,7 +530,9 @@ static void parent(void) {
 int main(int argc, char **argv) {
   if (argc > 1)
     return child(argc, argv);
-  self = argv[0];
+  self = realpath(argv[0], NULL); /* on 68k argv[0] is only the name */
+  if (!self)
+    self = argv[0];
   parent();
   printf(failed ? "FAILED\n" : "all ok\n");
   return failed;
