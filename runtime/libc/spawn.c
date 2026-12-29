@@ -210,10 +210,56 @@ static void show(unsigned long max) {
   }
 }
 
+/* SIGCHLD, when a child has ended and waitpid would give it. Like the other
+   signals it only runs a handler, on the main thread, at a wait or while
+   main runs in an MP task; waits do not end with EINTR for it. A handler
+   that waits (it writes to a pipe) comes back here: the children that end
+   then get their signal after it, since raise has set SIG_DFL meanwhile. */
+static void signal_ended(void) {
+  static unsigned long told[SH_PROCS], next;
+  static int busy;
+  struct sh_table *t = __mac_sh_table(0);
+  int i, late, some;
+  void (*was)(int);
+  if (busy)
+    return;
+  late = (long)(TickCount() - next) >= 0;
+  some = __atomic_exchange_n(&__mac_fork_ended, 0, __ATOMIC_ACQ_REL);
+  if (late)
+    next = TickCount() + 10;
+  for (i = 0; t && i < SH_PROCS; i++) {
+    struct sh_proc *p = &t->procs[i];
+    if (!p->state || !p->pid || p->parent != __mac_pid || told[i] == p->pid ||
+        (p->state != SH_EXITED && !late))
+      continue;
+    if (__mac_sh_gone(p->pid_high, p->pid)) {
+      told[i] = p->pid;
+      some = 1;
+    } else if (p->state == SH_EXITED) {
+      __mac_doze_not();         /* in a moment */
+    }
+  }
+  if (!some)
+    return;
+  was = signal(SIGCHLD, SIG_DFL);
+  if (was == SIG_DFL || was == SIG_ERR)
+    return;
+  signal(SIGCHLD, was);
+  if (was != SIG_IGN) {
+    busy = 1;
+    raise(SIGCHLD);
+    busy = 0;
+    __mac_doze_not();
+    __mac_signals++;
+  }
+}
+
 /* __mac_children: at every wait of the library's main thread. */
 static void serve(void) {
   static int busy;
   int was = errno;
+  signal_ended();
+  errno = was;
   if (!my_con || busy)
     return;
   busy = 1;
@@ -530,11 +576,12 @@ static unsigned size_flags(const FSSpec *spec) {
 
 /* ---- copies of a running program ---- */
 
-/* The copy that is being made. It takes many turns of the main thread, about
-   a tick each, so that the other programs run in between: a program of 16 MB takes
+/* The copy that is being made. It takes many turns of the main thread, a few
+   ticks each, so that the other programs run in between: a program of 16 MB takes
    seconds on an old disk. Whoever asks for a program meanwhile goes on with it. */
 static struct {
   char *buf;                    /* NULL: none is being made */
+  long size, piece;             /* of the buffer; how much of it is used at once */
   short from, to;               /* the open files, of this fork: */
   int fork, place;
   FSSpec source, copy;
@@ -580,18 +627,27 @@ static OSErr copy_open(void) {
   return err;
 }
 
-enum { COPY_SIZE = 65536, COPY_TURN = 15000 /* microseconds */ };
+/* The pieces get larger as long as the disk is fast. With 64 KB for each turn
+   the pauses took nearly all of the time: 15 s for the 18 MB of CMake on a
+   1.25 GHz G4, whose disk needs half a second. */
+enum { COPY_SIZE = 65536, COPY_MOST = 8 * COPY_SIZE, COPY_TURN = 50000 /* microseconds */ };
 
 /* Its type is 'temp' until it is whole. */
 static OSErr copy_start(const FSSpec *from, const FSSpec *to, const FInfo *info, int place) {
-  char *buf = malloc(COPY_SIZE);
-  OSErr err = buf ? HCreate(to->vRefNum, to->parID, to->name, info->fdCreator, 'temp') : memFullErr;
+  long size = COPY_MOST;
+  char *buf;
+  OSErr err;
+  while (!(buf = malloc((size_t)size)) && size > COPY_SIZE)
+    size /= 2;
+  err = buf ? HCreate(to->vRefNum, to->parID, to->name, info->fdCreator, 'temp') : memFullErr;
   if (err == noErr) {
     copying.source = *from;
     copying.copy = *to;
     copying.info = *info;
     copying.fork = 0;
     copying.place = place;
+    copying.size = size;
+    copying.piece = COPY_SIZE;
     if ((err = copy_open()) != noErr)
       HDelete(to->vRefNum, to->parID, to->name);
   }
@@ -602,7 +658,7 @@ static OSErr copy_start(const FSSpec *from, const FSSpec *to, const FInfo *info,
   return err;
 }
 
-/* Goes on with the copy for about a tick. Gives 1 when there is more to do,
+/* Goes on with the copy for a few ticks. Gives 1 when there is more to do,
    0 when it is whole, or the OSErr that ended it. */
 static int copy_more(void) {
   const FSSpec *to = &copying.copy;
@@ -611,11 +667,14 @@ static int copy_more(void) {
   int is_open = 1;
   OSErr err;
   do {
-    long n = COPY_SIZE;
+    long n = copying.piece;
     OSErr w = noErr;
+    unsigned long long began = __mac_microseconds();
     err = FSRead(copying.from, &n, copying.buf);
     if (n > 0 && (err == noErr || err == eofErr))
       w = FSWrite(copying.to, &n, copying.buf);
+    if (copying.piece < copying.size && __mac_microseconds() - began < COPY_TURN / 4)
+      copying.piece *= 2;
     if (w != noErr)
       err = w;
     else if (err == eofErr) {
@@ -782,6 +841,11 @@ static int strings_in(struct sh_proc *p, char *const argv[], char *const envp[],
   size_t n = 0;
   char *s;
   int i;
+  /* Where "/usr" and "/home" are (root.c) is no setting of the caller's:
+     a program that gives the new one an environment of its own means the
+     same files. */
+  static const char root[] = "UNIX_ROOT=";
+  const char *own = getenv("UNIX_ROOT");
   none[0] = (char *)path;
   none[1] = NULL;
   if (!argv || !argv[0])
@@ -791,9 +855,16 @@ static int strings_in(struct sh_proc *p, char *const argv[], char *const envp[],
   for (i = 0; argv[i]; i++)
     n += strlen(argv[i]) + 1;
   p->argc = i;
-  for (i = 0; envp && envp[i]; i++)
+  for (i = 0; envp && envp[i]; i++) {
     n += strlen(envp[i]) + 1;
+    if (strncmp(envp[i], root, sizeof root - 1) == 0)
+      own = NULL;
+  }
   p->envc = i;
+  if (own) {
+    n += sizeof root + strlen(own);
+    p->envc++;
+  }
   if (!p->strings || (unsigned long)GetPtrSize((Ptr)p->strings) < n) {
     if (p->strings)
       DisposePtr((Ptr)p->strings);
@@ -805,7 +876,12 @@ static int strings_in(struct sh_proc *p, char *const argv[], char *const envp[],
   s = p->strings;
   for (i = 0; argv[i]; i++, s += strlen(s) + 1)
     strcpy(s, argv[i]);
-  for (i = 0; i < p->envc; i++, s += strlen(s) + 1)
+  if (own) {
+    strcpy(s, root);
+    strcat(s, own);
+    s += strlen(s) + 1;
+  }
+  for (i = 0; envp && envp[i]; i++, s += strlen(s) + 1)
     strcpy(s, envp[i]);
   return 0;
 }
@@ -1166,7 +1242,17 @@ pid_t waitpid(pid_t pid, int *status, int options) {
       __mac_idle();
     else
       __mac_wait_woken();
+    if (__mac_thread_signal())
+      return -1;                /* EINTR */
   }
+}
+
+volatile int __mac_fork_ended;
+
+void __mac_fork_end(void) {
+  __mac_fork_ended = 1;
+  if (!__mac_children)
+    __mac_children = serve;
 }
 
 static struct sh_proc *child(pid_t pid) {

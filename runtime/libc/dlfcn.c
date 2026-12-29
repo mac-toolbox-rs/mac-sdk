@@ -15,8 +15,8 @@
  *
  * The Code Fragment Manager runs on the main thread, also for an MP task.
  *
- * Each dlopen of a plug-in gives a new copy of its data. dlclose removes the
- * plug-in, so nothing of it may be in use: a program whose plug-ins leave
+ * A plug-in that is open already is not loaded again: dlopen gives the same
+ * handle, and the last dlclose of it removes the plug-in, so nothing of it may be in use: a program whose plug-ins leave
  * thread-specific data destructors behind does not close them.
  *
  * Copyright (C) clang-retro contributors.
@@ -48,22 +48,56 @@ struct request {
   Ptr addr;
   OSErr err;
   Str255 text; /* the fragment that could not be prepared */
+  int again;   /* the plug-in was open already */
 };
+
+/* The plug-ins that are open. Only the main thread uses the list. */
+struct plugin {
+  struct plugin *next;
+  FSSpec spec;
+  CFragConnectionID conn;
+  int count;
+};
+static struct plugin *plugins;
 
 static void prepare(void *arg) {
   struct request *q = arg;
   Str255 path;
   FSSpec spec;
   Ptr entry;
+  struct plugin *p;
   q->text[0] = 0;
+  q->again = 0;
   if (__mac_path(q->name, path)) {
     q->err = fnfErr;
     return;
   }
   q->err = FSMakeFSSpec(0, 0, path, &spec);
-  if (q->err == noErr)
-    q->err = GetDiskFragment(&spec, 0, kCFragGoesToEOF, spec.name,
-                             kPrivateCFragCopy, &q->conn, &entry, q->text);
+  if (q->err != noErr)
+    return;
+  for (p = plugins; p; p = p->next)
+    if (p->spec.vRefNum == spec.vRefNum && p->spec.parID == spec.parID &&
+        EqualString(p->spec.name, spec.name, 0, 1)) {
+      p->count++;
+      q->conn = p->conn;
+      q->again = 1;
+      return;
+    }
+  if (!(p = malloc(sizeof *p))) {
+    q->err = memFullErr;
+    return;
+  }
+  q->err = GetDiskFragment(&spec, 0, kCFragGoesToEOF, spec.name,
+                           kPrivateCFragCopy, &q->conn, &entry, q->text);
+  if (q->err != noErr) {
+    free(p);
+    return;
+  }
+  p->next = plugins;
+  p->spec = spec;
+  p->conn = q->conn;
+  p->count = 1;
+  plugins = p;
 }
 
 static void find(void *arg) {
@@ -79,20 +113,69 @@ static void find(void *arg) {
   q->err = FindSymbol(q->conn, q->text, &q->addr, &cls);
 }
 
+/* Finds a shared library by its name: one of the system's, or one that this
+   process has already. */
+static void find_library(void *arg) {
+  struct request *q = arg;
+  Str255 name;
+  Ptr entry;
+  size_t n = strlen(q->name);
+  q->text[0] = 0;
+  if (n > 63) {
+    q->err = cfragNoLibraryErr;
+    return;
+  }
+  name[0] = (unsigned char)n;
+  memcpy(name + 1, q->name, n);
+  q->err = GetSharedLibrary(name, kPowerPCCFragArch, kReferenceCFrag, &q->conn,
+                            &entry, q->text);
+}
+
+/* The program as a library: a program that pef-ld linked with --plugin-host
+   exports the C library and names of its own. */
+static CFragConnectionID host(void) {
+  static CFragConnectionID conn;
+  if (!conn) {
+    struct request q;
+    q.name = "MacPluginHost";
+    __mac_blue_call(find_library, &q);
+    if (q.err == noErr)
+      conn = q.conn;
+  }
+  return conn;
+}
+
 static void close_it(void *arg) {
   struct request *q = arg;
+  struct plugin **at, *p;
+  q->err = noErr;
+  for (at = &plugins; (p = *at); at = &p->next)
+    if (p->conn == q->conn) {
+      if (--p->count)
+        return;
+      *at = p->next;
+      free(p);
+      break;
+    }
   q->err = CloseConnection(&q->conn);
 }
 #endif
 
 /* Gives a handle for the program when path is NULL, and else prepares a
-   plug-in. */
+   plug-in. A name without a slash that is no file is that of one of the
+   system's shared libraries, such as InterfaceLib. */
 void *dlopen(const char *path, int mode) {
   (void)mode;
   if (!path)
     return &program;
 #if defined(__powerpc__)
   struct request q;
+  if (!strchr(path, '/') && access(path, F_OK)) {
+    q.name = path;
+    __mac_blue_call(find_library, &q);
+    if (q.err == noErr)
+      return q.conn;
+  }
   if (access(path, F_OK)) {
     snprintf(dl_text, sizeof dl_text, "%.80s: no such file", path);
     dl_reason = dl_text;
@@ -100,8 +183,18 @@ void *dlopen(const char *path, int mode) {
   }
   q.name = path;
   __mac_blue_call(prepare, &q);
-  if (q.err == noErr)
-    return q.conn;
+  if (q.err == noErr) {
+    CFragConnectionID conn = q.conn;
+    if (q.again)
+      return conn;
+    /* A plug-in that has this function wants it called before all others: it
+       runs the constructors of the plug-in's C++ objects. */
+    q.name = "__mac_plugin_start";
+    __mac_blue_call(find, &q);
+    if (q.err == noErr)
+      ((void (*)(void))q.addr)();
+    return conn;
+  }
   if (q.text[0])
     snprintf(dl_text, sizeof dl_text, "%.80s: error %d in the fragment %.*s",
              path, q.err, q.text[0] > 63 ? 63 : q.text[0], q.text + 1);
@@ -118,15 +211,17 @@ void *dlopen(const char *path, int mode) {
    that of the descriptor, which is what a C function pointer holds. */
 void *dlsym(void *restrict handle, const char *restrict name) {
 #if defined(__powerpc__)
-  if (handle && handle != &program) {
+  CFragConnectionID conn =
+      handle && handle != &program ? (CFragConnectionID)handle : host();
+  if (conn) {
     struct request q;
     q.name = name;
-    q.conn = (CFragConnectionID)handle;
+    q.conn = conn;
     __mac_blue_call(find, &q);
     if (q.err == noErr)
       return q.addr;
-    snprintf(dl_text, sizeof dl_text, "the plug-in does not export %.100s",
-             name);
+    snprintf(dl_text, sizeof dl_text, "%s does not export %.100s",
+             conn == handle ? "the library" : "the program", name);
     dl_reason = dl_text;
     return NULL;
   }

@@ -245,6 +245,15 @@ static void check_unix(void) {
   check("unix connect", connect(c, (struct sockaddr *)&un, sizeof un) == 0);
   s = accept(l, NULL, NULL);
   check("unix accept", s >= 3);
+  {
+    int w = socket(AF_UNIX, SOCK_STREAM, 0), x = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0), y;
+    check("unix: one waits", connect(w, (struct sockaddr *)&un, sizeof un) == 0);
+    check("unix: the next would wait", connect(x, (struct sockaddr *)&un, sizeof un) < 0 && errno == EAGAIN);
+    y = accept(l, NULL, NULL);
+    close(y);
+    close(x);
+    close(w);
+  }
   /* A PPC write ends when the other end reads it, so the reader must be
      waiting: poll starts its read. */
   {
@@ -295,6 +304,14 @@ static void check_fifo(void) {
   pthread_join(t, &res);
   check("fifo writer", (long)res >= 3);
   close(fd);
+  {
+    int r = open("pipe", O_RDONLY | O_NONBLOCK), w = open("pipe", O_WRONLY), x;
+    check("fifo busy", r >= 3 && w >= 3);
+    x = open("pipe", O_WRONLY | O_NONBLOCK);
+    check("fifo: a second writer gets ENXIO", x < 0 && errno == ENXIO);
+    close(w);
+    close(r);
+  }
   unlink("pipe");
 }
 

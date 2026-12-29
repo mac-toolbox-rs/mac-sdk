@@ -339,6 +339,9 @@ long __mac_fd_tell(int fd);
 /* Opens a named pipe (unix.c). */
 int __mac_fifo_open(const char *path, int flags);
 
+/* fstat for the descriptor of a folder (at.c). */
+struct stat;
+int __mac_folder_stat(int fd, struct stat *st);
 /* Gives a descriptor for the folder at path (at.c), for openat and the
    other calls that take a folder descriptor. flags must be O_RDONLY
    (EISDIR otherwise). Gives -1 with errno set: ENOTDIR when path is not
@@ -354,11 +357,18 @@ void __mac_dir_set_fd(DIR *d, int fd);
 void __mac_wait(void);
 
 /* The descriptors that a program can have open (fd.c). */
+#if defined(__powerpc__)
+#define MAC_NFD 256
+#else
 #define MAC_NFD 64
+#endif
 
 /* pthread_kill (threadsig.c). A wait asks __mac_thread_signal: it runs the
    handlers of the signals for this thread and gives 1, with EINTR. */
 int __mac_thread_signal(void);
+/* Counts the handlers that have run for signals from outside the program
+   (posix.c), for pause. */
+extern volatile unsigned long __mac_signals;
 void __mac_thread_ended(void *thread);
 
 /* Calls fn, a function of the MPW C calling convention (68k), with

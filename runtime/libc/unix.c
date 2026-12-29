@@ -242,7 +242,25 @@ static int ux_accept(struct sock *k, struct sock *c, int nonblock) {
   return 0;
 }
 
-/* Connects to the port that the path of a names. */
+/* Tells if the port named by target is a socket of this program that does
+   not listen: no wait for it would end. */
+static int own_deaf(const PPCPortRec *target) {
+  struct ux *u;
+  for (u = live; u; u = u->next)
+    if (u->has_port && u->name.name[0] == target->name[0] &&
+        memcmp(u->name.name + 1, target->name + 1, target->name[0]) == 0)
+      return !u->informing;
+  return 0;
+}
+
+/* Connects to the port that the path of a names. A server that has a
+   connection which it has not accepted yet takes no other: this waits for it,
+   as connect does elsewhere when the backlog is full. The PPC Toolbox says
+   the same of a server that has not called listen; in another program that
+   is not to be told apart, and is waited for too. A named pipe's writer
+   (BUSY_REFUSED) does not wait here. */
+#define SERVER_BUSY_TICKS (5 * 60 * 60UL)
+#define BUSY_REFUSED (-1)
 static int ux_connect(struct sock *k, const struct sockaddr *a, socklen_t len, int nonblock) {
   static unsigned count;
   struct ux *u = k->impl;
@@ -250,7 +268,7 @@ static int ux_connect(struct sock *k, const struct sockaddr *a, socklen_t len, i
   PPCStartPBRec pb;
   PPCPortRec target;
   OSErr err;
-  (void)nonblock;
+  unsigned long since = TickCount();
   if (!path)
     return -1;
   if (k->connected) {
@@ -280,13 +298,23 @@ static int ux_connect(struct sock *k, const struct sockaddr *a, socklen_t len, i
       return -1;
   }
   port_name(&target, path);
-  memset(&pb, 0, sizeof pb);
-  pb.portRefNum = u->port;
-  pb.serviceType = ppcServiceRealTime;
-  pb.portName = &target;
-  pb.locationName = &u->here;
-  PPCStartAsync(&pb);
-  err = wait_call(&pb);
+  for (;;) {
+    memset(&pb, 0, sizeof pb);
+    pb.portRefNum = u->port;
+    pb.serviceType = ppcServiceRealTime;
+    pb.portName = &target;
+    pb.locationName = &u->here;
+    PPCStartAsync(&pb);
+    err = wait_call(&pb);
+    if (err != kNoInformErr || nonblock == BUSY_REFUSED || own_deaf(&target) ||
+        TickCount() - since > SERVER_BUSY_TICKS)
+      break;
+    if (nonblock) {
+      errno = EAGAIN;
+      return -1;
+    }
+    __mac_wait();
+  }
   if (err != noErr) {
     errno = ppc_errno(err);
     return -1;
@@ -674,7 +702,7 @@ int __mac_fifo_open(const char *path, int flags) {
       u->eof = 0;
     }
   } else {
-    while (ux_connect(k, (struct sockaddr *)&un, sizeof un, 0) < 0) {
+    while (ux_connect(k, (struct sockaddr *)&un, sizeof un, BUSY_REFUSED) < 0) {
       if (errno != ECONNREFUSED)
         goto fail;
       if (flags & O_NONBLOCK) {

@@ -510,8 +510,13 @@ int open(const char *path, int flags, ...) {
     CInfoPBRec ci;
     Str255 ciname;
     if (__mac_cat_info(path, &ci, ciname) == noErr) {
-      if (ci.hFileInfo.ioFlAttrib & 0x10)
+      if (ci.hFileInfo.ioFlAttrib & 0x10) {
+        if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
+          errno = EEXIST;
+          return -1;
+        }
         return __mac_dir_open(path, flags);
+      }
       if (flags & O_DIRECTORY) {
         errno = ENOTDIR;
         return -1;
@@ -1101,12 +1106,15 @@ off_t lseek(int fd, off_t offset, int whence) {
   if (!(o = use(fd)))
     return -1;
   if (o->ops) {
+    int null = o->ops == &null_ops;
     put(o);
+    if (null)
+      return 0;                 /* as on Unix */
     errno = ESPIPE;
     return -1;
   }
   OLOCK(o);
-  ELOCK(o); /* the length must not grow between GetEOF and SetEOF (file_io) */
+  ELOCK(o); /* the length must not change while SEEK_END reads it (file_io) */
   memset(&pb, 0, sizeof pb);
   pb.ioParam.ioRefNum = o->ref;
   err = FMPB(PBGetEOFSync, &pb);
@@ -1123,17 +1131,7 @@ off_t lseek(int fd, off_t offset, int whence) {
   if (err == noErr && (offset > 0x7FFFFFFF - pos || pos + offset < 0))
     err = 1;
   if (err == noErr) {
-    pos += (long)offset;
-    if (pos > eof) {
-      if ((o->flags & O_ACCMODE) == O_RDONLY) {
-        err = 1;
-      } else {
-        memset(&pb, 0, sizeof pb);
-        pb.ioParam.ioRefNum = o->ref;
-        pb.ioParam.ioMisc = (Ptr)pos;
-        err = FMPB(PBSetEOFSync, &pb);
-      }
-    }
+    pos += (long)offset; /* past the end too: a write there makes the file longer (file_io1) */
   }
   EUNLOCK(o);
   if (err == noErr)

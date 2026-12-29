@@ -137,7 +137,7 @@ Plus volume Unicode; the library converts at its calls
 | `pipe`, `pipe2` | A pipe, also between programs (see [Starting programs](#starting-programs)), with a buffer of 64 KB on PowerPC and of 4096 bytes on 68k. See [Networking and pipes](network.md). |
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | See [Starting programs](#starting-programs). On 68k from System 7. |
 | `fork`, `vfork` | PowerPC only, and limited. See [fork](#fork). |
-| `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors, and no other limit. No limit can be changed (`EPERM`). |
+| `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors (256 on PowerPC, 64 on 68k), and no other limit. No limit can be changed (`EPERM`). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
@@ -151,15 +151,16 @@ Plus volume Unicode; the library converts at its calls
 | `getsid` | The program is the only process of its session. |
 | `getrusage` | The user time is the time of `CLOCK_MONOTONIC`, because Mac OS does not count the processor time of a program. All other values are 0. |
 | `alarm` | It sends no signal and gives 0. |
-| `pause` | No signal comes from outside the program, so it waits for ever. Other threads continue to run. |
+| `pause` | It ends with `EINTR` when a handler has run for a signal from another program or for the end of a child (`SIGCHLD`). Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
 | `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
 | `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
 | `pthread_kill` | See [Threads](threads.md#functions). |
+| `socketpair` | Only `AF_UNIX` with `SOCK_STREAM`. Both ends stay in the program: a program that it starts cannot have one. |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |
-| `dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr` | `dlopen(NULL)` gives a handle for the program, in which `dlsym` finds no symbol. On PowerPC, `dlopen` prepares a plug-in that `pef-ld --shared` linked, with the Code Fragment Manager. To share its C library with the plug-in, link the program with `pef-ld --plugin-host tools/link/plugin-host.json`, and the plug-in with `--imports tools/link/plugin-host.json`. On 68k, all other `dlopen` calls fail. |
+| `dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr` | `dlopen(NULL)` gives a handle for the program, in which `dlsym` finds only what a program linked with `--plugin-host` exports. A name without a slash that is no file, such as `InterfaceLib`, opens that shared library of the system (PowerPC). A plug-in that is open already is not loaded again, and the last `dlclose` removes it. `dlopen` calls the plug-in's function `__mac_plugin_start`, if it exports one, before all others: it can run the constructors of C++ objects. On PowerPC, `dlopen` prepares a plug-in that `pef-ld --shared` linked, with the Code Fragment Manager. To share its C library with the plug-in, link the program with `pef-ld --plugin-host tools/link/plugin-host.json`, and the plug-in with `--imports tools/link/plugin-host.json`. On 68k, all other `dlopen` calls fail. |
 | `clock_gettime`, `clock_getres` | `CLOCK_MONOTONIC` and `CLOCK_REALTIME`. See [Clocks](#clocks). |
 | `getentropy` | It gives up to 256 random bytes. See [Random bytes](#random-bytes). |
 
@@ -251,7 +252,8 @@ use this library see each other's locks. They are advisory, as on Unix: a
 - The locks of a program that ended without the library's exit (a crash) are
   taken away when they stop another program.
 - `ENOLCK`: the table is full (256 locks).
-- On 68k they always succeed: there is no table.
+- On 68k they need System 7, as starting programs does. A 68k program and a
+  PowerPC program on one Mac do not see each other's locks.
 
 ## Starting programs
 
@@ -285,6 +287,12 @@ change to be started so. Its parent gives it:
 - signals: `kill` of a child, and Command-period in the parent's console
   window (`SIGINT`), which the programs that the child started get too.
   A program acts on one when it calls the library.
+
+The parent gets `SIGCHLD` when a child has ended and `waitpid` gives it, also
+after `fork`. It runs a handler only, at the next wait in the library (while
+`main` runs in an MP task: soon). The wait itself goes on and does not fail with
+`EINTR`; only `pause` ends. A handler that writes to a pipe wakes `poll` and
+`select`. With `SIG_IGN` a child still has to be waited for.
 
 Its exit status is `waitpid`'s. A program without this library runs as if
 the Finder had started it, and its status is 0. A tool (background only) that
@@ -511,7 +519,7 @@ Manager. The functions above work the same from any thread:
   `waitpid`, `kill`, `chdir` and
   `fchdir` (they set the program's current folder), `fcntl` on a descriptor the
   thread may not use itself, `dup2`, `ioctl`, pipes,
-  FIFOs and `AF_UNIX` sockets, `mmap` and the other mapping calls,
+  FIFOs and `AF_UNIX` sockets (not those of `socketpair`), `mmap` and the other mapping calls,
   `shm_open`, `uname`, `gethostname`, the console, the resolver
   (`getaddrinfo`, `gethostbyname`), `exit`, and every file call where
   the File Manager is not MP-safe. A call that may wait (a pipe, a socket, the console)

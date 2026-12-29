@@ -321,7 +321,7 @@ static volatile unsigned long poll_moved; /* when a task's poll last found somet
    and sleeps on it, until a socket's state changes or the time is up: the
    wait needs nothing from the main thread (it may be slow while the main
    thread computes: socket.c, "Stalls"). */
-#define TASK_POLL_MAX 64
+#define TASK_POLL_MAX MAC_NFD
 static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
   void *h[TASK_POLL_MAX], *obj[TASK_POLL_MAX];
   const struct __mac_fd_ops *ops[TASK_POLL_MAX];
@@ -371,7 +371,9 @@ static int task_poll(struct pollfd *fds, nfds_t n, int timeout) {
       break;
     }
     {
-      unsigned long long d = deadline;
+      unsigned long long d = __mac_microseconds() + 100000; /* nothing wakes the task for a signal */
+      if (deadline && deadline < d)
+        d = deadline;
       if (!all_listed) {
         /* A pipe or a terminal cannot wake a task, so it looks: often soon
            after something was ready, because in a copy one end waits for the
@@ -442,6 +444,7 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
 int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *tv) {
   struct pollfd p[FD_SETSIZE];
   int count = 0, i, got, timeout;
+  size_t bytes;
   if (n < 0 || n > FD_SETSIZE) {
     errno = EINVAL;
     return -1;
@@ -464,12 +467,15 @@ int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *tv) {
   got = poll(p, (nfds_t)count, timeout);
   if (got < 0)
     return -1;
+  /* Only the words that n names: a program or a library built with another
+     FD_SETSIZE has smaller sets. */
+  bytes = (size_t)(n + (int)sizeof(fd_mask) * 8 - 1) / (sizeof(fd_mask) * 8) * sizeof(fd_mask);
   if (rd)
-    FD_ZERO(rd);
+    memset(rd, 0, bytes);
   if (wr)
-    FD_ZERO(wr);
+    memset(wr, 0, bytes);
   if (ex)
-    FD_ZERO(ex);
+    memset(ex, 0, bytes);
   got = 0;
   for (i = 0; i < count; i++) {
     if (p[i].revents & POLLNVAL) {
@@ -576,10 +582,16 @@ int tcgetattr(int fd, struct termios *t) {
   return no_terminal();
 }
 
-/* The output needs no wait: it is there for the other side at once. */
+/* The other side makes \r\n of \n when it reads. So a change of that waits,
+   with TCSADRAIN and TCSAFLUSH, until it has read what was written before:
+   else the last lines come without their \r. The program that made the
+   terminal does not wait: it would wait for itself. */
 int tcsetattr(int fd, int when, const struct termios *t) {
   struct sh_pty *p = terminal(fd);
   if (p) {
+    if (when != TCSANOW && ((p->t.c_oflag ^ t->c_oflag) & (OPOST | ONLCR)) && p->owner != __mac_pid)
+      while (p->con && p->con->owner && p->con->out->len && !__mac_thread_signal())
+        __mac_wait();
     if (when == TCSAFLUSH)
       tcflush(fd, TCIFLUSH);
     p->t = *t;
@@ -819,12 +831,52 @@ pid_t getsid(pid_t pid) {
   return getpid();
 }
 
-/* Waits for a signal. No signal comes from outside the program, so pause
-   waits for ever; other threads continue to run. */
+volatile unsigned long __mac_signals;
+
+/* <signal.h> has these as macros only; a program in another language, or one
+   that takes their address, needs the functions. */
+#undef sigemptyset
+#undef sigfillset
+#undef sigaddset
+#undef sigdelset
+#undef sigismember
+
+int sigemptyset(sigset_t *set) {
+  return __sigemptyset(set);
+}
+
+int sigfillset(sigset_t *set) {
+  return __sigfillset(set);
+}
+
+static int bad_signal(int sig) {
+  if (sig > 0 && sig < _NSIG)
+    return 0;
+  errno = EINVAL;
+  return 1;
+}
+
+int sigaddset(sigset_t *set, int sig) {
+  return bad_signal(sig) ? -1 : __sigaddset(set, sig);
+}
+
+int sigdelset(sigset_t *set, int sig) {
+  return bad_signal(sig) ? -1 : __sigdelset(set, sig);
+}
+
+int sigismember(const sigset_t *set, int sig) {
+  return bad_signal(sig) ? -1 : __sigismember(set, sig);
+}
+
+/* Waits until a handler has run for a signal from another program or for
+   the end of a child; other threads continue to run. */
 int pause(void) {
-  struct timespec ts = {1, 0};
-  for (;;)
-    nanosleep(&ts, NULL);
+  struct timespec ts = {0, 20000000};
+  unsigned long before = __mac_signals;
+  while (__mac_signals == before && !__mac_thread_signal() && nanosleep(&ts, NULL) == 0)
+    ;
+  errno = EINTR;
+  return -1;
 }
 
 /* Makes a new folder from a template that ends in "XXXXXX", which it

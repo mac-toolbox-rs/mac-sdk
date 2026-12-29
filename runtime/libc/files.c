@@ -651,7 +651,7 @@ static int rename_places(struct place src, struct place dst) {
    (without one it stays in its folder), and is deleted after the close (fd.c).
    After a crash the Mac puts what is in that folder in the Trash when it
    starts again. */
-enum { AWAY = 16 };
+enum { AWAY = 128 };
 static struct away {
   volatile long used;           /* 1: being filled in, 2: a file */
   struct place p;

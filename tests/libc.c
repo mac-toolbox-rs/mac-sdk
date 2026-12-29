@@ -222,8 +222,25 @@ static void check_at(void) {
   int dfd, fd, n = 0;
   check("at: mkdir", mkdir("atdir", 0755) == 0);
   dfd = open("atdir", O_RDONLY | O_DIRECTORY);
+  {
+    struct stat by_name, up;
+    int pfd = open(".", O_RDONLY | O_DIRECTORY);
+    check("fstat tells folders apart", fstat(dfd, &st) == 0 && stat("atdir", &by_name) == 0 && fstat(pfd, &up) == 0 &&
+                                           st.st_ino == by_name.st_ino && st.st_ino != 0 && st.st_dev == by_name.st_dev &&
+                                           up.st_ino != st.st_ino && close(pfd) == 0);
+  }
   check("open folder", dfd >= 3 && fstat(dfd, &st) == 0 && S_ISDIR(st.st_mode) &&
                            read(dfd, &n, 1) < 0 && errno == EISDIR);
+  check("a new file with a folder's name", open("atdir", O_CREAT | O_EXCL | O_WRONLY, 0644) < 0 && errno == EEXIST);
+  {
+    int f = open("atdir/seek", O_CREAT | O_RDWR | O_TRUNC, 0644);
+    char c = 1;
+    check("lseek past the end", f >= 3 && write(f, "abc", 3) == 3 && lseek(f, 1000, SEEK_SET) == 1000 && read(f, &c, 1) == 0 &&
+                                    fstat(f, &st) == 0 && st.st_size == 3);
+    check("a write there", write(f, "z", 1) == 1 && fstat(f, &st) == 0 && st.st_size == 1001 &&
+                               pread(f, &c, 1, 1000) == 1 && c == 'z');
+    check("seek: done", close(f) == 0 && unlink("atdir/seek") == 0);
+  }
   check("open folder for writing", open("atdir", O_WRONLY) < 0 && errno == EISDIR);
   fd = openat(dfd, "f.txt", O_WRONLY | O_CREAT, 0644);
   check("openat", fd >= 3 && write(fd, "abcdef", 6) == 6 && close(fd) == 0 &&

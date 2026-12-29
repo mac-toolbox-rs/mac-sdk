@@ -360,6 +360,9 @@ extern const struct __mac_fd_ops __mac_rcon_ops;
 extern pid_t __mac_fork_pid;
 extern void (*__mac_fork_exit)(int status, int flush);
 extern pid_t (*__mac_fork_wait)(pid_t pid, int *status);
+/* spawn.c: a child of fork has ended without exec (SIGCHLD follows). */
+void __mac_fork_end(void);
+extern volatile int __mac_fork_ended;
 void *__mac_fds_save(void);
 void __mac_fds_restore(void *copy);
 /* The open objects with these ops for which is(object, arg) is true. */
