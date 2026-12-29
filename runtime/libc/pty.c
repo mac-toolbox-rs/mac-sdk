@@ -283,8 +283,8 @@ static long master_read(void *obj, void *buf, size_t n, int nonblock) {
     while (put < n) {
       char part[512];
       size_t i, want = (n - put + 1) / 2;
+      int crlf = (m->p->t.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR); /* before the read: see tcsetattr */
       long got = __mac_ring_read(c->out, part, want < sizeof part ? want : sizeof part);
-      int crlf = (m->p->t.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR);
       if (got <= 0)
         break;
       for (i = 0; i < (size_t)got; i++) {

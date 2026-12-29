@@ -429,6 +429,7 @@ void __mac_proc_signals(void) {
   } else if (was != SIG_DFL && was != SIG_ERR && sig != SIGKILL) {
     signal((int)sig, was);
     raise((int)sig);
+    __mac_signals++;
     if (sig == SIGWINCH)
       winches++;
   } else if (sig != SIGCHLD && sig != SIGWINCH && sig != SIGURG && sig != SIGCONT) {
