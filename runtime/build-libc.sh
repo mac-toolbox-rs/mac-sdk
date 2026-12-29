@@ -121,6 +121,21 @@ int renameat(int, const char *, int, const char *);
 #endif
 #endif
 EOT
+  else
+    # The floating-point flags and rounding (fenv.h) differ: PowerPC has them
+    # in hardware, where the 68k's header has none.
+    m=$out/include/machine
+    mv "$m/fenv.h" "$m/fenv-m68k.h"
+    sed 's,<machine/fenv-fp.h>,<machine/fenv-ppc-fp.h>,' "$work/install-$cpu/include/machine/fenv.h" >"$m/fenv-ppc.h"
+    cp "$work/install-$cpu/include/machine/fenv-fp.h" "$m/fenv-ppc-fp.h"
+    cat >"$m/fenv.h" <<'EOT'
+/* clang-retro: each CPU's own. */
+#if defined(__powerpc__)
+#include <machine/fenv-ppc.h>
+#else
+#include <machine/fenv-m68k.h>
+#endif
+EOT
   fi
 
   # The Mac layer, one archive member per file. Each function and each

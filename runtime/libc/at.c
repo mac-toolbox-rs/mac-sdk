@@ -221,6 +221,19 @@ ssize_t readlinkat(int dirfd, const char *restrict name, char *restrict out, siz
   return readlink(path, out, size);
 }
 
+/* fstat for the descriptor of a folder: what stat says, with the number that
+   tells one folder from another. */
+int __mac_folder_stat(int fd, struct stat *st) {
+  void *h;
+  const char *dir = folder_get(fd, &h);
+  int r;
+  if (!dir)
+    return -1;
+  r = stat(dir, st);
+  __mac_fd_put(h);
+  return r;
+}
+
 /* Makes the folder of descriptor fd the current folder (see chdir). */
 int fchdir(int fd) {
   void *h;

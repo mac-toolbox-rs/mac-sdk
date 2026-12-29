@@ -46,18 +46,30 @@ These functions work: `socket`, `bind`, `listen`, `accept`, `accept4`,
   Until then the Mac refuses connections to that port.
 - A TCP send sends at most 32 KB with one `TCPSend` call. `send`
   continues until it sends all bytes, unless the socket is
-  nonblocking.
+  nonblocking. On PowerPC a nonblocking `send` copies up to 16 KB, in at
+  most 8 sends, and the Mac sends them later. When there is no room, it
+  gives `EAGAIN`, and `poll` gives no `POLLOUT`. The next `send` gives the
+  error of one that failed.
+- On PowerPC, `close` lets the other end get what was sent: the connection
+  stays, for up to 30 seconds, until the other end closes too. A program
+  that ends waits for this for up to 10 seconds.
 - `MSG_PEEK`, `MSG_WAITALL`, `MSG_DONTWAIT` and `MSG_NOSIGNAL` work.
   There is no `SIGPIPE`.
 - `O_NONBLOCK` and `FIONBIO` work. A nonblocking `connect` gives
   `EINPROGRESS`. Then `poll` gives `POLLOUT` when the connection opens.
+- `connect` gives `ECONNREFUSED` when the other computer refuses, and
+  `ETIMEDOUT` when nothing answers for 30 seconds. MacTCP has one error for
+  both, so the library goes by the time.
+- A signal for the thread (`pthread_kill`) ends a wait with `EINTR`.
+- `SOCK_NONBLOCK` and `SOCK_CLOEXEC` work with `socket`, `socketpair` and
+  `accept4`.
 - `SO_ERROR`, `SO_TYPE`, `SO_ACCEPTCONN`, `SO_REUSEADDR`,
   `SO_KEEPALIVE`, `SO_BROADCAST` and `SO_RCVTIMEO` work. The library
   accepts and ignores `SO_RCVBUF`, `SO_SNDBUF`, `SO_LINGER`,
   `SO_OOBINLINE`, `SO_SNDTIMEO`, `TCP_NODELAY`, `IP_TOS` and `IP_TTL`.
   Other options fail with `ENOPROTOOPT`.
 - IPv6 addresses fail with `EAFNOSUPPORT`. MacTCP has only IPv4.
-- `socketpair` fails with `EOPNOTSUPP`.
+- `socketpair` makes only `AF_UNIX` pairs: see [POSIX functions](posix.md).
 
 While a call waits, other threads run, and once a tick the library calls
 `EventAvail` so that other programs run too.

@@ -33,6 +33,7 @@ struct proto {
 
 struct sock {
   int family, type;
+  int pair;                      /* made by socketpair (sockpair.c) */
   const struct proto *proto;
   void *impl;
   int listening, connecting, connected;
@@ -51,8 +52,11 @@ struct sock {
   volatile int cb;               /* completion routines running (they wake its waiters) */
   volatile int lclosed;          /* a listener that was shut down */
   int leaked;                    /* calls still in progress at close: never freed */
+  int lingers;                   /* closed, but its last bytes are on their way (socket.c) */
 };
 
+/* Makes a and b, new sockets, the ends of a pair (sockpair.c). */
+int __mac_pair_new(struct sock *a, struct sock *b);
 /* Makes the AF_UNIX part of a new socket (unix.c). */
 int __mac_unix_new(struct sock *k);
 /* Closes the PPC ports at the program's end: _exit calls it through

@@ -233,6 +233,8 @@ int fstat(int fd, struct stat *st) {
     return 0;
   }
   if (__mac_fd_ops(fd)) {
+    if (S_ISDIR(__mac_fd_ops(fd)->mode))
+      return __mac_folder_stat(fd, st);
     memset(st, 0, sizeof *st);
     st->st_mode = __mac_fd_ops(fd)->mode | 0600;
     st->st_blksize = 512;

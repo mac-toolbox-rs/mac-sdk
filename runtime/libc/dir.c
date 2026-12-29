@@ -32,6 +32,10 @@ DIR *opendir(const char *path) {
   struct mac_dir *m;
   DIR *d;
   int is = __mac_is_root(path);
+  if (!*path) {
+    errno = ENOENT;
+    return NULL;
+  }
   if (is) {
     pb.dirInfo.ioVRefNum = 0;
     pb.dirInfo.ioDrDirID = ROOT_ID(is);
@@ -355,7 +359,7 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
     else                        /* a volume */
       len = __mac_posix_name(name, posix, sizeof posix);
     if (at < len + 1) {
-      errno = ERANGE;
+      errno = ENAMETOOLONG; /* no larger buf helps */
       return NULL;
     }
     memcpy(path + (at -= len), posix, len);
@@ -373,7 +377,7 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
         size_t n = strlen(user);
         at += 5;                /* "/Unix" */
         if (at < n + 6) {
-          errno = ERANGE;
+          errno = ENAMETOOLONG; /* no larger buf helps */
           return NULL;
         }
         memcpy(path + (at -= n), user, n);

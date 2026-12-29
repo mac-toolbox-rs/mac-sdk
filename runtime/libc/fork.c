@@ -212,6 +212,7 @@ static void child_exit(int status, int flush) {
     i++;
   ended[i].pid = pid;
   ended[i].status = (status & 0xFF) << 8;
+  __mac_fork_end();
   leave(pid);
 }
 

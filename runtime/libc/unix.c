@@ -244,7 +244,10 @@ static int ux_accept(struct sock *k, struct sock *c, int nonblock) {
   return 0;
 }
 
-/* Connects to the port that the path of a names. */
+/* Connects to the port that the path of a names. A server that has a
+   connection which it has not accepted yet takes no other: this waits for it,
+   as connect does elsewhere when the backlog is full. */
+#define SERVER_BUSY_TICKS (5 * 60 * 60UL)
 static int ux_connect(struct sock *k, const struct sockaddr *a, socklen_t len, int nonblock) {
   static unsigned count;
   struct ux *u = k->impl;
@@ -252,7 +255,7 @@ static int ux_connect(struct sock *k, const struct sockaddr *a, socklen_t len, i
   PPCStartPBRec pb;
   PPCPortRec target;
   OSErr err;
-  (void)nonblock;
+  unsigned long since = TickCount();
   if (!path)
     return -1;
   if (k->connected) {
@@ -282,13 +285,22 @@ static int ux_connect(struct sock *k, const struct sockaddr *a, socklen_t len, i
       return -1;
   }
   port_name(&target, path);
-  memset(&pb, 0, sizeof pb);
-  pb.portRefNum = u->port;
-  pb.serviceType = ppcServiceRealTime;
-  pb.portName = &target;
-  pb.locationName = &u->here;
-  PPCStartAsync(&pb);
-  err = wait_call(&pb);
+  for (;;) {
+    memset(&pb, 0, sizeof pb);
+    pb.portRefNum = u->port;
+    pb.serviceType = ppcServiceRealTime;
+    pb.portName = &target;
+    pb.locationName = &u->here;
+    PPCStartAsync(&pb);
+    err = wait_call(&pb);
+    if (err != kNoInformErr || TickCount() - since > SERVER_BUSY_TICKS)
+      break;
+    if (nonblock) {
+      errno = EAGAIN;
+      return -1;
+    }
+    __mac_wait();
+  }
   if (err != noErr) {
     errno = ppc_errno(err);
     return -1;
