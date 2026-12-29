@@ -349,6 +349,8 @@ void __mac_cwd(short *vref, long *dir) {
   } while ((q & 1) || __atomic_load_n(&cwd_seq, __ATOMIC_RELAXED) != q);
 }
 
+#endif
+
 /* The current folder itself, also outside MP mode; on the main thread. */
 void __mac_folder_now(short *vref, long *dir) {
   WDPBRec pb;
@@ -359,4 +361,3 @@ void __mac_folder_now(short *vref, long *dir) {
     *dir = pb.ioWDDirID;
   }
 }
-#endif

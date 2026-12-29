@@ -160,6 +160,10 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
       -o "$APPS/rename-$cpu.bin" -- -Wall -Werror tests/rename.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/longname-$cpu.bin" -- -Wall -Werror tests/longname.c >/dev/null
+    if [ $cpu = 68k ]; then
+      CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+        -o "$APPS/longname68.bin" -- -Wall -Werror tests/longname68.c >/dev/null
+    fi
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/exit-$cpu.bin" -- -Wall -Werror tests/exit.c >/dev/null
     # It needs Mac OS to run (tests/spawn.c says how).
@@ -267,17 +271,19 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
         fi
       done
     done
-    # Names of more than 31 characters on a System without the calls for them.
-    # Those calls are weak imports: the program must start without them.
-    # (That long names work is checked on Mac OS 9.)
-    for sim in "sim68k.py --os --exit-anywhere --steps 20000000" simppc.py; do
-      case $sim in sim68k*) app=longname-68k ;; *) app=longname-ppc ;; esac
-      python3 tools/$sim --files "$APPS/$app.bin" >"$APPS/sim.txt" ||
-        { cat "$APPS/sim.txt"; exit 1; }
-      if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
-        echo "longname ($sim):"; cat "$APPS/sim.txt"; exit 1
-      fi
-    done
+    # Names of more than 31 characters on PowerPC, on a System without the calls
+    # for them. Those calls are weak imports: the program must start without
+    # them. (That long names work is checked on Mac OS 9.)
+    python3 tools/simppc.py --files "$APPS/longname-ppc.bin" >"$APPS/sim.txt" ||
+      { cat "$APPS/sim.txt"; exit 1; }
+    if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
+      echo "longname on PowerPC:"; cat "$APPS/sim.txt"; exit 1
+    fi
+    # On 68k the library keeps the long names itself. (tests/longname.c, the
+    # long test, is for a Mac: checked on Mac OS 7.6.1.)
+    python3 tools/sim68k.py --os --exit-anywhere --steps 200000000 --files \
+      "$APPS/longname68.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^longname: ok" "$APPS/sim.txt" || { echo "longname on 68k:"; cat "$APPS/sim.txt"; exit 1; }
     n=0
     until [ $n -gt 0 ] && grep -q "none failed" "$APPS/sim.txt"; do
       n=$((n + 1))

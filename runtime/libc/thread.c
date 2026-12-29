@@ -76,6 +76,10 @@ struct __mac_thread {
   int idle;                            /* on the idle list, no thread */
   unsigned long stack_size;            /* the worker's stack */
   struct __mac_thread *idle_next;
+#if defined(__m68k__)
+  const char *fp;                      /* the frame it waits in, for the segment loader; NULL: it has not begun or is idle */
+  const char *top;                     /* the end of the stack that its functions use */
+#endif
 };
 
 static struct __mac_thread main_thread;
@@ -86,6 +90,25 @@ static struct __mac_thread *threads;
 int __mac_threads_exist(void) {
   return threads != NULL;
 }
+
+#if defined(__m68k__)
+/* For the segment loader (segment68.c): calls walk with the frame that each
+   waiting thread is in and the end of its stack. Gives the end of the running
+   thread's stack; NULL when that is the main thread. A thread waits in yield
+   only: one that calls YieldToAnyThread itself is not seen, so a program with
+   segments calls sched_yield. */
+extern const struct __mac_stack *__mac_main_stack(void);
+const char *__mac_thread_stacks(void (*walk)(const char *fp, const char *top)) {
+  const struct __mac_thread *self = pthread_self(), *t;
+  const struct __mac_stack *stack = __mac_main_stack();
+  if (self != &main_thread && main_thread.fp)
+    walk(main_thread.fp, stack->hi);
+  for (t = threads; t; t = t->next)
+    if (t != self && t->fp && !t->done)
+      walk(t->fp, t->top);
+  return self == &main_thread ? NULL : self->top;
+}
+#endif
 
 static int manager;                    /* 0: not known, 1: present, -1: absent */
 /* The keys, from malloc, nkeys long. Both tables grow when they are used, so
@@ -132,6 +155,10 @@ static void yield(void) {
   int saved = errno;
   struct __mac_stack *mine = __mac_stack_current;
   __mac_stack_check();
+#if defined(__m68k__)
+  if (threads)
+    ((struct __mac_thread *)pthread_self())->fp = __builtin_frame_address(0);
+#endif
   /* overflow memory that is free again goes back (pool.c); in MP mode the
      main thread's wait does it */
   if (!__mac_mp) {
@@ -265,7 +292,13 @@ static pascal void *thread_entry(void *param) {
     __mac_stack_thread_start(&t->stack, id, free_bytes);
     t->stack_known = t->stack.lo != NULL;
   }
+#if defined(__m68k__)
+  t->top = (const char *)__builtin_frame_address(0) + 8;
+#endif
   for (;;) {
+#if defined(__m68k__)
+    t->fp = NULL;
+#endif
     while (!t->has_job) {
       __mac_stack_current = NULL;
       SetThreadState(kCurrentThreadID, kStoppedThreadState, kNoThreadID);
@@ -865,7 +898,7 @@ int sched_yield(void) {
    System 6. A wait of more than 0 always lets the other threads run one
    time, also when the time ends at once. */
 int nanosleep(const struct timespec *req, struct timespec *rem) {
-  unsigned long long us, end;
+  unsigned long long us, end, left;
   if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000L) {
     errno = EINVAL;
     return -1;
@@ -884,16 +917,30 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   us = (unsigned long long)req->tv_sec * 1000000 +
        (unsigned long)((req->tv_nsec + 999) / 1000);
   end = __mac_microseconds() + us;
-  if (us)
+  if (us >= 1000) {
+    /* The other programs get a turn in a short sleep too: a loop of these
+       may wait for one of them, which could not run otherwise. */
+    unsigned long at = TickCount();
+    __mac_wait_till(at | !at);
+    __mac_wait();
+    __mac_wait_till(0);
+  } else if (us) {
     yield();
+  }
   while (__mac_microseconds() < end) {
-#if defined(__powerpc__)
     if (__mac_canceled())
       return -1;
-#endif
     if (__mac_thread_signal())
       return -1;
-    yield();
+    left = end - __mac_microseconds();
+    if ((long long)left > 20000) { /* the other programs too, and signals from them */
+      unsigned long at = TickCount() + (left < 60000000 ? (unsigned long)left / 16667 : 3600);
+      __mac_wait_till(at | !at);
+      __mac_wait();
+      __mac_wait_till(0);
+    } else {
+      yield();
+    }
   }
   if (rem) {
     rem->tv_sec = 0;
@@ -915,15 +962,8 @@ int usleep(useconds_t usec) {
    calls. EventAvail with an empty mask takes no event from the program.
    It is called only when the program has started QuickDraw (CurrentA5
    points to a port), because the Event Manager needs it. */
-#if defined(__powerpc__)
 static void wait_turn(void);
-#endif
 void __mac_wait(void) {
-#if !defined(__powerpc__)
-  static unsigned long last;
-  unsigned long now;
-#endif
-#if defined(__powerpc__)
   __mac_doze_not();
   wait_turn();
 }
@@ -938,10 +978,8 @@ static void wait_turn(void) {
   unsigned long now;
   if (!__mac_mp)
     __mac_proc_hook();          /* MP mode: __mac_mp_blue_poll does it */
-#endif
   MPV(__mac_mp_wait_quiet());
   yield();
-#if defined(__powerpc__)
   if ((__mac_me || __mac_children || __mac_wait_events()) && !__mac_threads_running()) {
     EventRecord ev;
     int saved = errno;
@@ -952,23 +990,18 @@ static void wait_turn(void) {
     errno = saved;
     return;
   }
-#endif
   now = TickCount();
   if (now != last) {
     long *a5 = *(long **)0x904;
-#if defined(__powerpc__)
     short take = __mac_wait_events();
-#endif
     last = now;
     if (a5 && *a5) {
       EventRecord ev;
       int saved = errno;
-#if defined(__powerpc__)
       if (take || __mac_me || __mac_children) { /* EventAvail gives a child no time */
         if (WaitNextEvent(take, &ev, __mac_me || __mac_children, NULL))
           __mac_wait_event(&ev);
       } else
-#endif
         EventAvail(0, &ev);
       errno = saved;
     }
@@ -1015,5 +1048,18 @@ int __mac_thread_mode(void) {
 /* Every thread may call the Toolbox when threads are cooperative. */
 int __mac_in_main_task(void) {
   return 1;
+}
+
+/* The call that a preemptive task has the main thread make (mp.h): for programs
+   that name it. */
+#undef __mac_blue_call
+void __mac_blue_call(void (*fn)(void *), void *arg);
+void __mac_blue_call(void (*fn)(void *), void *arg) {
+  fn(arg);
+}
+
+/* On the main thread, not on one that pthread_create made. */
+int __mac_on_main(void) {
+  return pthread_self() == (pthread_t)&main_thread;
 }
 #endif

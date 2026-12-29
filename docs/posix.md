@@ -5,7 +5,7 @@ such as the portable layer of MFC. Some functions work as on Unix. The
 others fail with the usual error, because the classic Mac OS does not
 have the function. A program can find the failure and continue.
 
-## The Unix root (PowerPC)
+## The Unix root
 
 A Mac can have one folder with `usr`, `etc`, `home`, `tmp` and `var` in it, for the programs that expect those paths. The
 library then puts these folders into `/`, beside the volumes:
@@ -134,9 +134,9 @@ Plus volume Unicode; the library converts at its calls
 | `mmap`, `munmap`, `msync`, `mprotect` | See [Memory mappings](#memory-mappings). |
 | `shm_open`, `shm_unlink` | A shared memory object is a file in the Temporary Items folder (in the current folder before System 7). |
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
-| `pipe`, `pipe2` | On PowerPC a pipe with a buffer of 64 KB, also between programs (see [Starting programs](#starting-programs)). On 68k a pipe in one program, with a buffer of 4096 bytes. See [Networking and pipes](network.md). |
-| `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | PowerPC only. See [Starting programs](#starting-programs). |
-| `fork`, `vfork` | PowerPC only, and limited. See [fork](#fork). |
+| `pipe`, `pipe2` | A pipe, also between programs (see [Starting programs](#starting-programs)), with a buffer of 64 KB on PowerPC and of 4096 bytes on 68k. See [Networking and pipes](network.md). |
+| `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | See [Starting programs](#starting-programs). On 68k from System 7. |
+| `fork`, `vfork` | Limited. See [fork](#fork). |
 | `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors (256 on PowerPC, 64 on 68k), and no other limit. No limit can be changed (`EPERM`). |
 | `readv`, `writev` | They read and write each buffer in sequence. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
@@ -168,10 +168,6 @@ Plus volume Unicode; the library converts at its calls
 
 | Functions | Error |
 | --- | --- |
-| `fork`, `vfork`, on 68k | `ENOSYS` |
-| `execve` and the other `exec` functions, on 68k | `ENOSYS` |
-| `waitpid`, on 68k | `ECHILD` |
-| `posix_spawn`, `posix_spawnp`, on 68k | `ENOSYS` (the file action functions succeed and keep nothing) |
 | `tcgetattr`, `tcsetattr`, `tcgetwinsize`, `tcsetwinsize`, `tcdrain`, `tcflush` | `ENOTTY`, but for a terminal of `openpty` (see [Terminals](#terminals)) |
 | `tcflow`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
 | `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |
@@ -255,12 +251,13 @@ use this library see each other's locks. They are advisory, as on Unix: a
 - The locks of a program that ended without the library's exit (a crash) are
   taken away when they stop another program.
 - `ENOLCK`: the table is full (256 locks).
-- On 68k they always succeed: there is no table.
+- On 68k they need System 7, as starting programs does. A 68k program and a
+  PowerPC program on one Mac do not see each other's locks.
 
 ## Starting programs
 
-On PowerPC (System 7.5 or later) `posix_spawn` starts an application, and
-`waitpid` waits for its end:
+`posix_spawn` starts an application, and `waitpid` waits for its end (PowerPC
+with System 7.5 or later, 68k with System 7 or later):
 
 ```c
 char *argv[] = {"sort", "-r", NULL};
@@ -353,6 +350,14 @@ not enough of it for the program's partition (`--size`).
 - Mac OS closes the files that a program opened when it ends. So a child
   that runs on after its parent (`mac_spawn_forget`) must open its own.
 - `execve` starts the program, waits for it and exits with its status.
+- **On 68k** there are no preemptive tasks: a program that computes holds the
+  Mac until it calls the library. The programs share their pipes and tables
+  through the same block of system memory as on PowerPC, but a 68k program and
+  a PowerPC program on one Mac do not share pipes.
+- **On 68k a program that waits gives memory back.** While it waits for a
+  child, its code segments that are not in use are freed (see
+  [Segments](segments.md)), and a second copy of a program that runs already
+  uses the segments of the first.
 - `fork` is limited: see below.
 
 `tests/spawn.c` checks this. The simulators do not start programs: run it
@@ -454,10 +459,19 @@ program sees the full name, also from `readdir`, `getcwd` and
 `realpath`.
 
 - The program does not need these calls to start. They are weak imports,
-  and the library asks Gestalt for them. Without them, and in 68k
-  programs, a name of more than 31 characters fails as before.
+  and the library asks Gestalt for them. Without them, a name of more
+  than 31 characters fails as before.
 - A name with a character that MacRoman lacks goes the same way, also a
   short one. See [File names](#file-names).
+- A 68k program has long names on every HFS volume. The library makes the
+  short name itself (the first 22 characters, `#`, and 8 characters made
+  from the whole name) and keeps the whole names in an invisible file in
+  the same folder, `~Long File Names`. When another name has the same
+  short name already, the item gets the next one. An item that the Finder
+  moved to another folder is found by its long name there, and is in that
+  folder's list from then on.
+  A character of the short name that is not ASCII is an `_` there; the list
+  has the name in UTF-8.
 - The full Mac path, with the short names in it, can have 255 characters.
 - `rename` with a long name takes the steps above, but the item can have
   a free short name (`~rename00`, ...) between two steps.

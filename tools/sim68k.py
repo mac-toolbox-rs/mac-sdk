@@ -95,6 +95,7 @@ TRAPS = {
     0xA873: ("SetPort", 4, 0), 0xA893: ("MoveTo", 4, 0),
     0xA884: ("DrawString", 4, 0), 0xA974: ("Button", 0, 2),
     0xA9F4: ("ExitToShell", 0, 0), 0xA032: ("FlushEvents", None, 0),
+    0xA9A0: ("GetResource", 6, 4),  # NULL: the program's code is no handle here
     0xA0BD: ("FlushCodeCache", None, 0),
     0xA146: ("GetTrapAddress", None, 0),
     0xA746: ("GetToolTrapAddress", None, 0),

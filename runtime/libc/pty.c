@@ -19,7 +19,6 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#if defined(__powerpc__)
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -381,4 +380,3 @@ int openpty(int *master, int *slave, char *name, const struct termios *t, const 
   }
   return 0;
 }
-#endif
