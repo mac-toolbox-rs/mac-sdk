@@ -94,8 +94,11 @@ made. Two programs that use the same path connect.
   (`PPCInform`). `connect` opens a port with no name and starts a
   session (`PPCStart`).
 - One connection can wait for `accept`, whatever the backlog is. The next
-  `connect` fails with `ECONNREFUSED` until `accept` takes it, as it does
-  when the other program has not called `listen` yet.
+  `connect` waits until `accept` takes that one, for up to 5 minutes, and
+  then fails with `ECONNREFUSED`; a nonblocking one fails with `EAGAIN` at
+  once. It waits in the same way for a program that has called `bind` but
+  not `listen` yet. A socket of the same program that does not listen gives
+  `ECONNREFUSED` at once.
 - The Mac keeps one spare port, and makes the next one when a program
   gives the system time. When there is none, the library calls
   `SystemTask` and tries again.
