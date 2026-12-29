@@ -168,7 +168,6 @@ Plus volume Unicode; the library converts at its calls
 
 | Functions | Error |
 | --- | --- |
-| `fork`, `vfork`, on 68k | `ENOSYS` |
 | `tcgetattr`, `tcsetattr`, `tcgetwinsize`, `tcsetwinsize`, `tcdrain`, `tcflush` | `ENOTTY`, but for a terminal of `openpty` (see [Terminals](#terminals)) |
 | `tcflow`, `tcsendbreak`, `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | `ENOTTY` |
 | `ttyname`, `ttyname_r` | `ENODEV` for the console, which has no path, and `ENOTTY` for the other descriptors |

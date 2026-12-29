@@ -182,7 +182,7 @@ static void children(const char *self) {
   }
   check("three at once are all waited for", n == 3 && waitpid(-1, &st, WNOHANG) == -1 && errno == ECHILD);
 
-  start(self, "0");
+  start(self, "late"); /* or its signal can come before pause */
   since = now();
   check("pause ends with EINTR", pause() == -1 && errno == EINTR && now() - since < 5000);
   while (waitpid(-1, &st, 0) > 0)
@@ -215,8 +215,11 @@ static int sets(void) {
 }
 
 int main(int argc, char **argv) {
-  if (argc > 2 && !strcmp(argv[1], "child"))
+  if (argc > 2 && !strcmp(argv[1], "child")) {
+    if (!strcmp(argv[2], "late"))
+      usleep(500000);
     return atoi(argv[2]);
+  }
   check("the functions for signal sets", sets());
   pairs();
   children(argv[0]);

@@ -917,8 +917,16 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
   us = (unsigned long long)req->tv_sec * 1000000 +
        (unsigned long)((req->tv_nsec + 999) / 1000);
   end = __mac_microseconds() + us;
-  if (us)
+  if (us >= 1000) {
+    /* The other programs get a turn in a short sleep too: a loop of these
+       may wait for one of them, which could not run otherwise. */
+    unsigned long at = TickCount();
+    __mac_wait_till(at | !at);
+    __mac_wait();
+    __mac_wait_till(0);
+  } else if (us) {
     yield();
+  }
   while (__mac_microseconds() < end) {
     if (__mac_canceled())
       return -1;
