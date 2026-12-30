@@ -154,6 +154,12 @@ static void check_posix(void) {
   check("mmap fixed", mmap(m, 100, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == m &&
                           m[10] == 0 && mprotect(m, 1000, PROT_READ) == 0 &&
                           munmap(m, 1000) == 0);
+  /* in parts: what is left stays */
+  m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  m[2000] = 'k';
+  check("munmap parts", munmap(m, 1024) == 0 && munmap(m + 3072, 1024) == 0 && munmap(m, 1024) == 0 && m[2000] == 'k' &&
+                            msync(m + 1024, 16, MS_SYNC) == 0 && munmap(m + 1024, 2048) == 0 &&
+                            munmap(m + 1024, 16) == -1 && errno == EINVAL);
   fd = shm_open("/region", O_RDWR | O_CREAT, 0600);
   check("shm_open", fd >= 3 && ftruncate(fd, 16) == 0 && close(fd) == 0 &&
                         (fd = shm_open("/region", O_RDWR, 0)) >= 3 && close(fd) == 0 &&

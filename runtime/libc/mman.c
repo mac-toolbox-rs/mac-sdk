@@ -14,6 +14,7 @@
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+#define _GNU_SOURCE   /* MADV_DONTNEED */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -38,6 +39,7 @@ struct mapping {
   struct mapping *next;
   char *addr;
   size_t len;
+  size_t lo, hi;   /* the part that munmap has not taken from either end */
   int refs;        /* the mmap calls that gave this block */
   int fd;          /* a copy (dup) of the file's descriptor when write_back,
                       or -1: another mapping must not use up a descriptor */
@@ -150,6 +152,7 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
   }
   memset(m->addr, 0, m->len);
   m->refs = 1;
+  m->hi = m->len;
   m->fd = -1;
   if (!(flags & MAP_ANONYMOUS)) {
     ssize_t got = pread(fd, m->addr, len, offset);
@@ -169,12 +172,13 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
   return m->addr;
 }
 
-/* Ends a mapping that mmap gave at addr. The block is released when its
-   last mmap ends. A part of a mapping cannot be unmapped: munmap of a
-   part does nothing. */
+/* Ends a mapping that mmap gave at addr. The block of a file that several
+   mmaps share is released when the last of them ends. Another block is
+   released when all of it was unmapped, in one call or in parts from its
+   ends; a part between others is kept until they are gone. */
 int munmap(void *addr, size_t len) {
   struct mapping **l, *m;
-  (void)len;
+  size_t from, to;
   for (l = &mappings; *l; l = &(*l)->next)
     if ((char *)addr >= (*l)->addr && (char *)addr < (*l)->addr + (*l)->len)
       break;
@@ -183,8 +187,19 @@ int munmap(void *addr, size_t len) {
     errno = EINVAL;
     return -1;
   }
-  if (--m->refs > 0)
-    return 0;
+  if (m->shared) {
+    if (--m->refs > 0)
+      return 0;
+  } else {
+    from = (size_t)((char *)addr - m->addr);
+    to = len > m->len - from ? m->len : from + ((len + ALIGN - 1) & ~(size_t)(ALIGN - 1));
+    if (from <= m->lo && to > m->lo)
+      m->lo = to;
+    if (to >= m->hi && from < m->hi)
+      m->hi = from;
+    if (m->lo < m->hi)
+      return 0;
+  }
   write_back(m, 0, m->len);
   *l = m->next;
   if (m->fd >= 0)
@@ -225,6 +240,18 @@ int posix_madvise(void *addr, size_t len, int advice) {
   (void)addr;
   (void)len;
   (void)advice;
+  return 0;
+}
+
+/* The same, with Linux's advice. A program that gives MADV_DONTNEED or
+   MADV_REMOVE counts on zeros afterwards, which it does not get here. */
+int madvise(void *addr, size_t len, int advice) {
+  (void)addr;
+  (void)len;
+  if (advice == MADV_DONTNEED || advice == MADV_REMOVE) {
+    errno = EINVAL;
+    return -1;
+  }
   return 0;
 }
 

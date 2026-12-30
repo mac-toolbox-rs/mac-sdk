@@ -22,6 +22,9 @@
 #define isatty __mac_blue_isatty
 #define readv __mac_blue_readv
 #define writev __mac_blue_writev
+#define preadv __mac_blue_preadv
+#define pwritev __mac_blue_pwritev
+#define getifaddrs __mac_blue_getifaddrs
 #define unlink __mac_blue_unlink
 #define rename __mac_blue_rename
 #define stat __mac_blue_stat

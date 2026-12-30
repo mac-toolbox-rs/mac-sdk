@@ -90,3 +90,10 @@ void __mac_thread_ended(void *thread) {
   if (__mac_thread_sigs)
     take((pthread_t)thread);
 }
+
+/* The program has one mask, for all its threads. */
+int pthread_sigmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
+  int e = errno, r = sigprocmask(how, set, old) ? errno : 0;
+  errno = e;
+  return r;
+}

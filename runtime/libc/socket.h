@@ -73,5 +73,7 @@ int __mac_sock_name(struct sock *k, int peer, struct sockaddr *a, socklen_t *len
 /* Our IP address in network order, or 0 when MacTCP is not there
    (socket.c). */
 in_addr_t __mac_ip_address(void);
+/* The same, and the mask of our network. */
+in_addr_t __mac_ip_config(in_addr_t *mask);
 
 #endif

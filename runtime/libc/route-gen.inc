@@ -95,6 +95,30 @@ ssize_t writev(int a0, const struct iovec * a1, int a2) {
   return __mac_blue_writev(a0, a1, a2);
 }
 
+ssize_t __mac_blue_preadv(int, const struct iovec *, int, off_t);
+struct preadv_x { int a0; const struct iovec * a1; int a2; off_t a3; ssize_t r; };
+static void preadv_t(void *p) { struct preadv_x *x = p; x->r = __mac_blue_preadv(x->a0, x->a1, x->a2, x->a3); }
+ssize_t preadv(int a0, const struct iovec * a1, int a2, off_t a3) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct preadv_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call_wait(preadv_t, &x); return x.r; }
+  return __mac_blue_preadv(a0, a1, a2, a3);
+}
+
+ssize_t __mac_blue_pwritev(int, const struct iovec *, int, off_t);
+struct pwritev_x { int a0; const struct iovec * a1; int a2; off_t a3; ssize_t r; };
+static void pwritev_t(void *p) { struct pwritev_x *x = p; x->r = __mac_blue_pwritev(x->a0, x->a1, x->a2, x->a3); }
+ssize_t pwritev(int a0, const struct iovec * a1, int a2, off_t a3) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct pwritev_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call_wait(pwritev_t, &x); return x.r; }
+  return __mac_blue_pwritev(a0, a1, a2, a3);
+}
+
+int __mac_blue_getifaddrs(struct ifaddrs **);
+struct getifaddrs_x { struct ifaddrs ** a0; int r; };
+static void getifaddrs_t(void *p) { struct getifaddrs_x *x = p; x->r = __mac_blue_getifaddrs(x->a0); }
+int getifaddrs(struct ifaddrs ** a0) {
+  if (__mac_mp_on_task()) { struct getifaddrs_x x; x.a0 = a0; __mac_blue_call_wait(getifaddrs_t, &x); return x.r; }
+  return __mac_blue_getifaddrs(a0);
+}
+
 int __mac_blue_unlink(const char *);
 struct unlink_x { const char * a0; int r; };
 static void unlink_t(void *p) { struct unlink_x *x = p; x->r = __mac_blue_unlink(x->a0); }

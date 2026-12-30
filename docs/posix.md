@@ -138,7 +138,11 @@ Plus volume Unicode; the library converts at its calls
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | See [Starting programs](#starting-programs). On 68k from System 7. |
 | `fork`, `vfork` | Limited. See [fork](#fork). |
 | `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors (256 on PowerPC, 64 on 68k), and no other limit. No limit can be changed (`EPERM`). |
-| `readv`, `writev` | They read and write each buffer in sequence. |
+| `readv`, `writev`, `preadv`, `pwritev` | They read and write each buffer in sequence. |
+| `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, `eventfd` | See [Event loops](#event-loops). |
+| `getifaddrs`, `if_nametoindex`, `if_indextoname` | `lo0`, and `en0` when TCP/IP is on and has an address. |
+| `sem_init`, `sem_wait`, `sem_post`, ... | Semaphores for the threads of one program (`semaphore.h`). `sem_open` is not available. |
+| `pthread_sigmask` | The same as `sigprocmask`: the program has one mask for all its threads. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
 | `getuid`, `geteuid`, `getgid`, `getegid` | 0. |
@@ -623,6 +627,24 @@ not show the pool or the output of an earlier call.
 - A program can define its own `getentropy`. Then the linker does not
   use the one in the C library.
 
+## Event loops
+
+`sys/epoll.h` and `sys/eventfd.h` have Linux's `epoll` and `eventfd`, for programs
+whose event loop uses them.
+
+- A preemptive thread that waits in `epoll_wait` sleeps. A socket or an `eventfd` that
+  changes wakes it, also from another thread. Pipes and terminals wake nobody: when the
+  set has one, the thread looks each 0.5 to 10 ms, as `poll` does.
+- `EPOLLIN`, `EPOLLOUT`, `EPOLLERR`, `EPOLLHUP` and `EPOLLONESHOT` work as on Linux.
+  `EPOLLET` works for an `eventfd`: each write gives one event. Other descriptors are
+  level-triggered with it too.
+- Files and folders cannot be in a set (`EPERM`), as on Linux.
+- A descriptor leaves its sets when it is closed, also when a copy of it (`dup`) stays
+  open. Linux keeps it until the last copy is closed.
+- A set and an `eventfd` stay in the program: one that it starts cannot have them.
+
+`tests/epoll.c` checks this.
+
 ## Memory mappings
 
 The classic Mac OS has no memory mapping calls for a program. Thus a
@@ -637,13 +659,17 @@ mapping is a block in the heap of the application:
   bytes to zero. Other `MAP_FIXED` mappings fail with `ENOMEM`.
 - `mprotect` changes nothing. The memory is always readable and
   writable.
-- `munmap` of a part of a mapping does nothing.
+- `munmap` of a part at the start or the end of a mapping is noted. The block is
+  released when all of it was unmapped.
+- `madvise` changes nothing. `MADV_DONTNEED` and `MADV_REMOVE` fail with `EINVAL`,
+  because the bytes would not become zero.
 - A mapping uses memory of the application partition. Give the
   application a sufficiently large partition for its mappings.
 
 ## Headers
 
-The C library adds `dlfcn.h`, `pty.h`, `sys/utsname.h`, `sys/uio.h` and the
+The C library adds `dlfcn.h`, `pty.h`, `semaphore.h`, `sys/utsname.h`, `sys/uio.h`,
+`sys/epoll.h`, `sys/eventfd.h`, `ifaddrs.h`, `net/if.h` and the
 socket headers (`sys/socket.h`, `sys/un.h`, `netinet/in.h`,
 `netinet/tcp.h`, `arpa/inet.h` and `netdb.h`). Its `sys/ioctl.h` has
 `FIONREAD`, `FIONBIO`, `SIOCATMARK`, `TIOCGWINSZ` and `TIOCSWINSZ`.

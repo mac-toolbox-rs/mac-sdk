@@ -323,6 +323,11 @@ void __mac_fd_put(void *h);
    NULL with errno set. */
 void *__mac_fd_hold(int fd, const struct __mac_fd_ops **ops, void **obj);
 
+/* When not NULL, close calls it for each descriptor before it closes it, and
+   dup2 for the one that it replaces: what knows a descriptor by its number
+   (epoll.c) forgets it then. */
+extern void (*__mac_fd_closed)(int fd);
+
 /* What an MP task may do with descriptor fd itself: 1 for a file when
    tasks make File Manager calls, or an object whose direct() says so; 0
    for the console, pipes, FIFOs, AF_UNIX sockets and bad descriptors

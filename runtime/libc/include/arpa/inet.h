@@ -34,4 +34,7 @@ int inet_pton(int family, const char *text, void *addr);
 }
 #endif
 
+/* struct in_addr, INET_ADDRSTRLEN and INET6_ADDRSTRLEN. */
+#include <netinet/in.h>
+
 #endif

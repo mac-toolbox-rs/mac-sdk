@@ -792,12 +792,18 @@ static int settle(struct apb *a, unsigned long ms) {
 
 /* Gives our IP address, or 0. */
 in_addr_t __mac_ip_address(void) {
+  in_addr_t mask;
+  return __mac_ip_config(&mask);
+}
+
+in_addr_t __mac_ip_config(in_addr_t *mask) {
   GetAddrParamBlock pb;
   if (driver() < 0)
     return 0;
   memset(&pb, 0, sizeof pb);
   if (call(&pb, ipctlGetAddr) != noErr)
     return 0;
+  *mask = pb.ourNetMask;
   return pb.ourAddress;
 }
 

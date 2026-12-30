@@ -27,6 +27,9 @@ pwrite|ssize_t|int,const void *,size_t,off_t|wait,fd
 isatty|int|int|fd
 readv|ssize_t|int,const struct iovec *,int|wait,fd
 writev|ssize_t|int,const struct iovec *,int|wait,fd
+preadv|ssize_t|int,const struct iovec *,int,off_t|wait,fd
+pwritev|ssize_t|int,const struct iovec *,int,off_t|wait,fd
+getifaddrs|int|struct ifaddrs **|wait
 unlink|int|const char *|fm
 rename|int|const char *,const char *|fm
 stat|int|const char *,struct stat *|fm

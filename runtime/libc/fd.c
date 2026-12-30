@@ -172,6 +172,8 @@ static int std_console(int fd) {
   return r;
 }
 
+void (*__mac_fd_closed)(int fd);
+
 /* Takes a call reference on the description of fd: it stays (and so does
    its object) until put, also when fd is closed meanwhile. */
 static struct ofd *get(int fd) {
@@ -620,6 +622,8 @@ int open(const char *path, int flags, ...) {
 int close(int fd) {
   struct ofd *o;
   int what = 0;
+  if (__mac_fd_closed)
+    __mac_fd_closed(fd);
   if (__mac_locks_used && !std_console(fd) && (o = get(fd)) != NULL) {
     struct __mac_file_id id;
     if (allowed(o) && identity(o, &id) == 0)
@@ -751,6 +755,8 @@ int dup2(int fd, int to) {
     errno = EBADF;
     return -1;
   }
+  if (__mac_fd_closed && fd != to)
+    __mac_fd_closed(to);
   TLOCK();
   same = fd == to && (fds[fd].o || fd < 3);
   o = fd == to ? NULL : share(fd, &err);
@@ -1277,6 +1283,36 @@ ssize_t writev(int fd, const struct iovec *iov, int count) {
       return total ? total : -1;
     total += put;
     if ((size_t)put < iov[i].iov_len)
+      break;
+  }
+  return total;
+}
+
+/* Reads each buffer in turn at an offset; the file's own stays. */
+ssize_t preadv(int fd, const struct iovec *iov, int count, off_t offset) {
+  ssize_t total = 0;
+  int i;
+  for (i = 0; i < count; i++) {
+    ssize_t n = pread(fd, iov[i].iov_base, iov[i].iov_len, offset + total);
+    if (n < 0)
+      return total ? total : -1;
+    total += n;
+    if ((size_t)n < iov[i].iov_len)
+      break;
+  }
+  return total;
+}
+
+/* Writes each buffer in turn at an offset; the file's own stays. */
+ssize_t pwritev(int fd, const struct iovec *iov, int count, off_t offset) {
+  ssize_t total = 0;
+  int i;
+  for (i = 0; i < count; i++) {
+    ssize_t n = pwrite(fd, iov[i].iov_base, iov[i].iov_len, offset + total);
+    if (n < 0)
+      return total ? total : -1;
+    total += n;
+    if ((size_t)n < iov[i].iov_len)
       break;
   }
   return total;
