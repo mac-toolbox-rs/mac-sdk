@@ -98,6 +98,7 @@
 #define mkdirat __mac_blue_mkdirat
 #define renameat __mac_blue_renameat
 #define readlinkat __mac_blue_readlinkat
+#define faccessat __mac_blue_faccessat
 #define fchdir __mac_blue_fchdir
 #define fdopendir __mac_blue_fdopendir
 #define truncate __mac_blue_truncate

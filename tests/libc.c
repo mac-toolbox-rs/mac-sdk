@@ -34,7 +34,9 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-int getrusage(int, struct rusage *);   /* declared only with _XOPEN_SOURCE */
+int getrusage(int, struct rusage *);   /* declared only with _XOPEN_SOURCE, as the next two */
+int getpriority(int, id_t);
+int setpriority(int, id_t, int);
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <utime.h>
@@ -70,6 +72,14 @@ static void check(const char *what, int ok) {
 #ifndef _SC_NPROCESSORS_ONLN
 #define _SC_NPROCESSORS_ONLN 84
 #endif
+
+/* Who the user is, and what a program can ask for itself. */
+__attribute__((noinline)) static void check_ids(void) {
+  check("setuid", setuid(0) == 0 && setegid(0) == 0 && setgid(5) == -1 && errno == EPERM);
+  check("priority", setpriority(PRIO_PROCESS, 0, 7) == 0 && getpriority(PRIO_PROCESS, getpid()) == 7 &&
+                    getpriority(9, 0) == -1 && errno == EINVAL && setpriority(PRIO_PROCESS, 0, 0) == 0);
+  check("getdtablesize", getdtablesize() == sysconf(_SC_OPEN_MAX) && getdtablesize() >= 20);
+}
 
 /* Checks the POSIX functions of runtime/libc/fd.c, stat.c, posix.c and
    mman.c. */
@@ -218,6 +228,13 @@ static void check_posix(void) {
   }
 }
 
+/* faccessat and linkat, with the file that check_at made. */
+__attribute__((noinline)) static void check_more_at(int dfd) {
+  check("faccessat", faccessat(dfd, "f.txt", R_OK, 0) == 0 && faccessat(dfd, "none", F_OK, AT_EACCESS) < 0 &&
+                     errno == ENOENT && faccessat(dfd, "f.txt", R_OK, 0x4000) < 0 && errno == EINVAL);
+  check("linkat", linkat(dfd, "f.txt", dfd, "g.txt", 0) < 0 && errno == ENOTSUP);
+}
+
 /* Checks the folder descriptors and the calls of runtime/libc/at.c. */
 static void check_at(void) {
   struct stat st;
@@ -275,6 +292,7 @@ static void check_at(void) {
   fd = openat(dfd, "f.txt", O_WRONLY | O_CREAT, 0644);
   check("openat", fd >= 3 && write(fd, "abcdef", 6) == 6 && close(fd) == 0 &&
                       stat("atdir/f.txt", &st) == 0 && st.st_size == 6);
+  check_more_at(dfd);
   check("openat O_DIRECTORY of a file",
         openat(dfd, "f.txt", O_RDONLY | O_DIRECTORY) < 0 && errno == ENOTDIR);
   fd = open("atdir/f.txt", O_RDONLY);
@@ -641,6 +659,7 @@ int main(int argc, char **argv) {
     check("getcwd", getcwd(buf, sizeof buf) != NULL && buf[0] == '/');
     printf("cwd %s\n", buf);
   }
+  check_ids();
   check_posix();
   {
     struct rlimit rl;

@@ -1,6 +1,6 @@
 /* Folder descriptors and the calls that take a folder descriptor
  * (openat, unlinkat, fstatat, fchmodat, mkdirat, renameat, readlinkat,
- * symlinkat, fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
+ * symlinkat, faccessat, linkat, fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
  * symlink. libc++'s std::filesystem uses them.
  *
  * open() of a folder gives a folder descriptor (O_RDONLY only). The
@@ -209,6 +209,27 @@ int renameat(int fromfd, const char *from, int tofd, const char *to) {
   if (!t)
     return -1;
   return rename(f, t);
+}
+
+/* access for an item relative to the folder of dirfd. There is one user, so
+   AT_EACCESS changes nothing. */
+int faccessat(int dirfd, const char *name, int mode, int flags) {
+  char buf[PATH_MAX];
+  const char *path;
+  if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW)) {
+    errno = EINVAL;
+    return -1;
+  }
+  path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  return access(path, mode);
+}
+
+/* The Mac has no hard links (see link). */
+int linkat(int fromfd, const char *from, int tofd, const char *to, int flags) {
+  (void)fromfd, (void)tofd, (void)flags;
+  return link(from, to);
 }
 
 /* The Mac has no symbolic links: fails with EINVAL for an item that

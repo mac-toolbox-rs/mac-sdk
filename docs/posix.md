@@ -146,6 +146,10 @@ Plus volume Unicode; the library converts at its calls
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
 | `getuid`, `geteuid`, `getgid`, `getegid` | 0. |
+| `setuid`, `seteuid`, `setgid`, `setegid`, `setgroups`, `initgroups` | Succeed for 0, and fail with `EPERM` for another user or group. |
+| `getpriority`, `setpriority` | The number that the program gives itself is kept, but changes nothing. |
+| `getdtablesize` | The number of descriptors that a program can have open, as `sysconf(_SC_OPEN_MAX)`. |
+| `faccessat`, `linkat` | As `access` and `link`, relative to a folder descriptor. |
 | `getppid` | The program that started this one with `posix_spawn`, or else 1. |
 | `getpgrp`, `getpgid` | The program itself: each is the only one of its process group. |
 | `chown`, `fchown`, `lchown` | They succeed when the item exists: there is one user. |
@@ -156,7 +160,7 @@ Plus volume Unicode; the library converts at its calls
 | `getrusage` | The user time is the time of `CLOCK_MONOTONIC`, because Mac OS does not count the processor time of a program. All other values are 0. |
 | `alarm` | It sends no signal and gives 0. |
 | `pause` | It ends with `EINTR` when a handler has run for a signal from another program or for the end of a child (`SIGCHLD`). Other threads continue to run. |
-| `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
+| `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). `_SC_OPEN_MAX`: 256 descriptors (PowerPC) or 64 (68k). |
 | `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
 | `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
 | `pthread_kill` | See [Threads](threads.md#functions). |

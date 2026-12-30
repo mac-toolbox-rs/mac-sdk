@@ -671,6 +671,14 @@ ssize_t readlinkat(int a0, const char * a1, char * a2, size_t a3) {
   return __mac_blue_readlinkat(a0, a1, a2, a3);
 }
 
+int __mac_blue_faccessat(int, const char *, int, int);
+struct faccessat_x { int a0; const char * a1; int a2; int a3; int r; };
+static void faccessat_t(void *p) { struct faccessat_x *x = p; x->r = __mac_blue_faccessat(x->a0, x->a1, x->a2, x->a3); }
+int faccessat(int a0, const char * a1, int a2, int a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct faccessat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(faccessat_t, &x); return x.r; }
+  return __mac_blue_faccessat(a0, a1, a2, a3);
+}
+
 int __mac_blue_fchdir(int);
 struct fchdir_x { int a0; int r; };
 static void fchdir_t(void *p) { struct fchdir_x *x = p; x->r = __mac_blue_fchdir(x->a0); }

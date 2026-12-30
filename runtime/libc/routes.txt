@@ -103,6 +103,7 @@ fstatat|int|int,const char *,struct stat *,int|fm
 mkdirat|int|int,const char *,mode_t|fm
 renameat|int|int,const char *,int,const char *|fm
 readlinkat|ssize_t|int,const char *,char *,size_t|fm
+faccessat|int|int,const char *,int,int|fm
 fchdir|int|int
 fdopendir|DIR *|int|fm
 truncate|int|const char *,off_t|wait,fm

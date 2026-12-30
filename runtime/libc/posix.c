@@ -12,6 +12,8 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <grp.h>
+#include <sys/resource.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -230,6 +232,57 @@ gid_t getgid(void) { return 0; }
 /* The one user of the Mac is in group 0. */
 gid_t getegid(void) { return 0; }
 
+/* The user can only become who they are. */
+static int only_zero(unsigned long id) {
+  if (id == 0)
+    return 0;
+  errno = EPERM;
+  return -1;
+}
+int setuid(uid_t uid) { return only_zero(uid); }
+int seteuid(uid_t uid) { return only_zero(uid); }
+int setgid(gid_t gid) { return only_zero(gid); }
+int setegid(gid_t gid) { return only_zero(gid); }
+
+/* The one user is in no other group than 0, and cannot join one. */
+int setgroups(int size, const gid_t *list) {
+  int i;
+  for (i = 0; i < size; i++)
+    if (only_zero(list[i]) < 0)
+      return -1;
+  return 0;
+}
+int initgroups(const char *name, gid_t gid) {
+  (void)name;
+  return only_zero(gid);
+}
+
+/* The number of descriptors that a program can have open. */
+int getdtablesize(void) { return (int)sysconf(_SC_OPEN_MAX); }
+
+/* The Mac has no priorities of programs. The number that a program gives
+   itself is kept, and changes nothing. */
+static int priority;
+int getpriority(int which, id_t who) {
+  if (which < PRIO_PROCESS || which > PRIO_USER) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (who != 0 && (which != PRIO_PROCESS || (pid_t)who != getpid())) {
+    errno = ESRCH;
+    return -1;
+  }
+  errno = 0;
+  return priority;
+}
+int setpriority(int which, id_t who, int value) {
+  errno = 0;
+  if (getpriority(which, who) == -1 && errno)
+    return -1;
+  priority = value < -20 ? -20 : value > 20 ? 20 : value;
+  return 0;
+}
+
 /* Gives the name of the computer: "Macintosh". */
 int gethostname(char *name, size_t len) {
   static const char host[] = "Macintosh";
@@ -274,6 +327,8 @@ long sysconf(int name) {
     }
 #endif
     return 1;
+  case _SC_OPEN_MAX: /* fd.c's table */
+    return MAC_NFD;
   default:
     return __fallback_sysconf(name);
   }
