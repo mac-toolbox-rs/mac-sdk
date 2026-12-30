@@ -31,6 +31,14 @@ int fsync(int a0) {
   return __mac_blue_fsync(a0);
 }
 
+int __mac_blue_fdatasync(int);
+struct fdatasync_x { int a0; int r; };
+static void fdatasync_t(void *p) { struct fdatasync_x *x = p; x->r = __mac_blue_fdatasync(x->a0); }
+int fdatasync(int a0) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct fdatasync_x x; x.a0 = a0; __mac_blue_call(fdatasync_t, &x); return x.r; }
+  return __mac_blue_fdatasync(a0);
+}
+
 ssize_t __mac_blue_read(int, void *, size_t);
 struct read_x { int a0; void * a1; size_t a2; ssize_t r; };
 static void read_t(void *p) { struct read_x *x = p; x->r = __mac_blue_read(x->a0, x->a1, x->a2); }
@@ -709,6 +717,14 @@ static void utimes_t(void *p) { struct utimes_x *x = p; x->r = __mac_blue_utimes
 int utimes(const char * a0, const struct timeval * a1) {
   if (__mac_mp_on_task() && !__mac_mp_fm) { struct utimes_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(utimes_t, &x); return x.r; }
   return __mac_blue_utimes(a0, a1);
+}
+
+int __mac_blue_utimensat(int, const char *, const struct timespec *, int);
+struct utimensat_x { int a0; const char * a1; const struct timespec * a2; int a3; int r; };
+static void utimensat_t(void *p) { struct utimensat_x *x = p; x->r = __mac_blue_utimensat(x->a0, x->a1, x->a2, x->a3); }
+int utimensat(int a0, const char * a1, const struct timespec * a2, int a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct utimensat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(utimensat_t, &x); return x.r; }
+  return __mac_blue_utimensat(a0, a1, a2, a3);
 }
 
 int __mac_blue_statvfs(const char *, struct statvfs *);

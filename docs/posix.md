@@ -149,7 +149,8 @@ Plus volume Unicode; the library converts at its calls
 | `setuid`, `seteuid`, `setgid`, `setegid`, `setgroups`, `initgroups` | Succeed for 0, and fail with `EPERM` for another user or group. |
 | `getpriority`, `setpriority` | The number that the program gives itself is kept, but changes nothing. |
 | `getdtablesize` | The number of descriptors that a program can have open, as `sysconf(_SC_OPEN_MAX)`. |
-| `faccessat`, `linkat` | As `access` and `link`, relative to a folder descriptor. |
+| `faccessat`, `linkat`, `utimensat` | As `access`, `link` and `futimens`, relative to a folder descriptor. |
+| `fdatasync` | As `fsync`. |
 | `getppid` | The program that started this one with `posix_spawn`, or else 1. |
 | `getpgrp`, `getpgid` | The program itself: each is the only one of its process group. |
 | `chown`, `fchown`, `lchown` | They succeed when the item exists: there is one user. |

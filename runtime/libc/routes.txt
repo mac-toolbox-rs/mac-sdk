@@ -19,6 +19,7 @@ close|int|int|wait,fd
 dup|int|int|fd
 dup2|int|int,int
 fsync|int|int|fd
+fdatasync|int|int|fd
 read|ssize_t|int,void *,size_t|wait,fd
 write|ssize_t|int,const void *,size_t|wait,fd
 lseek|off_t|int,off_t,int|fd
@@ -108,6 +109,7 @@ fchdir|int|int
 fdopendir|DIR *|int|fm
 truncate|int|const char *,off_t|wait,fm
 utimes|int|const char *,const struct timeval *|fm
+utimensat|int|int,const char *,const struct timespec *,int|fm
 statvfs|int|const char *,struct statvfs *|fm
 fstatvfs|int|int,struct statvfs *|fd
 # spawn.c: posix_spawn opens files and launches (route.c: in many turns when it copies the program first); waitpid waits.

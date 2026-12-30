@@ -232,6 +232,14 @@ static void check_posix(void) {
 __attribute__((noinline)) static void check_more_at(int dfd) {
   check("faccessat", faccessat(dfd, "f.txt", R_OK, 0) == 0 && faccessat(dfd, "none", F_OK, AT_EACCESS) < 0 &&
                      errno == ENOENT && faccessat(dfd, "f.txt", R_OK, 0x4000) < 0 && errno == EINVAL);
+  {
+    struct stat st;
+    struct timespec ts[2] = {{5, 0}, {1000000001, 0}}, omit[2] = {{0, 0}, {0, (1L << 30) - 2}};
+    check("utimensat", utimensat(dfd, "f.txt", ts, 0) == 0 && utimensat(dfd, "f.txt", omit, 0) == 0 &&
+                           fstatat(dfd, "f.txt", &st, 0) == 0 && st.st_mtime == 1000000001 &&
+                           utimensat(dfd, "none", NULL, 0) < 0 && errno == ENOENT);
+  }
+  check("fdatasync", fdatasync(dfd) == fsync(dfd) && fdatasync(-1) < 0 && errno == EBADF);
   check("linkat", linkat(dfd, "f.txt", dfd, "g.txt", 0) < 0 && errno == ENOTSUP);
 }
 

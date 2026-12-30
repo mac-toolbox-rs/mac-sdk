@@ -1,6 +1,6 @@
 /* Folder descriptors and the calls that take a folder descriptor
  * (openat, unlinkat, fstatat, fchmodat, mkdirat, renameat, readlinkat,
- * symlinkat, faccessat, linkat, fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
+ * symlinkat, faccessat, linkat, fdopendir, fchdir), and truncate, utimes, utimensat, statvfs, fstatvfs, link and
  * symlink. libc++'s std::filesystem uses them.
  *
  * open() of a folder gives a folder descriptor (O_RDONLY only). The
@@ -312,6 +312,32 @@ int utimes(const char *path, const struct timeval tv[2]) {
     return utime(path, NULL);
   t.actime = tv[0].tv_sec;
   t.modtime = tv[1].tv_sec;
+  return utime(path, &t);
+}
+
+/* The special times, when sys/stat.h does not have them (as in stat.c). */
+#ifndef UTIME_NOW
+#define UTIME_NOW ((1L << 30) - 1L)
+#define UTIME_OMIT ((1L << 30) - 2L)
+#endif
+
+/* futimens for an item relative to the folder of dirfd. */
+int utimensat(int dirfd, const char *name, const struct timespec times[2], int flags) {
+  char buf[PATH_MAX];
+  const char *path;
+  struct utimbuf t;
+  if (flags & ~AT_SYMLINK_NOFOLLOW) {
+    errno = EINVAL;
+    return -1;
+  }
+  path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  if (!times || times[1].tv_nsec == UTIME_NOW)
+    return utime(path, NULL);
+  if (times[1].tv_nsec == UTIME_OMIT)
+    return access(path, F_OK);
+  t.actime = t.modtime = times[1].tv_sec;
   return utime(path, &t);
 }
 

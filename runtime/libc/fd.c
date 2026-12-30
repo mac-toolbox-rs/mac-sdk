@@ -974,6 +974,9 @@ int fsync(int fd) {
   return err == noErr ? 0 : fail(err);
 }
 
+/* As fsync: the File Manager does not write the data without the size. */
+int fdatasync(int fd) { return fsync(fd); }
+
 /* One read or write of a file at a position (fsFromStart), or at its end
    (fsFromLEOF, append). Gives the File Manager result; *count is in and
    out; *at gets the position after the bytes. A write past the end makes
