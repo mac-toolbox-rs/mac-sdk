@@ -374,6 +374,15 @@ int __mac_proc_attach(int *argc, char ***argv) {
   __mac_sh_ptys(0);
   for (k = 0; k < me->nobjs; k++) {
     int fds[SH_FDS], n = 0;
+    if (me->objs[k].flags & SH_SOCKET) {
+      if (k + 1 == me->nobjs || !__mac_pair_import || __mac_pair_import(&me->objs[k], &me->objs[k + 1]) < 0) {
+        __mac_sh_release(&me->objs[k]);
+        if (k + 1 < me->nobjs)
+          __mac_sh_release(&me->objs[k + 1]);
+      }
+      k++;
+      continue;
+    }
     for (i = 0; i < SH_FDS; i++)
       if (me->fds[i] == k)
         fds[n++] = i;

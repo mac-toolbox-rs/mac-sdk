@@ -57,6 +57,10 @@ struct sock {
 
 /* Makes a and b, new sockets, the ends of a pair (sockpair.c). */
 int __mac_pair_new(struct sock *a, struct sock *b);
+/* Makes k the end of a pair that a parent gave this program: it reads one
+   shared pipe and writes the other. */
+struct sh_pipe;
+int __mac_pair_join(struct sock *k, struct sh_pipe *in, struct sh_pipe *out);
 /* Makes the AF_UNIX part of a new socket (unix.c). */
 int __mac_unix_new(struct sock *k);
 /* Closes the PPC ports at the program's end: _exit calls it through

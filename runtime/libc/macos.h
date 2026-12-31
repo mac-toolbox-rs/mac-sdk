@@ -310,6 +310,8 @@ struct __mac_fd_ops {
    (O_RDONLY, O_WRONLY or O_RDWR, and O_NONBLOCK), or -1 with errno
    set. */
 int __mac_fd_new(const struct __mac_fd_ops *ops, void *obj, int flags);
+/* The same for a program that starts: the descriptor is fd, which is free. */
+int __mac_fd_new_at(const struct __mac_fd_ops *ops, void *obj, int flags, int fd);
 
 /* The object of descriptor fd when its functions are ops (NULL for
    any), or NULL with errno set: EBADF when fd is not open, ENOTSOCK

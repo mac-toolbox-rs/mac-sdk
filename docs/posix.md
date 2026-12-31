@@ -165,7 +165,7 @@ Plus volume Unicode; the library converts at its calls
 | `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
 | `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
 | `pthread_kill` | See [Threads](threads.md#functions). |
-| `socketpair` | Only `AF_UNIX` with `SOCK_STREAM`. Both ends stay in the program: a program that it starts cannot have one. |
+| `socketpair` | Only `AF_UNIX` with `SOCK_STREAM`. A program that `posix_spawn` starts can have either end: as its descriptor 0, 1 or 2 it is a pipe (0 to read, 1 and 2 to write), as a higher one it is a socket in both directions. After that, `shutdown` is for this program's copy of the end only. |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |

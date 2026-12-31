@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -121,6 +122,17 @@ static int child(int argc, char **argv) {
     printf("held\n");
     flockfile(stdout);
     exit(0);
+  }
+  if (!strcmp(what, "socket")) { /* gives back what comes on descriptor 5, until its end */
+    long n;
+    struct sockaddr_storage a;
+    socklen_t len = sizeof a;
+    if (getsockname(5, (struct sockaddr *)&a, &len) < 0 || a.ss_family != AF_UNIX)
+      return 1;
+    while ((n = read(5, buf, sizeof buf)) > 0)
+      if (send(5, buf, (size_t)n, 0) != n)
+        return 2;
+    return n == 0 ? 6 : 3;
   }
   if (!strcmp(what, "abort"))
     abort();
@@ -402,6 +414,65 @@ static void *aligned(void *result) {
   return NULL;
 }
 
+/* socketpair: an end as a child's standard descriptors, and as another one. */
+static void sockets(void) {
+  int s[2], o[2], st;
+  char t[8000], *got;
+  size_t n = 0;
+  long k;
+  pid_t a;
+  struct pollfd pf;
+  posix_spawn_file_actions_t acts;
+  char *argv[] = {"spawn", "socket", NULL};
+
+  socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s);
+  socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, o);
+  check("a socket has data already", write(s[0], "before ", 7) == 7);
+  a = start(s[1], o[1], o[1], "copy", NULL);
+  close(s[1]);
+  close(o[1]);
+  check("a child with sockets", a > 0);
+  check("written to it", write(s[0], "after", 5) == 5 && close(s[0]) == 0);
+  got = all(o[0]);
+  check("what it gives back", !strcmp(got, "before after") && status_of(a) == 0);
+
+  socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s);
+  a = start(s[1], s[1], -1, "sum", NULL); /* one socket for both */
+  close(s[1]);
+  write(s[0], "20\n22\n", 6);
+  check("one socket as 0 and 1", shutdown(s[0], SHUT_WR) == 0 && !strcmp(all(s[0]), "2 42\n") && status_of(a) == 0);
+
+  socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s);
+  posix_spawn_file_actions_init(&acts);
+  posix_spawn_file_actions_adddup2(&acts, s[1], 5);
+  st = posix_spawn(&a, self, &acts, NULL, argv, environ);
+  posix_spawn_file_actions_destroy(&acts);
+  close(s[1]);
+  check("a child with a socket as 5", st == 0);
+  pf.fd = s[0];
+  pf.events = POLLIN;
+  check("there and back", write(s[0], "ping", 4) == 4 && poll(&pf, 1, 20000) == 1 && pf.revents == POLLIN &&
+                              recv(s[0], t, 2, MSG_PEEK) == 2 && read(s[0], t, sizeof t) == 4 && !memcmp(t, "ping", 4));
+  memset(t, 'x', sizeof t);
+  for (int i = 0; i < 12; i++)
+    if ((k = write(s[0], t, sizeof t)) > 0)
+      n += (size_t)k;
+  shutdown(s[0], SHUT_WR);
+  while ((k = read(s[0], t, sizeof t)) > 0)
+    n -= (size_t)k;
+  st = status_of(a);
+  check("96000 bytes, and the end", k == 0 && n == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 6);
+  close(s[0]);
+
+  socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s);
+  a = start(-1, s[1], -1, "sleep", NULL);
+  close(s[1]);
+  kill(a, SIGKILL);
+  st = status_of(a);
+  check("the end of a killed one", read(s[0], t, 1) == 0 && WIFSIGNALED(st));
+  close(s[0]);
+}
+
 static void parent(void) {
   int p[2], q[2], s, fd;
   pid_t a, b, c;
@@ -444,6 +515,8 @@ static void parent(void) {
   lseek(fd, 0, SEEK_SET);
   check("one position for a file", s == 0 && !strcmp(all(fd), "head\n1\n2\ntail\n"));
   unlink("spawn.tmp");
+
+  sockets();
 
   /* more than the pipes hold, so the three run at the same time */
   pipe2(p, O_CLOEXEC);

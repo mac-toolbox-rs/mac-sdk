@@ -355,12 +355,13 @@ static struct ofd *share(int fd, int *err) {
   return o;
 }
 
-/* Gives a descriptor for a file or an object, or -1 with EMFILE. */
-static int install(short ref, const struct __mac_fd_ops *ops, void *obj, int flags) {
+/* Gives a descriptor for a file or an object, or -1 with EMFILE. It is fd,
+   or the first free one when fd is negative. */
+static int install(short ref, const struct __mac_fd_ops *ops, void *obj, int flags, int fd) {
   struct ofd *o;
-  int fd;
   TLOCK();
-  fd = free_slot(3);
+  if (fd < 0)
+    fd = free_slot(3);
   o = fd < 0 ? NULL : new_ofd();
   if (o) {
     o->ref = ref;
@@ -600,7 +601,7 @@ int open(const char *path, int flags, ...) {
       return fail(err);
     }
   }
-  fd = install(pb.ioParam.ioRefNum, NULL, NULL, flags);
+  fd = install(pb.ioParam.ioRefNum, NULL, NULL, flags, -1);
   if (fd >= 0 && touch) {
     int was = errno;
     futimens(fd, NULL);
@@ -650,7 +651,11 @@ int close(int fd) {
 /* Gives a new descriptor for an object that is not a file (a pipe or a
    socket). The calls of "ops" read, write and close it. */
 int __mac_fd_new(const struct __mac_fd_ops *ops, void *obj, int flags) {
-  return install(0, ops, obj, flags);
+  return install(0, ops, obj, flags, -1);
+}
+
+int __mac_fd_new_at(const struct __mac_fd_ops *ops, void *obj, int flags, int fd) {
+  return install(0, ops, obj, flags, fd);
 }
 
 /* Gives the object of a descriptor, if its calls are "ops" (or any calls,
@@ -1444,6 +1449,34 @@ int __mac_fd_export(int fd, struct sh_obj *out) {
   return r;
 }
 
+int (*__mac_pair_export)(void *sock, struct sh_obj *in, struct sh_obj *out);
+void (*__mac_pair_exit)(void *sock);
+
+int __mac_fd_export_pair(int fd, struct sh_obj *in, struct sh_obj *out) {
+  struct ofd *o;
+  int r = ENOTSUP;
+  if (!__mac_pair_export || !(o = get(fd)))
+    return ENOTSUP;
+  if (o->ops && (o->ops->mode & S_IFMT) == S_IFSOCK) {
+    int nonblock = o->flags & O_NONBLOCK;
+    if (in)
+      memset(in, 0, sizeof *in);
+    if (out)
+      memset(out, 0, sizeof *out);
+    r = __mac_pair_export(o->obj, in, out);
+    if (r == 0 && in) {
+      in->flags = O_RDONLY | nonblock;
+      in->held = 1;
+    }
+    if (r == 0 && out) {
+      out->flags = O_WRONLY | nonblock;
+      out->held = 1;
+    }
+  }
+  put(o);
+  return r;
+}
+
 int __mac_fd_import(const struct sh_obj *obj, const int *list, int count) {
   struct ofd *o;
   const struct __mac_fd_ops *ops = NULL;
@@ -1554,6 +1587,8 @@ void __mac_fd_close_all(void) {
   int fd, i;
   for (i = 0; i < NFD; i++) {
     struct ofd *o = &ofds[i];
+    if (o->used && __mac_pair_exit && o->ops && (o->ops->mode & S_IFMT) == S_IFSOCK)
+      __mac_pair_exit(o->obj);
     if (!o->used || !(o->sh || (!o->ops && __mac_away) || o->ops == &__mac_pipe_ops || (o->ops && S_ISCHR(o->ops->mode))))
       continue;
     for (fd = 0; fd < NFD; fd++)

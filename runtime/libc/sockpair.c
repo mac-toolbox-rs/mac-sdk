@@ -1,7 +1,11 @@
 /* socketpair: two connected AF_UNIX sockets of this program. Each
  * direction is a ring of bytes in the program's heap, so no driver is in it
  * (unix.c needs the PPC Toolbox), and an MP task makes the calls itself.
- * A program that posix_spawn starts cannot have either end.
+ *
+ * When posix_spawn gives an end to a program, the directions that it gives
+ * become pipes in the table that programs share (proc.h), with what is in
+ * their rings. From then on the readers and writers of a direction are
+ * counted there, and shutdown is for this program's own copy of the end.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -15,17 +19,16 @@
 #include "macos.h"
 #include "socket.h"
 #include <Events.h>
-#if defined(__powerpc__)
 #include "mp.h"
 #include "proc.h"
-#endif
 
 #define RING 8192UL
 
 struct ring {
   unsigned long head, len;
-  int ended;                    /* nothing more is written */
-  int unread;                   /* nobody reads any more */
+  int ended;                    /* nothing more is written (sh: by this program) */
+  int unread;                   /* nobody reads any more (the same) */
+  struct sh_pipe *sh;           /* the bytes are there: a program we started has an end */
   char buf[RING];
 };
 
@@ -64,6 +67,49 @@ static struct ring *other(struct sock *k) {
   return &e->p->to[!e->me];
 }
 
+/* Whether r has readers and writers. With sh the caller holds the other side
+   of it, so that it is still this pipe. */
+static int no_reader(const struct ring *r) { return r->sh ? r->sh->readers == 0 : r->unread; }
+static int no_writer(const struct ring *r) { return r->sh ? r->sh->writers == 0 : r->ended; }
+
+/* This program reads (or writes) r no more. */
+static void leave(struct ring *r, int writer) {
+  struct sh_pipe *s = r->sh;
+  int *left = writer ? &r->ended : &r->unread;
+  if (*left)
+    return;
+  *left = 1;
+  if (!writer)
+    r->len = 0;
+  if (!s)
+    return;
+  __mac_sh_unheld(s, writer ? SH_PIPE_W : SH_PIPE_R);
+  __mac_sh_enter();
+  __mac_ll_lock(&s->lk);
+  if (writer)
+    s->writers--;
+  else
+    s->readers--;
+  if (s->readers == 0 && s->writers == 0)
+    s->used = 0;
+  __mac_ll_unlock(&s->lk);
+  __mac_sh_leave();
+}
+
+/* Copies up to n bytes of a shared pipe, which stay in it. */
+static size_t peek_at(struct sh_pipe *s, char *buf, size_t n) {
+  size_t i;
+  __mac_sh_enter();
+  __mac_ll_lock(&s->lk);
+  if (n > s->len)
+    n = s->len;
+  for (i = 0; i < n; i++)
+    buf[i] = s->buf[(s->head + i) % s->size];
+  __mac_ll_unlock(&s->lk);
+  __mac_sh_leave();
+  return n;
+}
+
 /* A write that nobody can read. */
 static long broken(void) {
 #if defined(__powerpc__)
@@ -88,10 +134,12 @@ static long pair_send(struct sock *k, const void *buf, size_t n, int nonblock, c
   }
   for (;;) {
     size_t before = put;
+    struct sh_pipe *s;
     int gone;
     LOCK(p);
-    gone = r->ended || r->unread;
-    while (!gone && put < n && r->len < RING) {
+    s = r->sh;
+    gone = r->ended || no_reader(r);
+    while (!gone && !s && put < n && r->len < RING) {
       size_t at = (r->head + r->len) % RING;
       size_t part = at >= r->head ? RING - at : r->head - at;
       if (part > n - put)
@@ -101,6 +149,8 @@ static long pair_send(struct sock *k, const void *buf, size_t n, int nonblock, c
       put += part;
     }
     UNLOCK(p);
+    if (!gone && s)
+      put += (size_t)__mac_ring_write(s, (const char *)buf + put, n - put);
     if (put != before) {
       CHANGED();
       turns = 0;
@@ -146,9 +196,11 @@ static long pair_recv(struct sock *k, void *buf, size_t n, int nonblock, int pee
     return 0;
   for (;;) {
     size_t got = 0, head, len;
+    struct sh_pipe *s;
     int last;
     LOCK(p);
-    last = r->ended || k->rdshut;
+    s = r->unread ? NULL : r->sh;
+    last = r->unread || no_writer(r);
     head = r->head;
     len = r->len;
     while (got < n && len) {
@@ -167,6 +219,8 @@ static long pair_recv(struct sock *k, void *buf, size_t n, int nonblock, int pee
       r->len = len;
     }
     UNLOCK(p);
+    if (s)
+      got = peek ? peek_at(s, buf, n) : (size_t)__mac_ring_read(s, buf, n);
     if (got || last) {
       if (got && !peek)
         CHANGED();
@@ -193,29 +247,31 @@ static short pair_ready(struct sock *k) {
   struct ring *in = mine(k), *out = other(k);
   short ev = 0;
   LOCK(p);
-  if (in->len || in->ended || k->rdshut)
+  if (in->unread || no_writer(in) || (in->sh ? in->sh->len : in->len))
     ev |= POLLIN;
-  if (out->unread || out->ended || out->len < RING)
+  if (out->ended || no_reader(out) || (out->sh ? out->sh->len < out->sh->size : out->len < RING))
     ev |= POLLOUT;              /* a write comes back at once */
-  if (in->ended && out->unread)
+  if ((in->unread || no_writer(in)) && (out->ended || no_reader(out)))
     ev |= POLLHUP;
   UNLOCK(p);
   return ev;
 }
 
-static long pair_nread(struct sock *k) { return (long)mine(k)->len; }
+static long pair_nread(struct sock *k) {
+  struct ring *r = mine(k);
+  return r->unread ? 0 : (long)(r->sh ? r->sh->len : r->len);
+}
 
 static int pair_shutdown(struct sock *k, int how) {
   struct pair *p = ((struct end *)k->impl)->p;
   LOCK(p);
   if (how != SHUT_WR) {
     k->rdshut = 1;
-    mine(k)->unread = 1;
-    mine(k)->len = 0;
+    leave(mine(k), 0);
   }
   if (how != SHUT_RD) {
     k->wrshut = 1;
-    other(k)->ended = 1;
+    leave(other(k), 1);
   }
   UNLOCK(p);
   CHANGED();
@@ -227,8 +283,8 @@ static void pair_close(struct sock *k) {
   struct pair *p = e->p;
   int last;
   LOCK(p);
-  mine(k)->unread = 1;
-  other(k)->ended = 1;
+  leave(mine(k), 0);
+  leave(other(k), 1);
   last = --p->open == 0;
   UNLOCK(p);
   CHANGED();
@@ -264,6 +320,97 @@ static int pair_connect(struct sock *k, const struct sockaddr *a, socklen_t len,
 static const struct proto pair_proto = {pair_bind,  pair_listen, pair_accept,   pair_connect, pair_send, pair_recv,
                                         pair_ready, pair_nread,  pair_shutdown, pair_close,   pair_name};
 
+/* Moves r to the table that programs share. */
+static int share(struct ring *r) {
+  struct sh_pipe *s;
+  size_t part;
+  if (r->sh)
+    return 0;
+  if (!(s = __mac_sh_new_pipe()))
+    return ENOMEM;
+  if (s->size < r->len) {
+    s->used = 0;
+    return ENOMEM;
+  }
+  s->readers = !r->unread;
+  s->writers = !r->ended;
+  part = RING - r->head < r->len ? RING - r->head : r->len;
+  memcpy(s->buf, r->buf + r->head, part);
+  memcpy(s->buf + part, r->buf, r->len - part);
+  s->len = r->len;
+  r->len = 0;
+  r->sh = s;
+  return 0;
+}
+
+/* __mac_pair_export: one more reader of what the end reads, one more writer
+   of what it writes. */
+static int pair_export(void *obj, struct sh_obj *in, struct sh_obj *out) {
+  struct sock *k = obj;
+  struct ring *r, *w;
+  int e = 0;
+  if (!k->pair)
+    return ENOTSUP;
+  r = mine(k);
+  w = other(k);
+  LOCK(((struct end *)k->impl)->p);
+  if ((in && r->unread) || (out && w->ended))
+    e = ENOTSUP;                /* it was shut down */
+  if (!e && in)
+    e = share(r);
+  if (!e && out)
+    e = share(w);
+  if (!e && in) {
+    __mac_ll_lock(&r->sh->lk);
+    r->sh->readers++;
+    __mac_ll_unlock(&r->sh->lk);
+    in->kind = SH_PIPE_R;
+    in->p = r->sh;
+  }
+  if (!e && out) {
+    __mac_ll_lock(&w->sh->lk);
+    w->sh->writers++;
+    __mac_ll_unlock(&w->sh->lk);
+    out->kind = SH_PIPE_W;
+    out->p = w->sh;
+  }
+  UNLOCK(((struct end *)k->impl)->p);
+  return e;
+}
+
+/* __mac_pair_exit. Without the pair's lock, which a task may have held when it
+   was stopped. */
+static void pair_exit(void *obj) {
+  struct sock *k = obj;
+  if (!k->pair)
+    return;
+  if (mine(k)->sh)
+    leave(mine(k), 0);
+  if (other(k)->sh)
+    leave(other(k), 1);
+}
+
+int __mac_pair_join(struct sock *k, struct sh_pipe *in, struct sh_pipe *out) {
+  struct pair *p = calloc(1, sizeof *p);
+  struct end *e = malloc(sizeof *e);
+  if (!p || !e) {
+    free(p);
+    free(e);
+    return -1;
+  }
+  p->open = 1;
+  p->to[0].sh = in;
+  p->to[1].sh = out;
+  e->p = p;
+  e->me = 0;
+  k->impl = e;
+  k->proto = &pair_proto;
+  k->connected = k->pair = 1;
+  __mac_pair_export = pair_export;
+  __mac_pair_exit = pair_exit;
+  return 0;
+}
+
 int __mac_pair_new(struct sock *a, struct sock *b) {
   struct pair *p = calloc(1, sizeof *p);
   struct end *ea = malloc(sizeof *ea), *eb = malloc(sizeof *eb);
@@ -283,5 +430,7 @@ int __mac_pair_new(struct sock *a, struct sock *b) {
   a->proto = b->proto = &pair_proto;
   a->connected = b->connected = 1;
   a->pair = b->pair = 1;
+  __mac_pair_export = pair_export;
+  __mac_pair_exit = pair_exit;
   return 0;
 }
