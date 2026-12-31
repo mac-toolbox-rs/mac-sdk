@@ -190,6 +190,17 @@ int __mac_path_for(const char *path, Str255 out, int how);
 #define MAC_PATH_LINK 0x100
 /* None is followed: __mac_follow has done it. */
 #define MAC_PATH_PLAIN 0x200
+/* The end of the data fork of a PowerPC program with segments that a copy need
+ * not have (spawn.c, segment.c). 'SEGP': the first size bytes are the program
+ * without them; 'SEGF': this is such a copy, original has them, and size is 1
+ * when the copy is in the same folder. */
+struct __mac_shared_segments {
+  unsigned long magic, size;
+  FSSpec original;
+};
+#if defined(__powerpc__)
+_Static_assert(sizeof(struct __mac_shared_segments) == 80, "tools/link/shared-segments.py writes 80 bytes");
+#endif
 /* Symbolic links (link.c): files of type 'slnk' and creator 'rhap' with the
  * target's path in the data fork, as Mac OS X keeps them on these disks. */
 #define IS_LINK(info) ((info).fdType == 'slnk' && (info).fdCreator == 'rhap')

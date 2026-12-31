@@ -127,6 +127,9 @@ TOGETHER int __mac_segment_vectors(void) {
    somebody renamed or moved it since the program started: from the file that
    the Process Manager keeps open for its resources. */
 static int find_again(void) {
+  struct __mac_shared_segments at;
+  short file;
+  long n = sizeof at;
   FCBPBRec b;
   Str63 name;
   memset(&b, 0, sizeof b);
@@ -137,6 +140,15 @@ static int find_again(void) {
   program.vRefNum = b.ioFCBVRefNum;
   program.parID = b.ioFCBParID;
   memcpy(program.name, name, name[0] + 1);
+  /* A copy that posix_spawn made has no segments, but says where they are. */
+  if (FSpOpenDF(&program, fsRdPerm, &file) == noErr) {
+    if (SetFPos(file, fsFromLEOF, -n) == noErr && FSRead(file, &n, &at) == noErr && at.magic == 'SEGF') {
+      if (at.size)                      /* beside it: the volume's number may be another by now */
+        at.original.vRefNum = program.vRefNum;
+      program = at.original;
+    }
+    FSClose(file);
+  }
   return known = 1;
 }
 

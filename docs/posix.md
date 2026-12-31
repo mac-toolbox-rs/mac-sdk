@@ -351,6 +351,11 @@ not enough of it for the program's partition (`--size`).
   application with windows gives `EBUSY`,
   unless this program said with `mac_spawn_copies` that what it starts
   are tools.
+- **A large program that starts itself** (PowerPC, linked with
+  `--segment-size`): `tools/link/shared-segments.py PROGRAM.bin` marks the
+  program so that its copy leaves out the code segments and loads them from
+  the original, which must stay where it is meanwhile. Of a program of 157 MB
+  the copy has 19 MB.
 - **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`
   (does this child have the library?), `mac_spawn_forget` (let it run on),
   `mac_open` (open documents, or bring a program to the front),
