@@ -1059,20 +1059,32 @@ static int spawn(pid_t *pid, const char *path, const struct __posix_spawn_file_a
 
   for (i = 0; !e && i < SH_FDS; i++) {
     struct sh_obj *o = &p->objs[p->nobjs];
+    int pair;
     if (map[i] < 0 && i >= 3)
       continue;
-    for (j = 0; j < i; j++)
+    pair = map[i] >= 0 && __mac_fd_export_pair(map[i], NULL, NULL) == 0;
+    for (j = pair && i != 2 ? i : pair; j < i; j++) /* of a pair only 1 and 2 are the same */
       if (map[i] >= 0 && map[j] >= 0 && p->fds[j] >= 0 && __mac_fd_same(map[i], map[j]))
         break;
     if (j < i) {
       p->fds[i] = p->fds[j];
       continue;
     }
-    if (p->nobjs == SH_OBJS) {
+    if (p->nobjs + (pair && i >= 3) >= SH_OBJS) {
       e = EMFILE;
       break;
     }
-    if (map[i] < 0) {           /* a closed standard descriptor */
+    if (pair && i >= 3) {
+      if ((e = __mac_fd_export_pair(map[i], o, o + 1)) != 0)
+        break;
+      o[0].flags = o[1].flags = SH_SOCKET_FLAGS(i, (o->flags & O_NONBLOCK) != 0);
+      p->nobjs += 2;
+      continue;
+    }
+    if (pair) {
+      if ((e = __mac_fd_export_pair(map[i], i ? NULL : o, i ? o : NULL)) != 0)
+        break;
+    } else if (map[i] < 0) {           /* a closed standard descriptor */
       memset(o, 0, sizeof *o);
       o->kind = SH_NULL;
       o->flags = O_RDWR;

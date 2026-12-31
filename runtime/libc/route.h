@@ -14,6 +14,7 @@
 #define dup __mac_blue_dup
 #define dup2 __mac_blue_dup2
 #define fsync __mac_blue_fsync
+#define fdatasync __mac_blue_fdatasync
 #define read __mac_blue_read
 #define write __mac_blue_write
 #define lseek __mac_blue_lseek
@@ -22,6 +23,9 @@
 #define isatty __mac_blue_isatty
 #define readv __mac_blue_readv
 #define writev __mac_blue_writev
+#define preadv __mac_blue_preadv
+#define pwritev __mac_blue_pwritev
+#define getifaddrs __mac_blue_getifaddrs
 #define unlink __mac_blue_unlink
 #define rename __mac_blue_rename
 #define stat __mac_blue_stat
@@ -95,10 +99,12 @@
 #define mkdirat __mac_blue_mkdirat
 #define renameat __mac_blue_renameat
 #define readlinkat __mac_blue_readlinkat
+#define faccessat __mac_blue_faccessat
 #define fchdir __mac_blue_fchdir
 #define fdopendir __mac_blue_fdopendir
 #define truncate __mac_blue_truncate
 #define utimes __mac_blue_utimes
+#define utimensat __mac_blue_utimensat
 #define statvfs __mac_blue_statvfs
 #define fstatvfs __mac_blue_fstatvfs
 #define posix_spawn __mac_blue_posix_spawn

@@ -111,12 +111,12 @@
 #include "macos.h"
 #include "mp.h"
 #if defined(__powerpc__)
-#include "proc.h"
 #define NEW_WAIT() __mac_wait_over()
 #else
 #define NEW_WAIT() ((void)0)
 #endif
 #include "socket.h"
+#include "proc.h"
 #if defined(__powerpc__)
 #include <MixedMode.h>
 #include <Multiprocessing.h>
@@ -792,12 +792,18 @@ static int settle(struct apb *a, unsigned long ms) {
 
 /* Gives our IP address, or 0. */
 in_addr_t __mac_ip_address(void) {
+  in_addr_t mask;
+  return __mac_ip_config(&mask);
+}
+
+in_addr_t __mac_ip_config(in_addr_t *mask) {
   GetAddrParamBlock pb;
   if (driver() < 0)
     return 0;
   memset(&pb, 0, sizeof pb);
   if (call(&pb, ipctlGetAddr) != noErr)
     return 0;
+  *mask = pb.ourNetMask;
   return pb.ourAddress;
 }
 
@@ -2636,6 +2642,25 @@ int socketpair(int domain, int type, int protocol, int sv[2]) {
     int e = errno;
     close(sv[0]);
     errno = e;
+    return -1;
+  }
+  return 0;
+}
+
+/* The socket that a parent gave this program, under the number it has there. */
+int __mac_pair_import(const struct sh_obj *in, const struct sh_obj *out) {
+  struct sock *k = calloc(1, sizeof *k);
+  if (!k)
+    return -1;
+  k->family = AF_UNIX;
+  k->type = SOCK_STREAM;
+  if (__mac_pair_join(k, in->p, out->p) < 0) {
+    free(k);
+    return -1;
+  }
+  if (__mac_fd_new_at(&sock_ops, k, O_RDWR | (in->flags & 1 ? O_NONBLOCK : 0), SH_SOCKET_FD(in->flags)) < 0) {
+    free(k->impl);              /* the caller gives the pipes back */
+    free(k);
     return -1;
   }
   return 0;

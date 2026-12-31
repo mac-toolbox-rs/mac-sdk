@@ -112,7 +112,7 @@ Plus volume Unicode; the library converts at its calls
 
 | Functions | Behavior |
 | --- | --- |
-| `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). |
+| `dup`, `dup2`, `fcntl` | Two descriptors share one open file and its mark. The file closes when its last descriptor closes. `dup2` also changes descriptors 0, 1 and 2: see [Standard input and output](#standard-input-and-output). `fcntl` does `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). With `<macfile.h>`, `F_GETPATH` gives the full path of an open file or folder, as in Mac OS X. |
 | `open` | A file can be open for writing more than once, as on Unix (`fsRdWrShPerm`). The file of an application that runs now cannot be opened for writing (`ETXTBSY`, PowerPC): rename it first, which works. A path that ends in `/..namedfork/rsrc` opens the resource fork of the file, as on Mac OS X. `/..namedfork/data` opens the data fork. A folder gives a folder descriptor (`O_RDONLY` only, else `EISDIR`). `O_DIRECTORY` opens only a folder (`ENOTDIR` for a file). |
 | `mac_pascal_path` | In `macfile.h`: the path for a Toolbox call. See [File names](#file-names). |
 | `mac_get_finder_info`, `mac_set_finder_info` | In `macfile.h`: the 16 bytes that the Finder keeps for a file (`FInfo`: the type, the creator, the flags). A copy of an application needs them and the resource fork. |
@@ -138,10 +138,19 @@ Plus volume Unicode; the library converts at its calls
 | `posix_spawn`, `posix_spawnp`, `waitpid`, `kill`, `execve` | See [Starting programs](#starting-programs). On 68k from System 7. |
 | `fork`, `vfork` | Limited. See [fork](#fork). |
 | `getpagesize`, `getrlimit`, `setrlimit` | 4096; the number of descriptors (256 on PowerPC, 64 on 68k), and no other limit. No limit can be changed (`EPERM`). |
-| `readv`, `writev` | They read and write each buffer in sequence. |
+| `readv`, `writev`, `preadv`, `pwritev` | They read and write each buffer in sequence. |
+| `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, `eventfd` | See [Event loops](#event-loops). |
+| `getifaddrs`, `if_nametoindex`, `if_indextoname` | `lo0`, and `en0` when TCP/IP is on and has an address. |
+| `sem_init`, `sem_wait`, `sem_post`, ... | Semaphores for the threads of one program (`semaphore.h`). `sem_open` is not available. |
+| `pthread_sigmask` | The same as `sigprocmask`: the program has one mask for all its threads. |
 | `ioctl` | `FIONREAD` gives the number of bytes after the mark of a file, or the bytes that a pipe or socket can read now. `FIONBIO` sets `O_NONBLOCK`. `SIOCATMARK` gives 0. Other requests fail with `ENOTTY`. |
 | `uname`, `gethostname` | `MacOS`, `Macintosh`, the System version from Gestalt (`0.0.0` where there is no Gestalt, see [Old Systems](#old-systems)), and `m68k` or `powerpc`. |
 | `getuid`, `geteuid`, `getgid`, `getegid` | 0. |
+| `setuid`, `seteuid`, `setgid`, `setegid`, `setgroups`, `initgroups` | Succeed for 0, and fail with `EPERM` for another user or group. |
+| `getpriority`, `setpriority` | The number that the program gives itself is kept, but changes nothing. |
+| `getdtablesize` | The number of descriptors that a program can have open, as `sysconf(_SC_OPEN_MAX)`. |
+| `faccessat`, `linkat`, `utimensat` | As `access`, `link` and `futimens`, relative to a folder descriptor. |
+| `fdatasync` | As `fsync`. |
 | `getppid` | The program that started this one with `posix_spawn`, or else 1. |
 | `getpgrp`, `getpgid` | The program itself: each is the only one of its process group. |
 | `chown`, `fchown`, `lchown` | They succeed when the item exists: there is one user. |
@@ -152,11 +161,11 @@ Plus volume Unicode; the library converts at its calls
 | `getrusage` | The user time is the time of `CLOCK_MONOTONIC`, because Mac OS does not count the processor time of a program. All other values are 0. |
 | `alarm` | It sends no signal and gives 0. |
 | `pause` | It ends with `EINTR` when a handler has run for a signal from another program or for the end of a child (`SIGCHLD`). Other threads continue to run. |
-| `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). |
+| `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). `_SC_OPEN_MAX`: 256 descriptors (PowerPC) or 64 (68k). |
 | `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
-| `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
+| `unlink` | `EISDIR` for a folder, also an empty one, as on Linux. A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
 | `pthread_kill` | See [Threads](threads.md#functions). |
-| `socketpair` | Only `AF_UNIX` with `SOCK_STREAM`. Both ends stay in the program: a program that it starts cannot have one. |
+| `socketpair` | Only `AF_UNIX` with `SOCK_STREAM`. A program that `posix_spawn` starts can have either end: as its descriptor 0, 1 or 2 it is a pipe (0 to read, 1 and 2 to write), as a higher one it is a socket in both directions. After that, `shutdown` is for this program's copy of the end only. |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |
 | `malloc_usable_size` | The size of the block. |
 | `mkdtemp` | It makes a new folder with a name from the template. The last six characters of the template must be `XXXXXX`. |
@@ -623,6 +632,24 @@ not show the pool or the output of an earlier call.
 - A program can define its own `getentropy`. Then the linker does not
   use the one in the C library.
 
+## Event loops
+
+`sys/epoll.h` and `sys/eventfd.h` have Linux's `epoll` and `eventfd`, for programs
+whose event loop uses them.
+
+- A preemptive thread that waits in `epoll_wait` sleeps. A socket or an `eventfd` that
+  changes wakes it, also from another thread. Pipes and terminals wake nobody: when the
+  set has one, the thread looks each 0.5 to 10 ms, as `poll` does.
+- `EPOLLIN`, `EPOLLOUT`, `EPOLLERR`, `EPOLLHUP` and `EPOLLONESHOT` work as on Linux.
+  `EPOLLET` works for an `eventfd`: each write gives one event. Other descriptors are
+  level-triggered with it too.
+- Files and folders cannot be in a set (`EPERM`), as on Linux.
+- A descriptor leaves its sets when it is closed, also when a copy of it (`dup`) stays
+  open. Linux keeps it until the last copy is closed.
+- A set and an `eventfd` stay in the program: one that it starts cannot have them.
+
+`tests/epoll.c` checks this.
+
 ## Memory mappings
 
 The classic Mac OS has no memory mapping calls for a program. Thus a
@@ -637,13 +664,17 @@ mapping is a block in the heap of the application:
   bytes to zero. Other `MAP_FIXED` mappings fail with `ENOMEM`.
 - `mprotect` changes nothing. The memory is always readable and
   writable.
-- `munmap` of a part of a mapping does nothing.
+- `munmap` of a part at the start or the end of a mapping is noted. The block is
+  released when all of it was unmapped.
+- `madvise` changes nothing. `MADV_DONTNEED` and `MADV_REMOVE` fail with `EINVAL`,
+  because the bytes would not become zero.
 - A mapping uses memory of the application partition. Give the
   application a sufficiently large partition for its mappings.
 
 ## Headers
 
-The C library adds `dlfcn.h`, `pty.h`, `sys/utsname.h`, `sys/uio.h` and the
+The C library adds `dlfcn.h`, `pty.h`, `semaphore.h`, `sys/utsname.h`, `sys/uio.h`,
+`sys/epoll.h`, `sys/eventfd.h`, `ifaddrs.h`, `net/if.h` and the
 socket headers (`sys/socket.h`, `sys/un.h`, `netinet/in.h`,
 `netinet/tcp.h`, `arpa/inet.h` and `netdb.h`). Its `sys/ioctl.h` has
 `FIONREAD`, `FIONBIO`, `SIOCATMARK`, `TIOCGWINSZ` and `TIOCSWINSZ`.

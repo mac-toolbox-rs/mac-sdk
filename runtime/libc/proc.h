@@ -298,6 +298,23 @@ void __mac_mp_nap(int ms);      /* a task sleeps */
    reference: 0, or an errno. import makes a description for obj in the
    child and gives it to the count descriptors listed. */
 int __mac_fd_export(int fd, struct sh_obj *out);
+/* The same for one end of a socketpair: what the child reads goes to *in and
+   what it writes to *out, both ends of pipes; either may be NULL (with both it
+   only asks). ENOTSUP when fd is no such socket. */
+int __mac_fd_export_pair(int fd, struct sh_obj *in, struct sh_obj *out);
+/* What does it (sockpair.c), once the program has made such a pair. */
+extern int (*__mac_pair_export)(void *sock, struct sh_obj *in, struct sh_obj *out);
+/* At the end of the program: gives back the pipes of a socket. */
+extern void (*__mac_pair_exit)(void *sock);
+/* As its descriptor 0, 1 or 2 a child has one direction of such a socket, a
+   pipe. A higher one, SH_SOCKET_FD of the flags, is a socket again: two entries
+   in objs, first the one to read, that no element of fds names. A program with
+   an earlier library gives them back at its start. */
+#define SH_SOCKET 0x40000000
+#define SH_SOCKET_FLAGS(fd, nonblock) (SH_SOCKET | (fd) << 1 | (nonblock))
+#define SH_SOCKET_FD(flags) (((flags) & ~SH_SOCKET) >> 1)
+/* Makes that descriptor in the child (socket.c, if the program has sockets). */
+int __mac_pair_import(const struct sh_obj *in, const struct sh_obj *out) __attribute__((weak));
 int __mac_fd_import(const struct sh_obj *obj, const int *fds, int count);
 int __mac_fd_cloexec(int fd);   /* -1: not open; else the flag */
 int __mac_fd_same(int a, int b);

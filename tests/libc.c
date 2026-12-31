@@ -29,12 +29,15 @@
 #include <time.h>
 #include <unistd.h>
 #include <malloc.h>
+#include <limits.h>
 #include <macfile.h>
 #include <macmem.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-int getrusage(int, struct rusage *);   /* declared only with _XOPEN_SOURCE */
+int getrusage(int, struct rusage *);   /* declared only with _XOPEN_SOURCE, as the next two */
+int getpriority(int, id_t);
+int setpriority(int, id_t, int);
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <utime.h>
@@ -70,6 +73,14 @@ static void check(const char *what, int ok) {
 #ifndef _SC_NPROCESSORS_ONLN
 #define _SC_NPROCESSORS_ONLN 84
 #endif
+
+/* Who the user is, and what a program can ask for itself. */
+__attribute__((noinline)) static void check_ids(void) {
+  check("setuid", setuid(0) == 0 && setegid(0) == 0 && setgid(5) == -1 && errno == EPERM);
+  check("priority", setpriority(PRIO_PROCESS, 0, 7) == 0 && getpriority(PRIO_PROCESS, getpid()) == 7 &&
+                    getpriority(9, 0) == -1 && errno == EINVAL && setpriority(PRIO_PROCESS, 0, 0) == 0);
+  check("getdtablesize", getdtablesize() == sysconf(_SC_OPEN_MAX) && getdtablesize() >= 20);
+}
 
 /* Checks the POSIX functions of runtime/libc/fd.c, stat.c, posix.c and
    mman.c. */
@@ -154,6 +165,12 @@ static void check_posix(void) {
   check("mmap fixed", mmap(m, 100, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == m &&
                           m[10] == 0 && mprotect(m, 1000, PROT_READ) == 0 &&
                           munmap(m, 1000) == 0);
+  /* in parts: what is left stays */
+  m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  m[2000] = 'k';
+  check("munmap parts", munmap(m, 1024) == 0 && munmap(m + 3072, 1024) == 0 && munmap(m, 1024) == 0 && m[2000] == 'k' &&
+                            msync(m + 1024, 16, MS_SYNC) == 0 && munmap(m + 1024, 2048) == 0 &&
+                            munmap(m + 1024, 16) == -1 && errno == EINVAL);
   fd = shm_open("/region", O_RDWR | O_CREAT, 0600);
   check("shm_open", fd >= 3 && ftruncate(fd, 16) == 0 && close(fd) == 0 &&
                         (fd = shm_open("/region", O_RDWR, 0)) >= 3 && close(fd) == 0 &&
@@ -210,6 +227,21 @@ static void check_posix(void) {
     check("malloc_usable_size", p && malloc_usable_size(p) >= 40);
     free(p);
   }
+}
+
+/* faccessat and linkat, with the file that check_at made. */
+__attribute__((noinline)) static void check_more_at(int dfd) {
+  check("faccessat", faccessat(dfd, "f.txt", R_OK, 0) == 0 && faccessat(dfd, "none", F_OK, AT_EACCESS) < 0 &&
+                     errno == ENOENT && faccessat(dfd, "f.txt", R_OK, 0x4000) < 0 && errno == EINVAL);
+  {
+    struct stat st;
+    struct timespec ts[2] = {{5, 0}, {1000000001, 0}}, omit[2] = {{0, 0}, {0, (1L << 30) - 2}};
+    check("utimensat", utimensat(dfd, "f.txt", ts, 0) == 0 && utimensat(dfd, "f.txt", omit, 0) == 0 &&
+                           fstatat(dfd, "f.txt", &st, 0) == 0 && st.st_mtime == 1000000001 &&
+                           utimensat(dfd, "none", NULL, 0) < 0 && errno == ENOENT);
+  }
+  check("fdatasync", fdatasync(dfd) == fsync(dfd) && fdatasync(-1) < 0 && errno == EBADF);
+  check("linkat", linkat(dfd, "f.txt", dfd, "g.txt", 0) < 0 && errno == ENOTSUP);
 }
 
 /* Checks the folder descriptors and the calls of runtime/libc/at.c. */
@@ -269,6 +301,7 @@ static void check_at(void) {
   fd = openat(dfd, "f.txt", O_WRONLY | O_CREAT, 0644);
   check("openat", fd >= 3 && write(fd, "abcdef", 6) == 6 && close(fd) == 0 &&
                       stat("atdir/f.txt", &st) == 0 && st.st_size == 6);
+  check_more_at(dfd);
   check("openat O_DIRECTORY of a file",
         openat(dfd, "f.txt", O_RDONLY | O_DIRECTORY) < 0 && errno == ENOTDIR);
   fd = open("atdir/f.txt", O_RDONLY);
@@ -296,6 +329,9 @@ static void check_at(void) {
   check("fdopendir readdir", n == 1);
   check("closedir closes the descriptor", d && closedir(d) == 0 && fcntl(fd, F_GETFL) < 0);
   check("unlinkat", unlinkat(dfd, "f.txt", 0) == 0 && stat("atdir/f.txt", &st) != 0);
+  errno = 0;
+  check("unlink of a folder", unlink("atdir") < 0 && errno == EISDIR && unlinkat(AT_FDCWD, "atdir", 0) < 0 && errno == EISDIR &&
+                                  mkdir("atdir/full", 0777) == 0 && unlink("atdir") < 0 && errno == EISDIR && rmdir("atdir/full") == 0);
   check("unlinkat AT_REMOVEDIR", unlinkat(AT_FDCWD, "atdir", AT_REMOVEDIR) == 0 &&
                                      stat("atdir", &st) != 0 && close(dfd) == 0);
 }
@@ -438,6 +474,15 @@ static void check_redirect(void) {
   check("copies in a loop", n == 100 && close(2) == 0);
 }
 
+/* The path of an open folder, at2, and of a.txt in it. */
+__attribute__((noinline)) static void check_getpath(int dfd, int fd) {
+  static char of[PATH_MAX], real[PATH_MAX];
+  check("F_GETPATH of a file", fcntl(fd, F_GETPATH, of) == 0 && realpath("at2/a.txt", real) && strcmp(of, real) == 0);
+  check("F_GETPATH of a folder", fcntl(dfd, F_GETPATH, of) == 0 && realpath("at2", real) && strcmp(of, real) == 0);
+  check("F_GETPATH of the console", fcntl(1, F_GETPATH, of) < 0 && errno == EBADF && fcntl(25, F_GETPATH, of) < 0 &&
+                                        errno == EBADF);
+}
+
 /* The other calls that take a folder descriptor, and the calls about
    terminals and permissions that a Unix program expects. */
 static void check_at2(void) {
@@ -454,6 +499,7 @@ static void check_at2(void) {
                         v1.f_blocks == v2.f_blocks && v1.f_fsid == v2.f_fsid);
   check("fstatvfs of the console", fstatvfs(1, &v1) < 0 && errno == EINVAL && fstatvfs(25, &v1) < 0 &&
                                        errno == EBADF);
+  check_getpath(dfd, fd);
   close(fd);
   check("fstatat", fstatat(dfd, "a.txt", &st, 0) == 0 && S_ISREG(st.st_mode) &&
                        fstatat(dfd, "in", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
@@ -635,6 +681,7 @@ int main(int argc, char **argv) {
     check("getcwd", getcwd(buf, sizeof buf) != NULL && buf[0] == '/');
     printf("cwd %s\n", buf);
   }
+  check_ids();
   check_posix();
   {
     struct rlimit rl;

@@ -26,7 +26,9 @@ struct sockaddr {
 
 struct sockaddr_storage {
   sa_family_t ss_family;
-  char __ss_pad[126];
+  char __ss_pad[2];
+  __uint32_t __ss_align;        /* it is used as each of the others, sockaddr_in6 with numbers of 32 bits among them */
+  char __ss_pad2[120];
 };
 
 struct linger {

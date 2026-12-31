@@ -201,6 +201,8 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/net-$cpu.bin" -- -Wall -Werror tests/net.c >/dev/null
     CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
+      -o "$APPS/epoll-$cpu.bin" -- -Wall -Werror tests/epoll.c >/dev/null
+    CLANG="$CLANG" python3 tools/macapp.py --cpu $cpu --lib "$APPS/lib" \
       -o "$APPS/ot-$cpu.bin" -- -Wall -Werror tests/ot.c >/dev/null
     # The examples that need the C library.
     for ex in examples/net/*.c; do
@@ -341,6 +343,12 @@ if [ -n "$LLVM_SRC" ] && [ -n "$PICOLIBC_SRC" ]; then
     if grep -q FAILED "$APPS/sim.txt" || ! grep -q "^all ok" "$APPS/sim.txt"; then
       echo "sockets on PowerPC:"; cat "$APPS/sim.txt"; exit 1
     fi
+    # The calls for event loops, over the same.
+    python3 tools/sim68k.py --cpu 68020 --os --files --exit-anywhere --steps 40000000 \
+      "$APPS/epoll-68k.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^all ok" "$APPS/sim.txt" || { echo "epoll on 68k:"; cat "$APPS/sim.txt"; exit 1; }
+    python3 tools/simppc.py --files "$APPS/epoll-ppc.bin" >"$APPS/sim.txt" || { cat "$APPS/sim.txt"; exit 1; }
+    grep -q "^all ok" "$APPS/sim.txt" || { echo "epoll on PowerPC:"; cat "$APPS/sim.txt"; exit 1; }
     # Open Transport on 68k (over MacTCP), over the fake MacTCP. On
     # PowerPC the calls go to Mac OS's Open Transport, which the
     # simulator does not have: tools/qemu/nettest.py runs that build.

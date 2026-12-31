@@ -1,6 +1,6 @@
 /* Folder descriptors and the calls that take a folder descriptor
  * (openat, unlinkat, fstatat, fchmodat, mkdirat, renameat, readlinkat,
- * symlinkat, fdopendir, fchdir), and truncate, utimes, statvfs, fstatvfs, link and
+ * symlinkat, faccessat, linkat, fdopendir, fchdir), and truncate, utimes, utimensat, statvfs, fstatvfs, link and
  * symlink. libc++'s std::filesystem uses them.
  *
  * open() of a folder gives a folder descriptor (O_RDONLY only). The
@@ -113,6 +113,16 @@ static const char *folder_get(int fd, void **h) {
   return dir;
 }
 
+int __mac_folder_fd_path(int fd, char *buf) {
+  void *h;
+  const char *dir = folder_get(fd, &h);
+  if (!dir)
+    return -1;
+  strcpy(buf, dir);             /* shorter than PATH_MAX: __mac_folder_path made it */
+  __mac_fd_put(h);
+  return 0;
+}
+
 /* Puts in buf the path of name relative to the folder of descriptor
    dirfd: name itself for AT_FDCWD or a full path ("/..."), else the
    folder's path, "/" and name. Gives the path, or NULL with errno set as
@@ -211,6 +221,27 @@ int renameat(int fromfd, const char *from, int tofd, const char *to) {
   return rename(f, t);
 }
 
+/* access for an item relative to the folder of dirfd. There is one user, so
+   AT_EACCESS changes nothing. */
+int faccessat(int dirfd, const char *name, int mode, int flags) {
+  char buf[PATH_MAX];
+  const char *path;
+  if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW)) {
+    errno = EINVAL;
+    return -1;
+  }
+  path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  return access(path, mode);
+}
+
+/* The Mac has no hard links (see link). */
+int linkat(int fromfd, const char *from, int tofd, const char *to, int flags) {
+  (void)fromfd, (void)tofd, (void)flags;
+  return link(from, to);
+}
+
 /* The Mac has no symbolic links: fails with EINVAL for an item that
    exists (see readlink). */
 ssize_t readlinkat(int dirfd, const char *restrict name, char *restrict out, size_t size) {
@@ -291,6 +322,32 @@ int utimes(const char *path, const struct timeval tv[2]) {
     return utime(path, NULL);
   t.actime = tv[0].tv_sec;
   t.modtime = tv[1].tv_sec;
+  return utime(path, &t);
+}
+
+/* The special times, when sys/stat.h does not have them (as in stat.c). */
+#ifndef UTIME_NOW
+#define UTIME_NOW ((1L << 30) - 1L)
+#define UTIME_OMIT ((1L << 30) - 2L)
+#endif
+
+/* futimens for an item relative to the folder of dirfd. */
+int utimensat(int dirfd, const char *name, const struct timespec times[2], int flags) {
+  char buf[PATH_MAX];
+  const char *path;
+  struct utimbuf t;
+  if (flags & ~AT_SYMLINK_NOFOLLOW) {
+    errno = EINVAL;
+    return -1;
+  }
+  path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  if (!times || times[1].tv_nsec == UTIME_NOW)
+    return utime(path, NULL);
+  if (times[1].tv_nsec == UTIME_OMIT)
+    return access(path, F_OK);
+  t.actime = t.modtime = times[1].tv_sec;
   return utime(path, &t);
 }
 

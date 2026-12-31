@@ -19,6 +19,7 @@ close|int|int|wait,fd
 dup|int|int|fd
 dup2|int|int,int
 fsync|int|int|fd
+fdatasync|int|int|fd
 read|ssize_t|int,void *,size_t|wait,fd
 write|ssize_t|int,const void *,size_t|wait,fd
 lseek|off_t|int,off_t,int|fd
@@ -27,6 +28,9 @@ pwrite|ssize_t|int,const void *,size_t,off_t|wait,fd
 isatty|int|int|fd
 readv|ssize_t|int,const struct iovec *,int|wait,fd
 writev|ssize_t|int,const struct iovec *,int|wait,fd
+preadv|ssize_t|int,const struct iovec *,int,off_t|wait,fd
+pwritev|ssize_t|int,const struct iovec *,int,off_t|wait,fd
+getifaddrs|int|struct ifaddrs **|wait
 unlink|int|const char *|fm
 rename|int|const char *,const char *|fm
 stat|int|const char *,struct stat *|fm
@@ -100,10 +104,12 @@ fstatat|int|int,const char *,struct stat *,int|fm
 mkdirat|int|int,const char *,mode_t|fm
 renameat|int|int,const char *,int,const char *|fm
 readlinkat|ssize_t|int,const char *,char *,size_t|fm
+faccessat|int|int,const char *,int,int|fm
 fchdir|int|int
 fdopendir|DIR *|int|fm
 truncate|int|const char *,off_t|wait,fm
 utimes|int|const char *,const struct timeval *|fm
+utimensat|int|int,const char *,const struct timespec *,int|fm
 statvfs|int|const char *,struct statvfs *|fm
 fstatvfs|int|int,struct statvfs *|fd
 # spawn.c: posix_spawn opens files and launches (route.c: in many turns when it copies the program first); waitpid waits.

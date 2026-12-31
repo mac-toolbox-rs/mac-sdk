@@ -31,6 +31,14 @@ int fsync(int a0) {
   return __mac_blue_fsync(a0);
 }
 
+int __mac_blue_fdatasync(int);
+struct fdatasync_x { int a0; int r; };
+static void fdatasync_t(void *p) { struct fdatasync_x *x = p; x->r = __mac_blue_fdatasync(x->a0); }
+int fdatasync(int a0) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct fdatasync_x x; x.a0 = a0; __mac_blue_call(fdatasync_t, &x); return x.r; }
+  return __mac_blue_fdatasync(a0);
+}
+
 ssize_t __mac_blue_read(int, void *, size_t);
 struct read_x { int a0; void * a1; size_t a2; ssize_t r; };
 static void read_t(void *p) { struct read_x *x = p; x->r = __mac_blue_read(x->a0, x->a1, x->a2); }
@@ -93,6 +101,30 @@ static void writev_t(void *p) { struct writev_x *x = p; x->r = __mac_blue_writev
 ssize_t writev(int a0, const struct iovec * a1, int a2) {
   if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct writev_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call_wait(writev_t, &x); return x.r; }
   return __mac_blue_writev(a0, a1, a2);
+}
+
+ssize_t __mac_blue_preadv(int, const struct iovec *, int, off_t);
+struct preadv_x { int a0; const struct iovec * a1; int a2; off_t a3; ssize_t r; };
+static void preadv_t(void *p) { struct preadv_x *x = p; x->r = __mac_blue_preadv(x->a0, x->a1, x->a2, x->a3); }
+ssize_t preadv(int a0, const struct iovec * a1, int a2, off_t a3) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct preadv_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call_wait(preadv_t, &x); return x.r; }
+  return __mac_blue_preadv(a0, a1, a2, a3);
+}
+
+ssize_t __mac_blue_pwritev(int, const struct iovec *, int, off_t);
+struct pwritev_x { int a0; const struct iovec * a1; int a2; off_t a3; ssize_t r; };
+static void pwritev_t(void *p) { struct pwritev_x *x = p; x->r = __mac_blue_pwritev(x->a0, x->a1, x->a2, x->a3); }
+ssize_t pwritev(int a0, const struct iovec * a1, int a2, off_t a3) {
+  if (__mac_mp_on_task() && !__mac_fd_direct(a0)) { struct pwritev_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call_wait(pwritev_t, &x); return x.r; }
+  return __mac_blue_pwritev(a0, a1, a2, a3);
+}
+
+int __mac_blue_getifaddrs(struct ifaddrs **);
+struct getifaddrs_x { struct ifaddrs ** a0; int r; };
+static void getifaddrs_t(void *p) { struct getifaddrs_x *x = p; x->r = __mac_blue_getifaddrs(x->a0); }
+int getifaddrs(struct ifaddrs ** a0) {
+  if (__mac_mp_on_task()) { struct getifaddrs_x x; x.a0 = a0; __mac_blue_call_wait(getifaddrs_t, &x); return x.r; }
+  return __mac_blue_getifaddrs(a0);
 }
 
 int __mac_blue_unlink(const char *);
@@ -647,6 +679,14 @@ ssize_t readlinkat(int a0, const char * a1, char * a2, size_t a3) {
   return __mac_blue_readlinkat(a0, a1, a2, a3);
 }
 
+int __mac_blue_faccessat(int, const char *, int, int);
+struct faccessat_x { int a0; const char * a1; int a2; int a3; int r; };
+static void faccessat_t(void *p) { struct faccessat_x *x = p; x->r = __mac_blue_faccessat(x->a0, x->a1, x->a2, x->a3); }
+int faccessat(int a0, const char * a1, int a2, int a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct faccessat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(faccessat_t, &x); return x.r; }
+  return __mac_blue_faccessat(a0, a1, a2, a3);
+}
+
 int __mac_blue_fchdir(int);
 struct fchdir_x { int a0; int r; };
 static void fchdir_t(void *p) { struct fchdir_x *x = p; x->r = __mac_blue_fchdir(x->a0); }
@@ -677,6 +717,14 @@ static void utimes_t(void *p) { struct utimes_x *x = p; x->r = __mac_blue_utimes
 int utimes(const char * a0, const struct timeval * a1) {
   if (__mac_mp_on_task() && !__mac_mp_fm) { struct utimes_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(utimes_t, &x); return x.r; }
   return __mac_blue_utimes(a0, a1);
+}
+
+int __mac_blue_utimensat(int, const char *, const struct timespec *, int);
+struct utimensat_x { int a0; const char * a1; const struct timespec * a2; int a3; int r; };
+static void utimensat_t(void *p) { struct utimensat_x *x = p; x->r = __mac_blue_utimensat(x->a0, x->a1, x->a2, x->a3); }
+int utimensat(int a0, const char * a1, const struct timespec * a2, int a3) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct utimensat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(utimensat_t, &x); return x.r; }
+  return __mac_blue_utimensat(a0, a1, a2, a3);
 }
 
 int __mac_blue_statvfs(const char *, struct statvfs *);

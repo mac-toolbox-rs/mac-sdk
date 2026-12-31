@@ -228,6 +228,14 @@ short __mac_fd_ref(int fd);
    errno set on an error. */
 char *__mac_folder_path(short vol, long dir, char *buf, size_t size);
 
+/* Puts the POSIX path of the item name (as the File Manager gives it) of
+   folder dir in buf, of PATH_MAX bytes. Gives 0, or -1 with errno set. */
+int __mac_item_path(short vol, long dir, const unsigned char *name, char *buf);
+
+/* Puts the path of the open folder fd in buf, of PATH_MAX bytes. Gives 0,
+   or -1 with errno set: ENOTDIR when fd is not a folder. */
+int __mac_folder_fd_path(int fd, char *buf);
+
 /* The microseconds since the Mac started, from the finest clock that
    the Mac has (runtime/libc/time.c). The value never goes back. */
 unsigned long long __mac_microseconds(void);
@@ -302,6 +310,8 @@ struct __mac_fd_ops {
    (O_RDONLY, O_WRONLY or O_RDWR, and O_NONBLOCK), or -1 with errno
    set. */
 int __mac_fd_new(const struct __mac_fd_ops *ops, void *obj, int flags);
+/* The same for a program that starts: the descriptor is fd, which is free. */
+int __mac_fd_new_at(const struct __mac_fd_ops *ops, void *obj, int flags, int fd);
 
 /* The object of descriptor fd when its functions are ops (NULL for
    any), or NULL with errno set: EBADF when fd is not open, ENOTSOCK
@@ -322,6 +332,11 @@ void __mac_fd_put(void *h);
    functions (NULL for a file) and *obj its object. Gives the handle, or
    NULL with errno set. */
 void *__mac_fd_hold(int fd, const struct __mac_fd_ops **ops, void **obj);
+
+/* When not NULL, close calls it for each descriptor before it closes it, and
+   dup2 for the one that it replaces: what knows a descriptor by its number
+   (epoll.c) forgets it then. */
+extern void (*__mac_fd_closed)(int fd);
 
 /* What an MP task may do with descriptor fd itself: 1 for a file when
    tasks make File Manager calls, or an object whose direct() says so; 0

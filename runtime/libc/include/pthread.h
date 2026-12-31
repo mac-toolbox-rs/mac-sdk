@@ -16,6 +16,7 @@
 #define _PTHREAD_H
 
 #include <sched.h>
+#include <signal.h>
 #include <stddef.h>
 #include <sys/types.h>
 #include <time.h>
@@ -91,6 +92,8 @@ int pthread_cancel(pthread_t thread);
 /* A signal for one thread: its handler runs at the thread's next read, write
    or wait, which ends with EINTR (docs/threads.md). */
 int pthread_kill(pthread_t, int);
+/* The same as sigprocmask, but it gives the error: the program has one mask. */
+int pthread_sigmask(int how, const sigset_t *__restrict set, sigset_t *__restrict old);
 int pthread_equal(pthread_t a, pthread_t b);
 
 int pthread_mutexattr_init(pthread_mutexattr_t *attr);
@@ -113,6 +116,26 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
                            const struct timespec *abstime);
 int pthread_cond_signal(pthread_cond_t *cond);
 int pthread_cond_broadcast(pthread_cond_t *cond);
+
+typedef struct {
+  pthread_mutex_t __m;
+  pthread_cond_t __c;
+  int __state;         /* the readers, or -1 for a writer */
+} pthread_rwlock_t;
+
+typedef int pthread_rwlockattr_t;
+
+#define PTHREAD_RWLOCK_INITIALIZER {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0}
+
+int pthread_rwlockattr_init(pthread_rwlockattr_t *attr);
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr);
+int pthread_rwlock_init(pthread_rwlock_t *lock, const pthread_rwlockattr_t *attr);
+int pthread_rwlock_destroy(pthread_rwlock_t *lock);
+int pthread_rwlock_rdlock(pthread_rwlock_t *lock);
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *lock);
+int pthread_rwlock_wrlock(pthread_rwlock_t *lock);
+int pthread_rwlock_trywrlock(pthread_rwlock_t *lock);
+int pthread_rwlock_unlock(pthread_rwlock_t *lock);
 
 int pthread_key_create(pthread_key_t *key, void (*destructor)(void *));
 int pthread_key_delete(pthread_key_t key);

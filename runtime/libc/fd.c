@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <macfile.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -171,6 +172,8 @@ static int std_console(int fd) {
   TUNLOCK();
   return r;
 }
+
+void (*__mac_fd_closed)(int fd);
 
 /* Takes a call reference on the description of fd: it stays (and so does
    its object) until put, also when fd is closed meanwhile. */
@@ -352,12 +355,13 @@ static struct ofd *share(int fd, int *err) {
   return o;
 }
 
-/* Gives a descriptor for a file or an object, or -1 with EMFILE. */
-static int install(short ref, const struct __mac_fd_ops *ops, void *obj, int flags) {
+/* Gives a descriptor for a file or an object, or -1 with EMFILE. It is fd,
+   or the first free one when fd is negative. */
+static int install(short ref, const struct __mac_fd_ops *ops, void *obj, int flags, int fd) {
   struct ofd *o;
-  int fd;
   TLOCK();
-  fd = free_slot(3);
+  if (fd < 0)
+    fd = free_slot(3);
   o = fd < 0 ? NULL : new_ofd();
   if (o) {
     o->ref = ref;
@@ -597,7 +601,7 @@ int open(const char *path, int flags, ...) {
       return fail(err);
     }
   }
-  fd = install(pb.ioParam.ioRefNum, NULL, NULL, flags);
+  fd = install(pb.ioParam.ioRefNum, NULL, NULL, flags, -1);
   if (fd >= 0 && touch) {
     int was = errno;
     futimens(fd, NULL);
@@ -620,6 +624,8 @@ int open(const char *path, int flags, ...) {
 int close(int fd) {
   struct ofd *o;
   int what = 0;
+  if (__mac_fd_closed)
+    __mac_fd_closed(fd);
   if (__mac_locks_used && !std_console(fd) && (o = get(fd)) != NULL) {
     struct __mac_file_id id;
     if (allowed(o) && identity(o, &id) == 0)
@@ -645,7 +651,11 @@ int close(int fd) {
 /* Gives a new descriptor for an object that is not a file (a pipe or a
    socket). The calls of "ops" read, write and close it. */
 int __mac_fd_new(const struct __mac_fd_ops *ops, void *obj, int flags) {
-  return install(0, ops, obj, flags);
+  return install(0, ops, obj, flags, -1);
+}
+
+int __mac_fd_new_at(const struct __mac_fd_ops *ops, void *obj, int flags, int fd) {
+  return install(0, ops, obj, flags, fd);
 }
 
 /* Gives the object of a descriptor, if its calls are "ops" (or any calls,
@@ -751,6 +761,8 @@ int dup2(int fd, int to) {
     errno = EBADF;
     return -1;
   }
+  if (__mac_fd_closed && fd != to)
+    __mac_fd_closed(to);
   TLOCK();
   same = fd == to && (fds[fd].o || fd < 3);
   o = fd == to ? NULL : share(fd, &err);
@@ -879,6 +891,41 @@ int flock(int fd, int op) {
   return r;
 }
 
+/* F_GETPATH (macfile.h): the path of an open file or folder. */
+static int fd_path(int fd, char *buf) {
+  FCBPBRec fcb;
+  Str255 name;
+  OSErr err;
+  struct ofd *o;
+  if (std_console(fd)) {
+    errno = EBADF;              /* no item of a disk, as a pipe is not in Mac OS X */
+    return -1;
+  }
+  if (!(o = use(fd)))
+    return -1;
+  if (o->ops) {
+    put(o);
+    if (__mac_folder_fd_path(fd, buf) == 0)
+      return 0;
+    if (errno == ENOTDIR)
+      errno = EBADF;
+    return -1;
+  }
+  if (!__mac_has_hfs()) {       /* the 64K ROM has no GetFCBInfo */
+    put(o);
+    errno = ENOSYS;
+    return -1;
+  }
+  memset(&fcb, 0, sizeof fcb);
+  fcb.ioNamePtr = name;
+  fcb.ioRefNum = o->ref;
+  err = FMPB(PBGetFCBInfoSync, &fcb);
+  put(o);
+  if (err != noErr)
+    return fail(err);
+  return __mac_item_path(fcb.ioFCBVRefNum, fcb.ioFCBParID, name, buf);
+}
+
 /* The fcntl commands for descriptors: F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD,
    F_SETFD, F_GETFL and F_SETFL (O_APPEND and O_NONBLOCK; reads and writes
    of files never wait for long, so O_NONBLOCK changes nothing for them).
@@ -898,6 +945,8 @@ int fcntl(int fd, int cmd, ...) {
   case F_DUPFD_CLOEXEC:
     return dup_from(fd, arg, 1);
 #endif
+  case F_GETPATH:
+    return fd_path(fd, (char *)arg);
   }
   if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW)
     return lock_range(fd, cmd, (struct flock *)arg);
@@ -967,6 +1016,9 @@ int fsync(int fd) {
   put(o);
   return err == noErr ? 0 : fail(err);
 }
+
+/* As fsync: the File Manager does not write the data without the size. */
+int fdatasync(int fd) { return fsync(fd); }
 
 /* One read or write of a file at a position (fsFromStart), or at its end
    (fsFromLEOF, append). Gives the File Manager result; *count is in and
@@ -1282,6 +1334,36 @@ ssize_t writev(int fd, const struct iovec *iov, int count) {
   return total;
 }
 
+/* Reads each buffer in turn at an offset; the file's own stays. */
+ssize_t preadv(int fd, const struct iovec *iov, int count, off_t offset) {
+  ssize_t total = 0;
+  int i;
+  for (i = 0; i < count; i++) {
+    ssize_t n = pread(fd, iov[i].iov_base, iov[i].iov_len, offset + total);
+    if (n < 0)
+      return total ? total : -1;
+    total += n;
+    if ((size_t)n < iov[i].iov_len)
+      break;
+  }
+  return total;
+}
+
+/* Writes each buffer in turn at an offset; the file's own stays. */
+ssize_t pwritev(int fd, const struct iovec *iov, int count, off_t offset) {
+  ssize_t total = 0;
+  int i;
+  for (i = 0; i < count; i++) {
+    ssize_t n = pwrite(fd, iov[i].iov_base, iov[i].iov_len, offset + total);
+    if (n < 0)
+      return total ? total : -1;
+    total += n;
+    if ((size_t)n < iov[i].iov_len)
+      break;
+  }
+  return total;
+}
+
 /* ---- descriptors for another program (proc.h) ---- */
 
 int __mac_fd_cloexec(int fd) {
@@ -1364,6 +1446,34 @@ int __mac_fd_export(int fd, struct sh_obj *out) {
   put(o);
   if (r == 0)
     out->held = 1;
+  return r;
+}
+
+int (*__mac_pair_export)(void *sock, struct sh_obj *in, struct sh_obj *out);
+void (*__mac_pair_exit)(void *sock);
+
+int __mac_fd_export_pair(int fd, struct sh_obj *in, struct sh_obj *out) {
+  struct ofd *o;
+  int r = ENOTSUP;
+  if (!__mac_pair_export || !(o = get(fd)))
+    return ENOTSUP;
+  if (o->ops && (o->ops->mode & S_IFMT) == S_IFSOCK) {
+    int nonblock = o->flags & O_NONBLOCK;
+    if (in)
+      memset(in, 0, sizeof *in);
+    if (out)
+      memset(out, 0, sizeof *out);
+    r = __mac_pair_export(o->obj, in, out);
+    if (r == 0 && in) {
+      in->flags = O_RDONLY | nonblock;
+      in->held = 1;
+    }
+    if (r == 0 && out) {
+      out->flags = O_WRONLY | nonblock;
+      out->held = 1;
+    }
+  }
+  put(o);
   return r;
 }
 
@@ -1477,6 +1587,8 @@ void __mac_fd_close_all(void) {
   int fd, i;
   for (i = 0; i < NFD; i++) {
     struct ofd *o = &ofds[i];
+    if (o->used && __mac_pair_exit && o->ops && (o->ops->mode & S_IFMT) == S_IFSOCK)
+      __mac_pair_exit(o->obj);
     if (!o->used || !(o->sh || (!o->ops && __mac_away) || o->ops == &__mac_pipe_ops || (o->ops && S_ISCHR(o->ops->mode))))
       continue;
     for (fd = 0; fd < NFD; fd++)

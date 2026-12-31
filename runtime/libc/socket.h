@@ -57,6 +57,10 @@ struct sock {
 
 /* Makes a and b, new sockets, the ends of a pair (sockpair.c). */
 int __mac_pair_new(struct sock *a, struct sock *b);
+/* Makes k the end of a pair that a parent gave this program: it reads one
+   shared pipe and writes the other. */
+struct sh_pipe;
+int __mac_pair_join(struct sock *k, struct sh_pipe *in, struct sh_pipe *out);
 /* Makes the AF_UNIX part of a new socket (unix.c). */
 int __mac_unix_new(struct sock *k);
 /* Closes the PPC ports at the program's end: _exit calls it through
@@ -73,5 +77,7 @@ int __mac_sock_name(struct sock *k, int peer, struct sockaddr *a, socklen_t *len
 /* Our IP address in network order, or 0 when MacTCP is not there
    (socket.c). */
 in_addr_t __mac_ip_address(void);
+/* The same, and the mask of our network. */
+in_addr_t __mac_ip_config(in_addr_t *mask);
 
 #endif
