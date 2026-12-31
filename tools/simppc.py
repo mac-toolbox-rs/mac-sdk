@@ -490,6 +490,7 @@ def main():
                                                  (22, ">h", sarg(1)),
                                                  (28, ">I", arg(2))])),
         "PBHOpenSync": lambda: ret(os_.call("file", 0xA200, arg(0))[1]),
+        "PBHOpenDFSync": lambda: ret(os_.call("file", 0xA200, arg(0))[1]),
         "PBHOpenRFSync": lambda: ret(os_.call("file", 0xA20A, arg(0))[1]),
         "PBHCreateSync": lambda: ret(os_.call("file", 0xA208, arg(0))[1]),
         "PBHGetFInfoSync": lambda: ret(os_.call("file", 0xA20C, arg(0))[1]),

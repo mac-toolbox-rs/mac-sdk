@@ -221,7 +221,7 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     id = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? (unsigned long)pb.dirInfo.ioDrDirID
                                             : (unsigned long)pb.hFileInfo.ioDirID;
     sn->data[sn->used] = (unsigned char)len;
-    sn->data[sn->used + 1] = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? DT_DIR : DT_REG;
+    sn->data[sn->used + 1] = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? DT_DIR : IS_LINK(pb.hFileInfo.ioFlFndrInfo) ? DT_LNK : DT_REG;
     memcpy(&sn->data[sn->used + 2], &id, 4);
     memcpy(&sn->data[sn->used + 6], c->posix, len);
     sn->used += 6 + len;

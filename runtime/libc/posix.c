@@ -12,6 +12,7 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <limits.h>
 #include <grp.h>
 #include <sys/resource.h>
 #include <fcntl.h>
@@ -70,7 +71,11 @@ int chdir(const char *path) {
   WDPBRec wd;
   Str255 name;
   OSErr err;
-  int is = __mac_is_root(path);
+  char linked[PATH_MAX];
+  int is;
+  if (!(path = __mac_follow(path, linked, 1)))
+    return -1;
+  is = __mac_is_root(path);
   if (is) {
     /* First what the program itself did to the default folder: found later,
        it would count as a change after this one. */
@@ -100,13 +105,14 @@ int chdir(const char *path) {
 
 /* Puts the absolute POSIX path of an item that exists in resolved (of
    PATH_MAX bytes), or in a new block from malloc when resolved is NULL.
-   The path has no "." or ".." parts, and is in UTF-8, whatever path has. The Mac has no symbolic links, so
-   nothing else changes, but with a Unix root (root.c) an item has one path:
+   The path has no "." or ".." parts, and is in UTF-8, whatever path has. The symbolic links in it are
+   replaced (link.c). With a Unix root (root.c) an item has one path:
    "/usr/bin/ls" for "/bin/ls". */
 char *realpath(const char *restrict path, char *restrict resolved) {
   char *out = resolved;
   size_t n = 0;
-  const char *p = path;
+  const char *p;
+  char linked[PATH_MAX];
   struct stat st;
   if (!path) {
     errno = EINVAL;
@@ -116,6 +122,9 @@ char *realpath(const char *restrict path, char *restrict resolved) {
     errno = ENOENT;
     return NULL;
   }
+  if (!(path = __mac_follow(path, linked, 1)))
+    return NULL;
+  p = path;
   if (stat(path, &st) != 0)
     return NULL;
   if (__mac_root()) {
@@ -191,17 +200,6 @@ failed:
   if (!resolved)
     free(out);
   return NULL;
-}
-
-/* The Mac has no symbolic links: an alias file is a file. Thus no path
-   is a link. */
-ssize_t readlink(const char *restrict path, char *restrict buf, size_t size) {
-  struct stat st;
-  (void)buf;
-  (void)size;
-  if (stat(path, &st) == 0)
-    errno = EINVAL;
-  return -1;
 }
 
 /* The one user of the Mac is user 0. */

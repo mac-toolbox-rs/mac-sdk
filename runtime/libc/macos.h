@@ -37,6 +37,8 @@ enum { __mac_unimpErr = -4 };
 
 /* errFSNameTooLong: ENAMETOOLONG. */
 enum { __mac_too_long_err = -1410 };
+/* Not an error of the File Manager's: symbolic links go in a circle (link.c). */
+enum { __mac_loop_err = -30999 };
 
 /* Tells if the File Manager has the HFS calls (PBGetCatInfo, PBGetFCBInfo,
    PBDirCreate, ...), which come with the 128K ROM. The 64K ROM of the Mac
@@ -183,6 +185,21 @@ int __mac_user_runs(short vref, long dir);      /* 1: programs in this folder */
  * holds the replace lock (mp.h): it does not wait for a rename. */
 enum { MAC_PATH_FIND, MAC_PATH_FILE, MAC_PATH_FOLDER, MAC_PATH_RENAME };
 int __mac_path_for(const char *path, Str255 out, int how);
+/* With how: a symbolic link that path itself names is not followed (those in
+ * its folders are). MAC_PATH_FOLDER and MAC_PATH_RENAME never follow it. */
+#define MAC_PATH_LINK 0x100
+/* None is followed: __mac_follow has done it. */
+#define MAC_PATH_PLAIN 0x200
+/* Symbolic links (link.c): files of type 'slnk' and creator 'rhap' with the
+ * target's path in the data fork, as Mac OS X keeps them on these disks. */
+#define IS_LINK(info) ((info).fdType == 'slnk' && (info).fdCreator == 'rhap')
+/* The path with its symbolic links replaced by what they name: path itself
+ * when it has none, or one in buf, of PATH_MAX bytes, which path may be in
+ * too. follow: 1, also when the last part is one; and LINK_MISSING when the
+ * caller has found nothing at the path itself. Gives NULL with errno set when
+ * they go in a circle or the path gets too long. */
+#define LINK_MISSING 2
+const char *__mac_follow(const char *path, char *buf, int follow);
 /* The same for an item that is to be made, changed or deleted. */
 int __mac_path_write(const char *path, Str255 out, int how);
 /* The volume that a full Mac path begins with, or 0. */
@@ -251,6 +268,8 @@ long __mac_gmt_delta(void);
    the current folder). The name buffer must stay valid while pb is used.
    Returns noErr or the File Manager's error. */
 OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name);
+/* The same of a symbolic link itself. */
+OSErr __mac_cat_info_link(const char *path, CInfoPBRec *pb, Str255 name);
 
 /* Deletes the file or the empty folder at a Mac path (files.c). */
 OSErr __mac_delete(StringPtr name);

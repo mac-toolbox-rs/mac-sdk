@@ -46,6 +46,7 @@
 #define chdir __mac_blue_chdir
 #define realpath __mac_blue_realpath
 #define readlink __mac_blue_readlink
+#define symlink __mac_blue_symlink
 #define gethostname __mac_blue_gethostname
 #define uname __mac_blue_uname
 #define flock __mac_blue_flock
@@ -99,6 +100,7 @@
 #define mkdirat __mac_blue_mkdirat
 #define renameat __mac_blue_renameat
 #define readlinkat __mac_blue_readlinkat
+#define symlinkat __mac_blue_symlinkat
 #define faccessat __mac_blue_faccessat
 #define fchdir __mac_blue_fchdir
 #define fdopendir __mac_blue_fdopendir

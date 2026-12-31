@@ -51,6 +51,7 @@ getcwd|char *|char *,size_t|fm
 chdir|int|const char *
 realpath|char *|const char *,char *|fm
 readlink|ssize_t|const char *,char *,size_t|fm
+symlink|int|const char *,const char *|fm
 gethostname|int|char *,size_t
 uname|int|struct utsname *
 flock|int|int,int|fd
@@ -104,6 +105,7 @@ fstatat|int|int,const char *,struct stat *,int|fm
 mkdirat|int|int,const char *,mode_t|fm
 renameat|int|int,const char *,int,const char *|fm
 readlinkat|ssize_t|int,const char *,char *,size_t|fm
+symlinkat|int|const char *,int,const char *|fm
 faccessat|int|int,const char *,int,int|fm
 fchdir|int|int
 fdopendir|DIR *|int|fm

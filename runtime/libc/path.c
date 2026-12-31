@@ -3,6 +3,7 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <limits.h>
 #include <macfile.h>
 #include <stdint.h>
 #include <string.h>
@@ -276,6 +277,13 @@ static int may_make(const char *path) {
 
 static int path_for(const char *path, Str255 out, int how, int write) {
   int root, made;
+  char linked[PATH_MAX];
+  if (!(how & MAC_PATH_PLAIN)) {
+    int last = how != MAC_PATH_FOLDER && how != MAC_PATH_RENAME && !(how & MAC_PATH_LINK);
+    if (!(path = __mac_follow(path, linked, last)))
+      return -1;
+  }
+  how &= 0xFF;
   if (__mac_session[0] && (how == MAC_PATH_FILE || how == MAC_PATH_FOLDER) && !may_make(path)) {
     if (write || errno != EACCES)
       return -1;

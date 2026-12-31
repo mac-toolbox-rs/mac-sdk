@@ -360,11 +360,12 @@ int main() {
     auto space = fs::space("fs", ec);
     check("filesystem::space", !ec && space.capacity >= space.free &&
                                    space.free > 0);
-    fs::create_symlink("fs/a", "fs/link", ec);
-    check("filesystem::create_symlink fails",
-          ec == std::errc::not_supported);
+    fs::create_symlink("a", "fs/link", ec);
+    check("filesystem::create_symlink",
+          !ec && fs::is_symlink("fs/link") && fs::read_symlink("fs/link") == "a" &&
+              fs::exists("fs/link/three.txt"));
     check("filesystem::remove_all",
-          fs::remove_all("fs") == 5 && !fs::exists("fs"));
+          fs::remove_all("fs") == 6 && !fs::exists("fs"));
   }
 #if __cpp_lib_inplace_vector
   {
