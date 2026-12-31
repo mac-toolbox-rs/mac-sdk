@@ -1175,9 +1175,12 @@ off_t lseek(int fd, off_t offset, int whence) {
   if (!(o = use(fd)))
     return -1;
   if (o->ops) {
-    int null = o->ops == &null_ops;
+    /* /dev/null has no position, and a listing of a folder descriptor starts
+       at its beginning each time (fdopendir), so to go there is no work. */
+    int fine = o->ops == &null_ops ||
+               (o->ops->mode == S_IFDIR && offset == 0 && whence == SEEK_SET);
     put(o);
-    if (null)
+    if (fine)
       return 0;                 /* as on Unix */
     errno = ESPIPE;
     return -1;

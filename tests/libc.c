@@ -326,6 +326,7 @@ static void check_at(void) {
   while (d && (e = readdir(d)) != NULL)
     n += strcmp(e->d_name, "f.txt") == 0;
   check("fdopendir readdir", n == 1);
+  check("lseek of a folder descriptor", lseek(dfd, 0, SEEK_SET) == 0 && lseek(dfd, 5, SEEK_SET) < 0);
   check("closedir closes the descriptor", d && closedir(d) == 0 && fcntl(fd, F_GETFL) < 0);
   check("unlinkat", unlinkat(dfd, "f.txt", 0) == 0 && stat("atdir/f.txt", &st) != 0);
   errno = 0;

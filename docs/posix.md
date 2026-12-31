@@ -118,7 +118,7 @@ Plus volume Unicode; the library converts at its calls
 | `mac_get_finder_info`, `mac_set_finder_info` | In `macfile.h`: the 16 bytes that the Finder keeps for a file (`FInfo`: the type, the creator, the flags). A copy of an application needs them and the resource fork. |
 | `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
-| `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
+| `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. Each listing starts at the first item, and `lseek(fd, 0, SEEK_SET)` succeeds, as programs do it before a second listing. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |
 | `statvfs`, `fstatvfs` | They give the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. `fstatvfs` of a pipe, a socket or the console fails with `EINVAL`. |
