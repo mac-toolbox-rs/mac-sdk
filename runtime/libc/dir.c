@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -406,6 +407,24 @@ char *__mac_folder_path(short vol, long dir, char *buf, size_t size) {
   }
   memcpy(buf, path + at, len + 1);
   return buf;
+}
+
+int __mac_item_path(short vol, long dir, const unsigned char *name, char *buf) {
+  char posix[256];
+  size_t len, n;
+  if (!__mac_folder_path(vol, dir, buf, PATH_MAX))
+    return -1;
+  len = posix_name(vol, dir, (unsigned char *)name, posix);
+  n = strlen(buf);
+  if (n + 1 + len >= PATH_MAX) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  if (n > 1)
+    buf[n++] = '/';
+  memcpy(buf + n, posix, len);
+  buf[n + len] = 0;
+  return 0;
 }
 
 /* The POSIX path of the current folder. */

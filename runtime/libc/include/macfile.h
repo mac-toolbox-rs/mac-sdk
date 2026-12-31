@@ -21,6 +21,12 @@ int mac_set_finder_info(const char *path, const void *info /* 16 bytes */);
    errno set. */
 int mac_pascal_path(const char *path, unsigned char name[256] /* a Str255 */);
 
+/* fcntl(fd, F_GETPATH, buf), as in Mac OS X: puts the full path of the open
+   file or folder fd in buf, which has PATH_MAX bytes. */
+#ifndef F_GETPATH
+#define F_GETPATH 50
+#endif
+
 #ifdef __cplusplus
 }
 #endif

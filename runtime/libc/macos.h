@@ -228,6 +228,14 @@ short __mac_fd_ref(int fd);
    errno set on an error. */
 char *__mac_folder_path(short vol, long dir, char *buf, size_t size);
 
+/* Puts the POSIX path of the item name (as the File Manager gives it) of
+   folder dir in buf, of PATH_MAX bytes. Gives 0, or -1 with errno set. */
+int __mac_item_path(short vol, long dir, const unsigned char *name, char *buf);
+
+/* Puts the path of the open folder fd in buf, of PATH_MAX bytes. Gives 0,
+   or -1 with errno set: ENOTDIR when fd is not a folder. */
+int __mac_folder_fd_path(int fd, char *buf);
+
 /* The microseconds since the Mac started, from the finest clock that
    the Mac has (runtime/libc/time.c). The value never goes back. */
 unsigned long long __mac_microseconds(void);

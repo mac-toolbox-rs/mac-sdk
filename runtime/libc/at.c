@@ -113,6 +113,16 @@ static const char *folder_get(int fd, void **h) {
   return dir;
 }
 
+int __mac_folder_fd_path(int fd, char *buf) {
+  void *h;
+  const char *dir = folder_get(fd, &h);
+  if (!dir)
+    return -1;
+  strcpy(buf, dir);             /* shorter than PATH_MAX: __mac_folder_path made it */
+  __mac_fd_put(h);
+  return 0;
+}
+
 /* Puts in buf the path of name relative to the folder of descriptor
    dirfd: name itself for AT_FDCWD or a full path ("/..."), else the
    folder's path, "/" and name. Gives the path, or NULL with errno set as

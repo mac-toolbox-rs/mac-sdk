@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <macfile.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -885,6 +886,41 @@ int flock(int fd, int op) {
   return r;
 }
 
+/* F_GETPATH (macfile.h): the path of an open file or folder. */
+static int fd_path(int fd, char *buf) {
+  FCBPBRec fcb;
+  Str255 name;
+  OSErr err;
+  struct ofd *o;
+  if (std_console(fd)) {
+    errno = EBADF;              /* no item of a disk, as a pipe is not in Mac OS X */
+    return -1;
+  }
+  if (!(o = use(fd)))
+    return -1;
+  if (o->ops) {
+    put(o);
+    if (__mac_folder_fd_path(fd, buf) == 0)
+      return 0;
+    if (errno == ENOTDIR)
+      errno = EBADF;
+    return -1;
+  }
+  if (!__mac_has_hfs()) {       /* the 64K ROM has no GetFCBInfo */
+    put(o);
+    errno = ENOSYS;
+    return -1;
+  }
+  memset(&fcb, 0, sizeof fcb);
+  fcb.ioNamePtr = name;
+  fcb.ioRefNum = o->ref;
+  err = FMPB(PBGetFCBInfoSync, &fcb);
+  put(o);
+  if (err != noErr)
+    return fail(err);
+  return __mac_item_path(fcb.ioFCBVRefNum, fcb.ioFCBParID, name, buf);
+}
+
 /* The fcntl commands for descriptors: F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD,
    F_SETFD, F_GETFL and F_SETFL (O_APPEND and O_NONBLOCK; reads and writes
    of files never wait for long, so O_NONBLOCK changes nothing for them).
@@ -904,6 +940,8 @@ int fcntl(int fd, int cmd, ...) {
   case F_DUPFD_CLOEXEC:
     return dup_from(fd, arg, 1);
 #endif
+  case F_GETPATH:
+    return fd_path(fd, (char *)arg);
   }
   if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW)
     return lock_range(fd, cmd, (struct flock *)arg);

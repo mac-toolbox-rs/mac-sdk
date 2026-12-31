@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <malloc.h>
+#include <limits.h>
 #include <macfile.h>
 #include <macmem.h>
 #include <sys/ioctl.h>
@@ -470,6 +471,15 @@ static void check_redirect(void) {
   check("copies in a loop", n == 100 && close(2) == 0);
 }
 
+/* The path of an open folder, at2, and of a.txt in it. */
+__attribute__((noinline)) static void check_getpath(int dfd, int fd) {
+  static char of[PATH_MAX], real[PATH_MAX];
+  check("F_GETPATH of a file", fcntl(fd, F_GETPATH, of) == 0 && realpath("at2/a.txt", real) && strcmp(of, real) == 0);
+  check("F_GETPATH of a folder", fcntl(dfd, F_GETPATH, of) == 0 && realpath("at2", real) && strcmp(of, real) == 0);
+  check("F_GETPATH of the console", fcntl(1, F_GETPATH, of) < 0 && errno == EBADF && fcntl(25, F_GETPATH, of) < 0 &&
+                                        errno == EBADF);
+}
+
 /* The other calls that take a folder descriptor, and the calls about
    terminals and permissions that a Unix program expects. */
 static void check_at2(void) {
@@ -486,6 +496,7 @@ static void check_at2(void) {
                         v1.f_blocks == v2.f_blocks && v1.f_fsid == v2.f_fsid);
   check("fstatvfs of the console", fstatvfs(1, &v1) < 0 && errno == EINVAL && fstatvfs(25, &v1) < 0 &&
                                        errno == EBADF);
+  check_getpath(dfd, fd);
   close(fd);
   check("fstatat", fstatat(dfd, "a.txt", &st, 0) == 0 && S_ISREG(st.st_mode) &&
                        fstatat(dfd, "in", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
