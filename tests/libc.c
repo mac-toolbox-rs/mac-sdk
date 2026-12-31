@@ -329,6 +329,9 @@ static void check_at(void) {
   check("fdopendir readdir", n == 1);
   check("closedir closes the descriptor", d && closedir(d) == 0 && fcntl(fd, F_GETFL) < 0);
   check("unlinkat", unlinkat(dfd, "f.txt", 0) == 0 && stat("atdir/f.txt", &st) != 0);
+  errno = 0;
+  check("unlink of a folder", unlink("atdir") < 0 && errno == EISDIR && unlinkat(AT_FDCWD, "atdir", 0) < 0 && errno == EISDIR &&
+                                  mkdir("atdir/full", 0777) == 0 && unlink("atdir") < 0 && errno == EISDIR && rmdir("atdir/full") == 0);
   check("unlinkat AT_REMOVEDIR", unlinkat(AT_FDCWD, "atdir", AT_REMOVEDIR) == 0 &&
                                      stat("atdir", &st) != 0 && close(dfd) == 0);
 }

@@ -163,7 +163,7 @@ Plus volume Unicode; the library converts at its calls
 | `pause` | It ends with `EINTR` when a handler has run for a signal from another program or for the end of a child (`SIGCHLD`). Other threads continue to run. |
 | `sysconf` | The processors: the number Multiprocessing Services schedules with preemptive threads (PowerPC MP mode), else one (`_SC_NPROCESSORS_ONLN` is 84, as on Linux). `_SC_OPEN_MAX`: 256 descriptors (PowerPC) or 64 (68k). |
 | `flock`, `fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` | Locks between programs, and with `flock` also in one program. See [File locks](#file-locks). |
-| `unlink` | A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
+| `unlink` | `EISDIR` for a folder, also an empty one, as on Linux. A file that this program alone has open goes to the Temporary Items folder, and is deleted when it is closed (PowerPC). `EBUSY` when another program has it open, and on 68k when any has. |
 | `pthread_kill` | See [Threads](threads.md#functions). |
 | `socketpair` | Only `AF_UNIX` with `SOCK_STREAM`. A program that `posix_spawn` starts can have either end: as its descriptor 0, 1 or 2 it is a pipe (0 to read, 1 and 2 to write), as a higher one it is a socket in both directions. After that, `shutdown` is for this program's copy of the end only. |
 | `sigaction` | It uses `signal`. Only `sa_handler` is used. |

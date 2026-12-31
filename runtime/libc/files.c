@@ -13,6 +13,8 @@
 #include <Gestalt.h>
 #include "proc.h"
 
+#define ATTR_DIR 0x10
+
 /* The File Manager calls here name the library's current folder (mp.h;
    0 and 0, the default folder, outside MP mode), with the H calls, which
    an MP task may make (the 64K ROM has none: the MFS calls there). */
@@ -45,8 +47,16 @@ OSErr __mac_delete(StringPtr name) {
 static int put_away(const char *path);
 
 int unlink(const char *path) {
+  CInfoPBRec pb;
   Str255 name;
   OSErr err;
+  if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
+    return -1;
+  /* The File Manager deletes an empty folder too, and says of another that it is busy. */
+  if (__mac_cat_info(path, &pb, name) == noErr && (pb.hFileInfo.ioFlAttrib & ATTR_DIR)) {
+    errno = EISDIR;
+    return -1;
+  }
   if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
     return -1;
   err = __mac_delete(name);
