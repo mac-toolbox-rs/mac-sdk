@@ -316,8 +316,7 @@ static void check_at(void) {
                       st.st_mtime == 1000000000 && utimes("atdir/f.txt", NULL) == 0);
   check("statvfs", statvfs("atdir", &vfs) == 0 && vfs.f_bsize > 0 &&
                        vfs.f_blocks >= vfs.f_bfree && statvfs("none", &vfs) != 0);
-  check("link and symlink fail", link("atdir/f.txt", "l") < 0 && errno == ENOTSUP &&
-                                     symlink("atdir/f.txt", "l") < 0 && errno == ENOTSUP);
+  check("link fails", link("atdir/f.txt", "l") < 0 && errno == ENOTSUP);
   /* fdopendir lists the folder of the descriptor, and closedir closes
      the descriptor. */
   fd = dup(dfd);
@@ -327,6 +326,7 @@ static void check_at(void) {
   while (d && (e = readdir(d)) != NULL)
     n += strcmp(e->d_name, "f.txt") == 0;
   check("fdopendir readdir", n == 1);
+  check("lseek of a folder descriptor", lseek(dfd, 0, SEEK_SET) == 0 && lseek(dfd, 5, SEEK_SET) < 0);
   check("closedir closes the descriptor", d && closedir(d) == 0 && fcntl(fd, F_GETFL) < 0);
   check("unlinkat", unlinkat(dfd, "f.txt", 0) == 0 && stat("atdir/f.txt", &st) != 0);
   errno = 0;
@@ -510,7 +510,7 @@ static void check_at2(void) {
                         renameat(AT_FDCWD, "c.txt", dfd, "c.txt") == 0);
   check("readlinkat", readlinkat(dfd, "c.txt", buf, sizeof buf) < 0 && errno == EINVAL &&
                           readlinkat(dfd, "none", buf, sizeof buf) < 0 && errno == ENOENT);
-  check("symlinkat", symlinkat("c.txt", dfd, "l") < 0 && errno == ENOTSUP);
+  check("symlinkat", symlinkat("c.txt", dfd, "l") == 0 && unlinkat(dfd, "l", 0) == 0);
   check("fchdir", getcwd(was, sizeof was) && fchdir(dfd) == 0 && stat("c.txt", &st) == 0 &&
                       chdir(was) == 0 && getcwd(now, sizeof now) && strcmp(was, now) == 0);
   check("fchdir of the console", fchdir(1) < 0 && errno == ENOTDIR);

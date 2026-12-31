@@ -474,7 +474,7 @@ int open(const char *path, int flags, ...) {
   HParamBlockRec pb;
   OSErr err;
   int fd, acc = flags & O_ACCMODE, rsrc, made, exec = 0, touch = 0;
-  char file[PATH_MAX];
+  char file[PATH_MAX], linked[PATH_MAX];
   size_t len = fork_suffix(path, &rsrc);
   short vref;
   long dir;
@@ -494,6 +494,9 @@ int open(const char *path, int flags, ...) {
     file[len] = 0;
     path = file;
   }
+  /* O_EXCL is to make a new file, and never through a link. */
+  if (!(path = __mac_follow(path, linked, !(flags & O_NOFOLLOW) && (flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL))))
+    return -1;
   if (strcmp(path, "/dev/null") == 0)
     return __mac_fd_new(&null_ops, &fds, flags & ~O_TRUNC);
   if (strcmp(path, "/dev/tty") == 0 && __mac_fd_console(0))
@@ -501,7 +504,7 @@ int open(const char *path, int flags, ...) {
   if (__mac_is_root(path))
     return __mac_dir_open(path, flags);
   made = ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)) ? __mac_path_write : __mac_path_for)(
-      path, name, flags & O_CREAT ? MAC_PATH_FILE : MAC_PATH_FIND);
+      path, name, (flags & O_CREAT ? MAC_PATH_FILE : MAC_PATH_FIND) | MAC_PATH_PLAIN);
   if (made < 0)
     return -1;
   if (made) {
@@ -513,13 +516,17 @@ int open(const char *path, int flags, ...) {
        the main thread may open. A folder gives a folder descriptor (at.c). */
     CInfoPBRec ci;
     Str255 ciname;
-    if (__mac_cat_info(path, &ci, ciname) == noErr) {
+    if (__mac_cat_info_link(path, &ci, ciname) == noErr) {
       if (ci.hFileInfo.ioFlAttrib & 0x10) {
         if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
           errno = EEXIST;
           return -1;
         }
         return __mac_dir_open(path, flags);
+      }
+      if (IS_LINK(ci.hFileInfo.ioFlFndrInfo) && !(flags & O_EXCL)) {
+        errno = ELOOP;
+        return -1;
       }
       if (flags & O_DIRECTORY) {
         errno = ENOTDIR;
@@ -1168,9 +1175,12 @@ off_t lseek(int fd, off_t offset, int whence) {
   if (!(o = use(fd)))
     return -1;
   if (o->ops) {
-    int null = o->ops == &null_ops;
+    /* /dev/null has no position, and a listing of a folder descriptor starts
+       at its beginning each time (fdopendir), so to go there is no work. */
+    int fine = o->ops == &null_ops ||
+               (o->ops->mode == S_IFDIR && offset == 0 && whence == SEEK_SET);
     put(o);
-    if (null)
+    if (fine)
       return 0;                 /* as on Unix */
     errno = ESPIPE;
     return -1;

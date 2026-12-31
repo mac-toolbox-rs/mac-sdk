@@ -13,7 +13,7 @@ library then puts these folders into `/`, beside the volumes:
 | Path | Item |
 |---|---|
 | `/usr`, `/etc`, `/home`, `/tmp`, `/var` | the folder of that name in the Unix root |
-| `/bin` | `usr:bin` in the Unix root (the Mac has no symbolic links) |
+| `/bin` | `usr:bin` in the Unix root |
 | `/Volumes` | the volumes alone; a volume called `usr` is only there |
 | `/Disk/...` | a volume, as without a Unix root |
 | `/home/NAME` | for each user of Multiple Users who has logged in at the Mac before: the folder `Unix` in the user's Documents folder (`Users:NAME:Documents`), since a limited user may write nowhere else that lasts. The home of the owner of the Mac is a plain folder `home:NAME` |
@@ -118,7 +118,7 @@ Plus volume Unicode; the library converts at its calls
 | `mac_get_finder_info`, `mac_set_finder_info` | In `macfile.h`: the 16 bytes that the Finder keeps for a file (`FInfo`: the type, the creator, the flags). A copy of an application needs them and the resource fork. |
 | `openat`, `unlinkat`, `fstatat`, `fchmodat`, `mkdirat`, `renameat`, `readlinkat`, `fchdir` | See [Folder descriptors](#folder-descriptors). |
 | `opendir` | The items of `/` are the volumes. |
-| `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. |
+| `fdopendir` | It lists the folder of a folder descriptor. `closedir` closes the descriptor. Each listing starts at the first item, and `lseek(fd, 0, SEEK_SET)` succeeds, as programs do it before a second listing. |
 | `truncate` | It sets the length of a file (`open`, then `ftruncate`). A named pipe gives `EINVAL`. |
 | `utimes` | It sets the modification date, in seconds. The Mac keeps no access date. |
 | `statvfs`, `fstatvfs` | They give the size and the free space of the volume (`PBHGetVInfo`). The block size is the allocation block size of the volume. `fstatvfs` of a pipe, a socket or the console fails with `EINVAL`. |
@@ -128,9 +128,9 @@ Plus volume Unicode; the library converts at its calls
 | `chmod` | It locks a file when the mode has no write permission, and unlocks it otherwise. With an execute permission it marks a file that is no program as one to run (a Finder flag), and `stat` shows it. So does `open` for a new file. |
 | `futimens` | It sets the modification date of an open file. `UTIME_NOW` and `UTIME_OMIT` work. |
 | `chdir` | It sets the current folder (`PBHSetVol`). `/`, the list of the volumes, can be the current folder too: relative paths then start with the name of a volume. The File Manager has no such folder, so its default folder stays. `..` of a volume is `/`. |
-| `realpath` | It gives the absolute POSIX path, without `.` and `..`. The item must exist. |
-| `readlink` | There are no symbolic links: it fails with `EINVAL`. |
-| `link`, `symlink`, `symlinkat` | There are no hard links and no symbolic links: they fail with `ENOTSUP`. An alias is a file for the Finder, not a link of the File Manager. |
+| `realpath` | It gives the absolute POSIX path, without `.`, `..` and symbolic links. The item must exist. |
+| `symlink`, `symlinkat`, `readlink`, `readlinkat` | See [Symbolic links](#symbolic-links). |
+| `link` | There are no hard links: it fails with `ENOTSUP`. |
 | `mmap`, `munmap`, `msync`, `mprotect` | See [Memory mappings](#memory-mappings). |
 | `shm_open`, `shm_unlink` | A shared memory object is a file in the Temporary Items folder (in the current folder before System 7). |
 | `poll`, `select` | Files and the console are always ready. Pipes and sockets are ready when they have data or space. When no descriptor is ready, it waits for the time-out. Other threads and other programs run while it waits. |
@@ -351,6 +351,11 @@ not enough of it for the program's partition (`--size`).
   application with windows gives `EBUSY`,
   unless this program said with `mac_spawn_copies` that what it starts
   are tools.
+- **A large program that starts itself** (PowerPC, linked with
+  `--segment-size`): `tools/link/shared-segments.py PROGRAM.bin` marks the
+  program so that its copy leaves out the code segments and loads them from
+  the original, which must stay where it is meanwhile. Of a program of 157 MB
+  the copy has 19 MB.
 - **`<macspawn.h>`** has what a shell needs beside this: `mac_spawn_kind`
   (does this child have the library?), `mac_spawn_forget` (let it run on),
   `mac_open` (open documents, or bring a program to the front),
@@ -455,6 +460,26 @@ of a listing reads the names of all the items into memory, and the later
 ones give them from there. A program can remove each item while it lists
 the folder, as `std::filesystem::remove_all` does. `rewinddir` reads the
 folder again.
+
+## Symbolic links
+
+The File Manager has no symbolic links. The library (`runtime/libc/link.c`)
+keeps one as Mac OS X does on HFS and HFS Plus disks: a file of type `slnk` and
+creator `rhap`, with the path that it names in the data fork. All functions
+with a path follow it, in each part of the path. `lstat`, `readlink`, `unlink`,
+`rename`, `rmdir`, and the functions with `AT_SYMLINK_NOFOLLOW` or `O_NOFOLLOW`,
+work on the link itself. `readdir` gives `DT_LNK`.
+
+- What a link names need not exist, and is found from the link's folder.
+- An alias of the Finder is not a symbolic link: it is a file, as before.
+- The Finder, and programs without this library, see a small file. A program
+  that was built with an older version of the library does too.
+- A path without a link needs one more call of the File Manager in some functions,
+  and a path where nothing is needs two more.
+- The File Manager itself goes up from a name before `..`, but a link before
+  `..` is followed first, as POSIX says.
+
+`tests/links.c` checks this.
 
 ## Long file names
 

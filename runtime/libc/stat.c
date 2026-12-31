@@ -7,6 +7,7 @@
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -24,6 +25,9 @@
 
 /* Seconds from 1904-01-01 to 1970-01-01. */
 #define MAC_EPOCH 2082844800UL
+
+/* utime, or with follow 0 the same of a symbolic link itself (at.c). */
+int __mac_utime(const char *path, const struct utimbuf *times, int follow);
 
 /* The catalog flag of a folder, and of a locked file. */
 #define ATTR_DIR 0x10
@@ -82,7 +86,7 @@ short __mac_volume_of(const Str255 name) {
    result. pb's volume reference number is the item's volume, also for
    a full path: GetCatInfo does not set it, and 0 is the current
    volume, which can be another one. */
-OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
+static OSErr info_of(const char *path, CInfoPBRec *pb, Str255 name) {
   OSErr err;
   short vref;
   long dir;
@@ -109,7 +113,7 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
     pb->dirInfo.ioNamePtr = name;
     pb->dirInfo.ioFDirIndex = -1;
   } else {
-    if (__mac_path(path, name) < 0)
+    if (__mac_path_for(path, name, MAC_PATH_FIND | MAC_PATH_PLAIN) < 0)
       return errno == ENOENT ? fnfErr : errno == EACCES ? permErr : errno == ENAMETOOLONG ? __mac_too_long_err : bdNamErr;
     pb->hFileInfo.ioNamePtr = name;
   }
@@ -140,6 +144,34 @@ OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
       pb->hFileInfo.ioVRefNum = vol;
   }
   return err;
+}
+
+/* The same after the links in path are replaced (link.c). */
+static __attribute__((noinline)) OSErr linked_info(const char *path, CInfoPBRec *pb, Str255 name, int follow, OSErr err) {
+  char linked[PATH_MAX];
+  const char *p = __mac_follow(path, linked, follow);
+  if (!p)
+    return errno == ELOOP ? __mac_loop_err : errno == ENAMETOOLONG ? __mac_too_long_err : fnfErr;
+  return p == path ? err : info_of(p, pb, name);
+}
+
+static int is_link(const CInfoPBRec *pb) {
+  return !(pb->hFileInfo.ioFlAttrib & ATTR_DIR) && IS_LINK(pb->hFileInfo.ioFlFndrInfo);
+}
+
+OSErr __mac_cat_info(const char *path, CInfoPBRec *pb, Str255 name) {
+  OSErr err = info_of(path, pb, name);
+  if (err == fnfErr || err == dirNFErr)
+    return linked_info(path, pb, name, 1 | LINK_MISSING, err);
+  return err == noErr && is_link(pb) ? linked_info(path, pb, name, 1, err) : err;
+}
+
+OSErr __mac_cat_info_link(const char *path, CInfoPBRec *pb, Str255 name) {
+  OSErr err = info_of(path, pb, name);
+  size_t n = strlen(path);
+  if (err == fnfErr || err == dirNFErr)
+    return linked_info(path, pb, name, LINK_MISSING, err);
+  return err == noErr && n && path[n - 1] == '/' && is_link(pb) ? linked_info(path, pb, name, 1, err) : err;
 }
 
 /* Gets the FCB information of the open file ref, and its name. */
@@ -186,7 +218,7 @@ static void fill_stat(const CInfoPBRec *pb, struct stat *st) {
     md = pb->dirInfo.ioDrMdDat;
   } else {
     OSType type = pb->hFileInfo.ioFlFndrInfo.fdType;
-    st->st_mode = (type == 'fifo' ? S_IFIFO : S_IFREG) |
+    st->st_mode = (type == 'fifo' ? S_IFIFO : is_link(pb) ? S_IFLNK : S_IFREG) |
                   ((pb->hFileInfo.ioFlAttrib & ATTR_LOCKED) ? 0444 : 0644);
     if (type == 'APPL' || type == 'appe' || (pb->hFileInfo.ioFlFndrInfo.fdFlags & MAC_EXEC))
       st->st_mode |= 0111;
@@ -207,8 +239,7 @@ static int fail(OSErr err) {
   return -1;
 }
 
-/* Gets the information of the file or folder at path. */
-int stat(const char *restrict path, struct stat *restrict st) {
+static int stat_with(OSErr (*info)(const char *, CInfoPBRec *, Str255), const char *path, struct stat *st) {
   CInfoPBRec pb;
   Str255 name;
   OSErr err;
@@ -217,7 +248,7 @@ int stat(const char *restrict path, struct stat *restrict st) {
     st->st_mode = S_IFCHR | 0666;
     return 0;
   }
-  err = __mac_cat_info(path, &pb, name);
+  err = info(path, &pb, name);
   if (err != noErr)
     return fail(err);
   if (pb.hFileInfo.ioVRefNum == 0 && __mac_has_hfs()) {
@@ -232,10 +263,11 @@ int stat(const char *restrict path, struct stat *restrict st) {
   return 0;
 }
 
-/* The Mac has no symbolic links; an alias file is a file. */
-int lstat(const char *restrict path, struct stat *restrict st) {
-  return stat(path, st);
-}
+/* Gets the information of the file or folder at path. */
+int stat(const char *restrict path, struct stat *restrict st) { return stat_with(__mac_cat_info, path, st); }
+
+/* The same of a symbolic link itself (link.c). An alias of the Finder is a file. */
+int lstat(const char *restrict path, struct stat *restrict st) { return stat_with(__mac_cat_info_link, path, st); }
 
 /* Gets the information of an open file. A console descriptor is a
    character device. */
@@ -334,14 +366,14 @@ int rmdir(const char *path) {
   Str255 name;
   short vref;
   long dir;
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err = __mac_cat_info_link(path, &pb, name);
   if (err != noErr)
     return fail(err);
   if (!(pb.hFileInfo.ioFlAttrib & ATTR_DIR)) {
     errno = ENOTDIR;
     return -1;
   }
-  if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
+  if (__mac_path_write(path, name, MAC_PATH_FIND | MAC_PATH_LINK) < 0)
     return -1;
   __mac_cwd(&vref, &dir);
   (void)__mac_long_only(vref, dir, name, 1);
@@ -357,11 +389,13 @@ int rmdir(const char *path) {
 
 /* Sets the modification date of a file or folder: to times->modtime,
    or to the current time when times is NULL. */
-int utime(const char *path, const struct utimbuf *times) {
+int utime(const char *path, const struct utimbuf *times) { return __mac_utime(path, times, 1); }
+
+int __mac_utime(const char *path, const struct utimbuf *times, int follow) {
   CInfoPBRec pb;
   Str255 name;
   unsigned long date, g = __mac_replace_gen();
-  OSErr err = __mac_cat_info(path, &pb, name);
+  OSErr err = (follow ? __mac_cat_info : __mac_cat_info_link)(path, &pb, name);
   if (err != noErr)
     return fail(err);
   if (__mac_is_root(path)) {

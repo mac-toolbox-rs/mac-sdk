@@ -205,6 +205,11 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
       errno = __mac_errno(err);
       return NULL;
     }
+    /* Not "\0\0\0\0HFS+ Private Data", a folder of Mac OS X in the root of a
+       disk: no path can name it, and as an empty name it is the root again,
+       in which whoever walks through the folders never comes to an end. */
+    if (name[0] == 0 || memchr(name + 1, 0, name[0]))
+      continue;
     if (__mac_long_list(name))
       continue;
     len = posix_name((short)d->fd, (long)d->count, name, c->posix);
@@ -221,7 +226,7 @@ static struct snap *read_folder_with(DIR *d, struct cat_call *c) {
     id = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? (unsigned long)pb.dirInfo.ioDrDirID
                                             : (unsigned long)pb.hFileInfo.ioDirID;
     sn->data[sn->used] = (unsigned char)len;
-    sn->data[sn->used + 1] = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? DT_DIR : DT_REG;
+    sn->data[sn->used + 1] = (pb.dirInfo.ioFlAttrib & ATTR_DIR) ? DT_DIR : IS_LINK(pb.hFileInfo.ioFlFndrInfo) ? DT_LNK : DT_REG;
     memcpy(&sn->data[sn->used + 2], &id, 4);
     memcpy(&sn->data[sn->used + 6], c->posix, len);
     sn->used += 6 + len;

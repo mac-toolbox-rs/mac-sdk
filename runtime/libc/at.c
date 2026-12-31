@@ -8,7 +8,7 @@
  * __mac_folder_path gives. The *at calls put the path of the folder
  * before a relative name, and then do what the call without "at" does.
  * AT_FDCWD is the current folder. The Mac has no hard links and no
- * symbolic links: link and symlink fail with ENOTSUP.
+ * symbolic links of its own: symlinkat makes those of link.c.
  *
  * Copyright (C) clang-retro contributors.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
@@ -177,26 +177,31 @@ int unlinkat(int dirfd, const char *name, int flags) {
 }
 
 /* Locks or unlocks the file name relative to the folder of dirfd (see
-   chmod). The Mac has no symbolic links, so AT_SYMLINK_NOFOLLOW changes
-   nothing. */
+   chmod). A symbolic link itself has no permissions: with
+   AT_SYMLINK_NOFOLLOW nothing happens to it. */
 int fchmodat(int dirfd, const char *name, mode_t mode, int flags) {
   char buf[PATH_MAX];
   const char *path = at_path(dirfd, name, buf);
-  (void)flags;
+  struct stat st;
   if (!path)
     return -1;
+  if (flags & AT_SYMLINK_NOFOLLOW) {
+    if (lstat(path, &st) < 0)
+      return -1;
+    if (S_ISLNK(st.st_mode))
+      return 0;
+  }
   return chmod(path, mode);
 }
 
-/* Describes the item name relative to the folder of dirfd (see stat). The
-   Mac has no symbolic links, so AT_SYMLINK_NOFOLLOW changes nothing. */
+/* Describes the item name relative to the folder of dirfd (see stat), with
+   AT_SYMLINK_NOFOLLOW as lstat does. */
 int fstatat(int dirfd, const char *restrict name, struct stat *restrict st, int flags) {
   char buf[PATH_MAX];
   const char *path = at_path(dirfd, name, buf);
-  (void)flags;
   if (!path)
     return -1;
-  return stat(path, st);
+  return flags & AT_SYMLINK_NOFOLLOW ? lstat(path, st) : stat(path, st);
 }
 
 /* Makes the folder name relative to the folder of dirfd (see mkdir). */
@@ -233,6 +238,13 @@ int faccessat(int dirfd, const char *name, int mode, int flags) {
   path = at_path(dirfd, name, buf);
   if (!path)
     return -1;
+  if (flags & AT_SYMLINK_NOFOLLOW) {
+    struct stat st;
+    if (lstat(path, &st) < 0)
+      return -1;
+    if (S_ISLNK(st.st_mode))
+      return 0;
+  }
   return access(path, mode);
 }
 
@@ -242,8 +254,7 @@ int linkat(int fromfd, const char *from, int tofd, const char *to, int flags) {
   return link(from, to);
 }
 
-/* The Mac has no symbolic links: fails with EINVAL for an item that
-   exists (see readlink). */
+/* The text of a symbolic link relative to the folder of dirfd (link.c). */
 ssize_t readlinkat(int dirfd, const char *restrict name, char *restrict out, size_t size) {
   char buf[PATH_MAX];
   const char *path = at_path(dirfd, name, buf);
@@ -331,11 +342,15 @@ int utimes(const char *path, const struct timeval tv[2]) {
 #define UTIME_OMIT ((1L << 30) - 2L)
 #endif
 
+/* stat.c */
+int __mac_utime(const char *path, const struct utimbuf *times, int follow);
+
 /* futimens for an item relative to the folder of dirfd. */
 int utimensat(int dirfd, const char *name, const struct timespec times[2], int flags) {
   char buf[PATH_MAX];
   const char *path;
   struct utimbuf t;
+  int follow = !(flags & AT_SYMLINK_NOFOLLOW);
   if (flags & ~AT_SYMLINK_NOFOLLOW) {
     errno = EINVAL;
     return -1;
@@ -344,11 +359,11 @@ int utimensat(int dirfd, const char *name, const struct timespec times[2], int f
   if (!path)
     return -1;
   if (!times || times[1].tv_nsec == UTIME_NOW)
-    return utime(path, NULL);
+    return __mac_utime(path, NULL, follow);
   if (times[1].tv_nsec == UTIME_OMIT)
-    return access(path, F_OK);
+    return faccessat(AT_FDCWD, path, F_OK, flags);
   t.actime = t.modtime = times[1].tv_sec;
-  return utime(path, &t);
+  return __mac_utime(path, &t, follow);
 }
 
 /* Gives the size and the free space of volume vref, or the error err when
@@ -418,16 +433,11 @@ int link(const char *from, const char *to) {
   return -1;
 }
 
-/* The Mac has no symbolic links (an alias is a file that the Finder
-   reads, not a link that the File Manager follows). */
-int symlink(const char *from, const char *to) {
-  (void)from, (void)to;
-  errno = ENOTSUP;
-  return -1;
-}
-
-/* Fails with ENOTSUP, as symlink. */
-int symlinkat(const char *from, int dirfd, const char *to) {
-  (void)dirfd;
-  return symlink(from, to);
+/* Makes a symbolic link relative to the folder of dirfd (link.c). */
+int symlinkat(const char *text, int dirfd, const char *name) {
+  char buf[PATH_MAX];
+  const char *path = at_path(dirfd, name, buf);
+  if (!path)
+    return -1;
+  return symlink(text, path);
 }

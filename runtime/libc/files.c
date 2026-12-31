@@ -50,14 +50,14 @@ int unlink(const char *path) {
   CInfoPBRec pb;
   Str255 name;
   OSErr err;
-  if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
+  if (__mac_path_write(path, name, MAC_PATH_FIND | MAC_PATH_LINK) < 0)
     return -1;
   /* The File Manager deletes an empty folder too, and says of another that it is busy. */
-  if (__mac_cat_info(path, &pb, name) == noErr && (pb.hFileInfo.ioFlAttrib & ATTR_DIR)) {
+  if (__mac_cat_info_link(path, &pb, name) == noErr && (pb.hFileInfo.ioFlAttrib & ATTR_DIR)) {
     errno = EISDIR;
     return -1;
   }
-  if (__mac_path_write(path, name, MAC_PATH_FIND) < 0)
+  if (__mac_path_write(path, name, MAC_PATH_FIND | MAC_PATH_LINK) < 0)
     return -1;
   err = __mac_delete(name);
   if (err == fBsyErr && put_away(path) == 0)

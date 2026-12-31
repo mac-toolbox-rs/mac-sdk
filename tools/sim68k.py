@@ -1057,6 +1057,8 @@ class FakeOS:
             return False
         pb = self.a0()
         sel = self.d0() & 0xFFFF
+        if sel == 26:                           # PBHOpenDF
+            return self.file(0xA200)
         if sel not in (5, 6, 8, 9, 10):
             return False
         err = 0

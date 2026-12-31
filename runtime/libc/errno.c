@@ -11,6 +11,7 @@ int __mac_errno(OSErr err) {
   case dupFNErr: return EEXIST;
   case bdNamErr: return EINVAL;
   case __mac_too_long_err: return ENAMETOOLONG;
+  case __mac_loop_err: return ELOOP;
   case tmfoErr: return EMFILE;
   case dskFulErr: case dirFulErr: return ENOSPC;
   case wPrErr: case vLckdErr: case fLckdErr: case permErr: case wrPermErr:

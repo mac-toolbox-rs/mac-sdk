@@ -72,12 +72,12 @@ functions, which `runtime/libc/at.c` adds (see
 - `openat`, `unlinkat`, `fdopendir` and `fchmodat`, with folder
   descriptors.
 - `truncate`, `utimes` and `statvfs`.
-- `link` and `symlink`, which fail with `ENOTSUP`.
+- `symlink` and `readlink` (see
+  [Symbolic links](posix.md#symbolic-links)).
+- `link`, which fails with `ENOTSUP`.
 
-The classic Mac OS has no hard links and no symbolic links. Thus
-`create_hard_link` and `create_symlink` fail with
-`std::errc::not_supported`, and `is_symlink` is always false. The paths
-are POSIX paths: `/Volume/Folder/File`, or a path relative to the
+The classic Mac OS has no hard links. Thus `create_hard_link` fails with
+`std::errc::not_supported`. The paths are POSIX paths: `/Volume/Folder/File`, or a path relative to the
 current folder.
 
 ## libstdc++

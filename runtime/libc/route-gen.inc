@@ -287,6 +287,14 @@ ssize_t readlink(const char * a0, char * a1, size_t a2) {
   return __mac_blue_readlink(a0, a1, a2);
 }
 
+int __mac_blue_symlink(const char *, const char *);
+struct symlink_x { const char * a0; const char * a1; int r; };
+static void symlink_t(void *p) { struct symlink_x *x = p; x->r = __mac_blue_symlink(x->a0, x->a1); }
+int symlink(const char * a0, const char * a1) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct symlink_x x; x.a0 = a0; x.a1 = a1; __mac_blue_call(symlink_t, &x); return x.r; }
+  return __mac_blue_symlink(a0, a1);
+}
+
 int __mac_blue_gethostname(char *, size_t);
 struct gethostname_x { char * a0; size_t a1; int r; };
 static void gethostname_t(void *p) { struct gethostname_x *x = p; x->r = __mac_blue_gethostname(x->a0, x->a1); }
@@ -677,6 +685,14 @@ static void readlinkat_t(void *p) { struct readlinkat_x *x = p; x->r = __mac_blu
 ssize_t readlinkat(int a0, const char * a1, char * a2, size_t a3) {
   if (__mac_mp_on_task() && !__mac_mp_fm) { struct readlinkat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; x.a3 = a3; __mac_blue_call(readlinkat_t, &x); return x.r; }
   return __mac_blue_readlinkat(a0, a1, a2, a3);
+}
+
+int __mac_blue_symlinkat(const char *, int, const char *);
+struct symlinkat_x { const char * a0; int a1; const char * a2; int r; };
+static void symlinkat_t(void *p) { struct symlinkat_x *x = p; x->r = __mac_blue_symlinkat(x->a0, x->a1, x->a2); }
+int symlinkat(const char * a0, int a1, const char * a2) {
+  if (__mac_mp_on_task() && !__mac_mp_fm) { struct symlinkat_x x; x.a0 = a0; x.a1 = a1; x.a2 = a2; __mac_blue_call(symlinkat_t, &x); return x.r; }
+  return __mac_blue_symlinkat(a0, a1, a2);
 }
 
 int __mac_blue_faccessat(int, const char *, int, int);

@@ -584,6 +584,7 @@ static struct {
   long size, piece;             /* of the buffer; how much of it is used at once */
   short from, to;               /* the open files, of this fork: */
   int fork, place;
+  long left;                    /* of the data fork; -1: all of it */
   FSSpec source, copy;
   FInfo info;
 } copying;
@@ -620,6 +621,18 @@ static OSErr copy_open(void) {
     }
     if (err != noErr)
       FSClose(copying.to);
+  }
+#else
+  /* The same of a PowerPC program with a trailer that says it can do without
+     them (tools/link/shared-segments.py): the program itself, which is in front
+     of its segments, and a trailer that names the original (segment.c). */
+  copying.left = -1;
+  if (err == noErr && !copying.fork) {
+    struct __mac_shared_segments at;
+    long n = sizeof at;
+    if (SetFPos(copying.from, fsFromLEOF, -n) == noErr && FSRead(copying.from, &n, &at) == noErr && at.magic == 'SEGP')
+      copying.left = (long)at.size;
+    SetFPos(copying.from, fsFromStart, 0);
   }
 #endif
   if (err != noErr)
@@ -670,7 +683,27 @@ static int copy_more(void) {
     long n = copying.piece;
     OSErr w = noErr;
     unsigned long long began = __mac_microseconds();
+#if defined(__powerpc__)
+    if (copying.left == 0) {
+      struct __mac_shared_segments at;
+      memset(&at, 0, sizeof at);
+      at.magic = 'SEGF';
+      at.size = (unsigned long)copying.place;
+      at.original = copying.source;
+      n = sizeof at;
+      w = FSWrite(copying.to, &n, &at);
+      n = 0;
+      err = eofErr;
+    } else {
+      if (copying.left > 0 && n > copying.left)
+        n = copying.left;
+      err = FSRead(copying.from, &n, copying.buf);
+      if (copying.left > 0)
+        copying.left -= n;
+    }
+#else
     err = FSRead(copying.from, &n, copying.buf);
+#endif
     if (n > 0 && (err == noErr || err == eofErr))
       w = FSWrite(copying.to, &n, copying.buf);
     if (copying.piece < copying.size && __mac_microseconds() - began < COPY_TURN / 4)
